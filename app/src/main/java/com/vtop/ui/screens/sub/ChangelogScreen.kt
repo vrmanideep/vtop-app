@@ -35,6 +35,28 @@ data class ReleaseLog(
 
 val releaseHistory = listOf(
     ReleaseLog(
+        version = "Version 1.2.3",
+        tag = "v1.2.3",
+        date = "29 Nov 2026",
+        features = listOf(
+            "Added a complete in-app Course Page browser under the new More hub to view semester courses, faculty/slot sections, lecture schedules, and download materials with persistent disk or auto-expiring cache storage.",
+            "Implemented a background Course Auto-Download Engine with interval and daily scheduled WorkManager tasks, Wi-Fi-only constraints, multi-faculty naming suffixes, and full-screen deleted/forgotten file managers.",
+            "Built a full-screen Grade Detail View featuring a Gaussian class distribution bell curve, estimated percentile, class mean/SD stats, grade cutoffs, and component mark breakdowns.",
+            "Introduced semester-wise academic transcript tracking across multiple course attempts and replaced the external CGPA link with an in-app CGPA & SGPA Predictor with interactive charts and Grade_History.pdf export.",
+            "Converted the Bunk Simulator calculation dialog into a full-screen sub-view, initiated projections from exact course start dates, and enabled interactive overrides for historically posted classes.",
+            "Added a custom HSV/Hex accent color picker in Appearance settings and a toggle to show or hide holidays on the Home timetable.",
+            "Added native pull-to-refresh support across Grade Detail, CGPA Calculator, and Bunk Simulator sub-views, along with themed exam-type section separators."
+        ),
+        fixes = listOf(
+            "Required active network connectivity for scheduled exam seat sync workers and removed duplicate seat allotment notifications.",
+            "Fixed Bunk Simulator math to evaluate Present, On Duty, and Absent deltas independently without double-counting past absences, and allowed projections from 0/0 when attendance history is unavailable.",
+            "Resolved Academic Calendar date parsing for uppercase month names and properly isolated standard exam periods from instructional Lab FAT days.",
+            "Cleared same-day exam urgency indicators once the exam start time has passed and removed shadow glow artifacts on flat exam cards.",
+            "Prevented R8/ProGuard deserialization crashes in Grade Detail caching by replacing Gson with null-safe JSONObject parsing.",
+            "Displayed preparation-day status on the Home screen during exam gaps and adapted the Classic bottom navigation bar for 6 tabs."
+        )
+    ),
+    ReleaseLog(
         version = "Version 1.2.2",
         tag = "v1.2.2",
         date = "06 Oct 2026",
