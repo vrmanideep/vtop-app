@@ -36,7 +36,8 @@ data class UpdateInfo(
     val features: List<String>,
     val fixes: List<String>,
     val important: List<String>,
-    val downloadUrl: String
+    val downloadUrl: String,
+    val releaseUrl: String = "https://github.com/vrmanideep/vtop-app/releases/latest"
 )
 
 object UpdateManager {

@@ -239,11 +239,6 @@ object SyncManager {
                         }
                     }
                 }
-
-                updateStatus("Finishing up...")
-                Vault.saveLastSyncTime(context)
-                try { NextClassWidget().updateAll(context) } catch (e: Exception) { Log.e(TAG, "Widget update failed") }
-
                 EventBus.tryEmit(AppEvent.SyncCompleted)
                 EventBus.tryEmit(AppEvent.ToastMessage("Sync Complete!"))
 

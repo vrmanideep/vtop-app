@@ -9,25 +9,24 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -43,6 +42,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.content.edit
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
@@ -74,9 +74,9 @@ import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 
 class MainActivity : ComponentActivity() {
-        private lateinit var sharedPrefs: SharedPreferences
-        private val isDataLoaded = mutableStateOf(false)
-        private val updateTriggerFlow = MutableStateFlow(false)
+    private lateinit var sharedPrefs: SharedPreferences
+    private val isDataLoaded = mutableStateOf(false)
+    private val updateTriggerFlow = MutableStateFlow(false)
 
     override fun onResume() {
         super.onResume()
@@ -92,6 +92,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         this.intent = intent
         if (intent.getBooleanExtra("SHOW_UPDATE", false) || intent.action == "SHOW_UPDATE") {
+            AppState.autoStartUpdateDownload.value = intent.getBooleanExtra("AUTO_DOWNLOAD_UPDATE", false)
             updateTriggerFlow.value = true
         }
     }
@@ -138,6 +139,7 @@ class MainActivity : ComponentActivity() {
         NotificationHelper.createNotificationChannel(this)
 
         if (intent?.getBooleanExtra("SHOW_UPDATE", false) == true || intent?.action == "SHOW_UPDATE") {
+            AppState.autoStartUpdateDownload.value = intent?.getBooleanExtra("AUTO_DOWNLOAD_UPDATE", false) == true
             updateTriggerFlow.value = true
         }
 
@@ -222,15 +224,15 @@ class MainActivity : ComponentActivity() {
             val shortcutAction = intent?.action
 
             var showOtaGooglePrompt by remember { mutableStateOf(!Vault.hasPromptedGoogleSignIn(this@MainActivity) && Vault.getGoogleEmail(this@MainActivity).isEmpty()) }
-            var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
-            var isDownloadingUpdate by remember { mutableStateOf(false) }
             val triggerUpdate by updateTriggerFlow.collectAsState()
 
             LaunchedEffect(triggerUpdate) {
                 if (triggerUpdate) {
                     try {
                         val info = UpdateManager.checkForUpdates()
-                        if (info.isUpdateAvailable) updateInfo = info
+                        if (info.isUpdateAvailable) {
+                            AppState.availableUpdate.value = info
+                        }
                     } catch (_: Exception) { }
                     updateTriggerFlow.value = false
                 }
@@ -239,7 +241,9 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 try {
                     val info = UpdateManager.checkForUpdates()
-                    if (info.isUpdateAvailable) updateInfo = info
+                    if (info.isUpdateAvailable) {
+                        AppState.availableUpdate.value = info
+                    }
                 } catch (_: Exception) { }
             }
 
@@ -442,60 +446,25 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    updateInfo?.let { info ->
-                        AlertDialog(
-                            onDismissRequest = { updateInfo = null },
-                            title = {
-                                Column {
-                                    Text("Update Available", fontWeight = FontWeight.Black, fontSize = 20.sp)
-                                    if (info.releaseTitle.isNotBlank()) {
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(text = info.releaseTitle, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                                    }
+                    val activeUpdate by AppState.availableUpdate
+                    val autoStartDownload by AppState.autoStartUpdateDownload
+
+                    AnimatedVisibility(
+                        visible = activeUpdate != null,
+                        enter = fadeIn(tween(150)) + slideInVertically(tween(300)) { it / 8 },
+                        exit = fadeOut(tween(150)) + slideOutVertically(tween(300)) { it / 8 },
+                        modifier = Modifier.fillMaxSize().zIndex(50f)
+                    ) {
+                        activeUpdate?.let { info ->
+                            UpdateSubView(
+                                info = info,
+                                autoStartDownload = autoStartDownload,
+                                onDismiss = {
+                                    AppState.availableUpdate.value = null
+                                    AppState.autoStartUpdateDownload.value = false
                                 }
-                            },
-                            text = {
-                                Column(modifier = Modifier.fillMaxWidth().heightIn(max = 350.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                    Text(text = "Version ${info.latestVersion} is ready to download. Do you want to install it now?", color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp)
-                                    if (info.features.isNotEmpty()) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text("✨ Features", fontSize = 12.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.primary, letterSpacing = 0.5.sp)
-                                            info.features.forEach { feature ->
-                                                Row(verticalAlignment = Alignment.Top) {
-                                                    Text("•", color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(end = 8.dp))
-                                                    Text(feature, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp)
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if (info.fixes.isNotEmpty()) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text("🛠 Fixes", fontSize = 12.sp, fontWeight = FontWeight.Black, color = Color(0xFF10B981), letterSpacing = 0.5.sp)
-                                            info.fixes.forEach { fix ->
-                                                Row(verticalAlignment = Alignment.Top) {
-                                                    Text("•", color = Color(0xFF10B981), modifier = Modifier.padding(end = 8.dp))
-                                                    Text(fix, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-                            confirmButton = {
-                                Button(
-                                    onClick = {
-                                        isDownloadingUpdate = true
-                                        UpdateManager.downloadAndInstallUpdate(context = this@MainActivity, downloadUrl = info.downloadUrl, version = info.latestVersion)
-                                        updateInfo = null
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                                ) {
-                                    Text(if (isDownloadingUpdate) "Downloading..." else "Update Now", fontWeight = FontWeight.Bold)
-                                }
-                            },
-                            dismissButton = { TextButton(onClick = { updateInfo = null }) { Text("Later", color = MaterialTheme.colorScheme.onSurfaceVariant) } },
-                            containerColor = MaterialTheme.colorScheme.surface
-                        )
+                            )
+                        }
                     }
                 }
             }

@@ -321,8 +321,16 @@ class VtopSyncWorker(
                 }
             } catch (e: Exception) { Log.e(tag, "Background Faculty Sync Failed", e) }
 
+            // --- AUTOMATED BACKGROUND UPDATE CHECK ---
+            try {
+                val updateInfo = UpdateManager.checkForUpdates()
+                if (updateInfo.isUpdateAvailable) {
+                    NotificationHelper.showUpdateAvailableNotification(context, updateInfo)
+                }
+            } catch (e: Exception) {
+                Log.e(tag, "Background Update Check Failed", e)
+            }
             Vault.saveLastSyncTime(context)
-
             val duration = SystemClock.elapsedRealtime() - workerStart
             Telemetry.log(TelemetryStatus.SUCCESS, "VTOP_WORKER", "Worker completed", TelemetryModule.WORK, mapOf("worker" to javaClass.simpleName, "durationMs" to duration))
 

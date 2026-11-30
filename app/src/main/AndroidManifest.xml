@@ -92,6 +92,8 @@
             </intent-filter>
         </receiver>
 
+        <receiver android:name=".receivers.UpdateActionReceiver" android:exported="false" />
+
     </application>
 
 </manifest>
