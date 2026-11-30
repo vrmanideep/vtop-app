@@ -292,10 +292,15 @@ object SyncManager {
 
     private fun syncOutings(context: Context, client: VtopClient, authorizedId: String) {
         TelemetryTracer.trace("Outings", TelemetryModule.SYNC) {
+            val oldOutings = Vault.getOutings(context) ?: emptyList()
             val genHtml = client.fetchGeneralOutingRawHtml(authorizedId, null)
             val weekHtml = client.fetchWeekendOutingRawHtml(authorizedId, null)
             val allOutings = OutingParser.parseGeneral(genHtml ?: "") + OutingParser.parseWeekend(weekHtml ?: "")
-            OutingsRepository.update(context, allOutings)
+            if (allOutings.isNotEmpty()) {
+                OutpassCacheManager.autoCacheUpcomingApproved(context, client, authorizedId, allOutings)
+                OutpassCacheManager.notifyStatusChanges(context, oldOutings, allOutings)
+                OutingsRepository.update(context, allOutings)
+            }
         }
     }
 

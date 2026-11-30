@@ -71,6 +71,7 @@ import com.composables.icons.lucide.*
 import com.vtop.models.OutingModel
 import com.vtop.utils.AnalyticsManager
 import com.vtop.utils.NotificationHelper
+import com.vtop.utils.OutpassCacheManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -93,25 +94,23 @@ private fun String.toTitleCase(): String {
 
 private fun formatDate(dateStr: String?, yearFormat: Boolean = false): String {
     if (dateStr.isNullOrBlank()) return "--"
+    val cleanDate = dateStr.trim().substringBefore(" ")
     return try {
-        val isDashed = dateStr.contains("-") && dateStr.split("-")[0].length == 4
+        val isDashed = cleanDate.contains("-") && cleanDate.split("-")[0].length == 4
         val inFmt = if (isDashed) "yyyy-MM-dd" else "dd-MMM-yyyy"
         val outFmt = if (yearFormat) "dd MMM yyyy" else "dd MMM"
-        val date = SimpleDateFormat(inFmt, Locale.ENGLISH).parse(dateStr)
-        if (date != null) SimpleDateFormat(outFmt, Locale.ENGLISH).format(date) else dateStr
+        val date = SimpleDateFormat(inFmt, Locale.ENGLISH).parse(cleanDate)
+        if (date != null) SimpleDateFormat(outFmt, Locale.ENGLISH).format(date) else cleanDate
     } catch (_: Exception) {
-        dateStr
+        cleanDate
     }
-}
-
-private fun isStrictlyApproved(statusUpper: String): Boolean {
-    return (statusUpper.contains("ISSUED") || statusUpper.contains("AVAILED") || statusUpper.contains("APPROVE") || statusUpper.contains("ACCEPT")) &&
-            !statusUpper.contains("WAITING") && !statusUpper.contains("PENDING") && !statusUpper.contains("FORWARD")
 }
 
 private fun calculateLiveProgress(outD: String, outT: String, inD: String, inT: String, currentMillis: Long, isWeekend: Boolean): Triple<String, Float, Boolean> {
     try {
-        val dateFmtIn = if (outD.contains("-") && outD.split("-")[0].length == 4) "yyyy-MM-dd" else "dd-MMM-yyyy"
+        val cleanOutD = outD.trim().substringBefore(" ")
+        val cleanInD = inD.trim().substringBefore(" ")
+        val dateFmtIn = if (cleanOutD.contains("-") && cleanOutD.split("-")[0].length == 4) "yyyy-MM-dd" else "dd-MMM-yyyy"
         val sdf = SimpleDateFormat("$dateFmtIn hh:mm a", Locale.ENGLISH)
 
         val leaveStr: String
@@ -121,11 +120,11 @@ private fun calculateLiveProgress(outD: String, outT: String, inD: String, inT: 
             val parts = outT.split("-")
             val t1 = parts.getOrNull(0)?.trim() ?: return Triple("", 0f, false)
             val t2 = parts.getOrNull(1)?.trim() ?: return Triple("", 0f, false)
-            leaveStr = "$outD $t1"
-            returnStr = "$outD $t2"
+            leaveStr = "$cleanOutD $t1"
+            returnStr = "$cleanOutD $t2"
         } else {
-            leaveStr = "$outD ${outT.replace("-", "").trim()}"
-            returnStr = "$inD ${inT.replace("-", "").trim()}"
+            leaveStr = "$cleanOutD ${outT.replace("-", "").trim()}"
+            returnStr = "$cleanInD ${inT.replace("-", "").trim()}"
         }
 
         val leaveDate = sdf.parse(leaveStr)
@@ -299,7 +298,7 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.padding(bottom = 70.dp)
+                modifier = Modifier.padding(bottom = 96.dp)
             ) {
                 if (isFetchingForm) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -318,7 +317,7 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
                     it.type.trim().uppercase(Locale.getDefault()) == currentType
                 }.sortedByDescending { outing ->
                     try {
-                        val dateStr = outing.fromDate
+                        val dateStr = outing.fromDate.trim().substringBefore(" ")
                         if (dateStr.contains("-") && dateStr.split("-")[0].length == 4) {
                             SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH).parse(dateStr)?.time ?: 0L
                         } else if (dateStr.isNotEmpty()) {
@@ -327,26 +326,22 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
                     } catch (_: Exception) { 0L }
                 }
 
-                val activeOutings = filteredOutings.filter {
-                    val s = it.status.uppercase(Locale.getDefault())
-                    s.contains("ACCEPT") || s.contains("APPROVE") || s.contains("PENDING") || s.contains("WAITING") || s.contains("FORWARD") || s.contains("ISSUED") || s.contains("AVAIL")
-                }
-                val pastOutings = filteredOutings.filter { !activeOutings.contains(it) }
-
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 140.dp, bottom = 120.dp),
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 140.dp, bottom = 160.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    if (activeOutings.isNotEmpty()) {
-                        item { Text("ACTIVE PASSES", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp, modifier = Modifier.padding(top = 8.dp)) }
-
+                    if (filteredOutings.isNotEmpty()) {
                         items(
-                            items = activeOutings,
+                            items = filteredOutings,
                             key = { outing -> "${outing.type}_${outing.id}_${outing.fromDate}_${outing.fromTime}" }
                         ) { outing ->
+                            val isCachedOffline = remember(outing.id, fetchingPdfIds) {
+                                OutpassCacheManager.isPassCached(context, outing.id)
+                            }
                             ActiveOutingCard(
                                 outing = outing,
+                                isCachedOffline = isCachedOffline,
                                 isFetching = fetchingPdfIds.contains(outing.id),
                                 isSharing = fetchingPdfIds.contains(outing.id + "_share"),
                                 isDownloading = fetchingPdfIds.contains(outing.id + "_dl"),
@@ -377,20 +372,7 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
                                 onDelete = { handler.onDelete(outing.id, outing.type == "WEEKEND") }
                             )
                         }
-                    }
-
-                    if (pastOutings.isNotEmpty()) {
-                        item { Text("HISTORY", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp, modifier = Modifier.padding(top = 16.dp)) }
-
-                        items(
-                            items = pastOutings,
-                            key = { outing -> "${outing.type}_${outing.id}_${outing.fromDate}_${outing.fromTime}" }
-                        ) { outing ->
-                            HistoryOutingCard(outing)
-                        }
-                    }
-
-                    if (activeOutings.isEmpty() && pastOutings.isEmpty()) {
+                    } else {
                         item {
                             Column(
                                 modifier = Modifier
@@ -403,7 +385,7 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
                                 Spacer(Modifier.height(16.dp))
                                 Text("No outings yet this semester", color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                                 Spacer(Modifier.height(8.dp))
-                                Text("Tap the button below to submit your first request", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=0.7f), fontSize = 12.sp)
+                                Text("Tap the button below to submit your first request", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f), fontSize = 12.sp)
                             }
                         }
                     }
@@ -467,18 +449,31 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
 private fun ApprovalJourney(statusStr: String, type: String) {
     val s = statusStr.uppercase(Locale.getDefault())
     val themePrimary = MaterialTheme.colorScheme.primary
+    val isWeekend = type.equals("WEEKEND", ignoreCase = true)
 
-    val isMentorApproved = !s.contains("MENTOR") && (s.contains("WARDEN") || s.contains("ACCEPT") || s.contains("APPROVE"))
-    val isWardenApproved = s.contains("ACCEPT") || s.contains("APPROVE") || s.contains("ISSUED")
+    val isWardenApproved = OutpassCacheManager.isStrictlyApproved(statusStr)
+    val isMentorApproved = !s.contains("MENTOR") && (s.contains("WARDEN") || s.contains("FORWARD") || isWardenApproved)
     val isRejected = s.contains("REJECT") || s.contains("CANCEL") || s.contains("DECLINE")
 
-    val steps = listOf("Submitted", "Mentor Approval", "Warden Approval", "Pass Available")
+    val steps = if (isWeekend) {
+        listOf("Submitted", "Warden Approval", "Pass Available")
+    } else {
+        listOf("Submitted", "Mentor Approval", "Warden Approval", "Pass Available")
+    }
 
-    val currentStep = when {
-        isRejected -> -1
-        isWardenApproved -> 3
-        isMentorApproved -> 2
-        else -> 1
+    val currentStep = if (isWeekend) {
+        when {
+            isRejected -> -1
+            isWardenApproved -> 2
+            else -> 1
+        }
+    } else {
+        when {
+            isRejected -> -1
+            isWardenApproved -> 3
+            isMentorApproved -> 2
+            else -> 1
+        }
     }
 
     Column(modifier = Modifier.padding(vertical = 4.dp)) {
@@ -523,6 +518,7 @@ private fun ApprovalJourney(statusStr: String, type: String) {
 @Composable
 private fun ActiveOutingCard(
     outing: OutingModel,
+    isCachedOffline: Boolean,
     isFetching: Boolean,
     isSharing: Boolean,
     isDownloading: Boolean,
@@ -531,9 +527,8 @@ private fun ActiveOutingCard(
     onDownloadPass: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val statusUpper = outing.status.uppercase(Locale.getDefault())
-    val isApproved = isStrictlyApproved(statusUpper)
-    val isPending = !isApproved
+    val isApproved = OutpassCacheManager.isStrictlyApproved(outing.status)
+    val isPending = !isApproved && !outing.status.uppercase(Locale.getDefault()).let { it.contains("REJECT") || it.contains("CANCEL") || it.contains("DECLINE") }
 
     if (isPending) {
         val context = LocalContext.current
@@ -627,17 +622,18 @@ private fun ActiveOutingCard(
                         )
                     }
             ) {
-                ActiveCardContent(outing, isFetching, isSharing, isDownloading, onViewPass, onSharePass, onDownloadPass)
+                ActiveCardContent(outing, isCachedOffline, isFetching, isSharing, isDownloading, onViewPass, onSharePass, onDownloadPass)
             }
         }
     } else {
-        ActiveCardContent(outing, isFetching, isSharing, isDownloading, onViewPass, onSharePass, onDownloadPass)
+        ActiveCardContent(outing, isCachedOffline, isFetching, isSharing, isDownloading, onViewPass, onSharePass, onDownloadPass)
     }
 }
 
 @Composable
 private fun ActiveCardContent(
     outing: OutingModel,
+    isCachedOffline: Boolean,
     isFetching: Boolean,
     isSharing: Boolean,
     isDownloading: Boolean,
@@ -646,7 +642,7 @@ private fun ActiveCardContent(
     onDownloadPass: () -> Unit
 ) {
     val statusUpper = outing.status.uppercase(Locale.getDefault())
-    val isApproved = isStrictlyApproved(statusUpper)
+    val isApproved = OutpassCacheManager.isStrictlyApproved(outing.status)
 
     val shortStatus = when {
         isApproved -> "Approved"
@@ -661,7 +657,7 @@ private fun ActiveCardContent(
     var currentMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     if (isApproved) {
         LaunchedEffect(Unit) {
-            while(true) {
+            while (true) {
                 delay(60.seconds)
                 currentMillis = System.currentTimeMillis()
             }
@@ -676,7 +672,13 @@ private fun ActiveCardContent(
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("${outing.type.uppercase(Locale.getDefault())} · $shortStatus", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                Text(
+                    text = outing.type.toTitleCase(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp
+                )
                 if (isApproved) {
                     Box(modifier = Modifier
                         .background(statusBg, RoundedCornerShape(6.dp))
@@ -767,7 +769,12 @@ private fun ActiveCardContent(
                     ) {
                         Icon(Lucide.FileCheck, contentDescription = null, modifier = Modifier.size(12.dp), tint = statusColor)
                         Spacer(Modifier.width(6.dp))
-                        Text("Pass available", color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (isCachedOffline) "Offline ready" else "Pass available",
+                            color = statusColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -829,39 +836,7 @@ private fun ActiveCardContent(
     }
 }
 
-@Composable
-private fun HistoryOutingCard(outing: OutingModel) {
-    val statusUpper = outing.status.uppercase(Locale.getDefault())
-    val isApproved = isStrictlyApproved(statusUpper)
-    val isRejected = statusUpper.contains("REJECT") || statusUpper.contains("CANCEL") || statusUpper.contains("DECLINE")
 
-    val statusColor = when {
-        isApproved -> OutingColorSuccess
-        isRejected -> OutingColorDanger
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-
-    Card(
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(modifier = Modifier
-            .padding(16.dp)
-            .fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp)) {
-                Text(outing.place, color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(4.dp))
-                val outT = if (outing.type.uppercase(Locale.getDefault()) == "WEEKEND") outing.fromTime.substringBefore("-").trim() else outing.fromTime.replace("-", "").trim()
-                Text("${formatDate(outing.fromDate)} · $outT", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-            }
-            Text(outing.status.toTitleCase(), color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End)
-        }
-    }
-}
 
 // --------------------------------------------------------
 // UNIFIED WIZARD FORMS
@@ -872,6 +847,7 @@ private fun HistoryOutingCard(outing: OutingModel) {
 private fun FormDatePickerDialog(
     initialDateMillis: Long,
     minDateMillis: Long? = null,
+    maxDateMillis: Long? = null,
     onDateSelected: (Long) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -879,22 +855,37 @@ private fun FormDatePickerDialog(
         initialSelectedDateMillis = initialDateMillis,
         selectableDates = object : SelectableDates {
             override fun isSelectableDate(utcTimeMillis: Long): Boolean {
-                return if (minDateMillis != null) {
-                    // Compare purely by day to avoid timezone shifting issues
-                    val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = utcTimeMillis }
-                    val minCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = minDateMillis }
-                    cal.set(Calendar.HOUR_OF_DAY, 0)
-                    cal.set(Calendar.MINUTE, 0)
-                    cal.set(Calendar.SECOND, 0)
-                    cal.set(Calendar.MILLISECOND, 0)
+                val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                    timeInMillis = utcTimeMillis
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
 
-                    minCal.set(Calendar.HOUR_OF_DAY, 0)
-                    minCal.set(Calendar.MINUTE, 0)
-                    minCal.set(Calendar.SECOND, 0)
-                    minCal.set(Calendar.MILLISECOND, 0)
+                if (minDateMillis != null) {
+                    val minCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                        timeInMillis = minDateMillis
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    if (cal.timeInMillis < minCal.timeInMillis) return false
+                }
 
-                    cal.timeInMillis >= minCal.timeInMillis
-                } else true
+                if (maxDateMillis != null) {
+                    val maxCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                        timeInMillis = maxDateMillis
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    if (cal.timeInMillis > maxCal.timeInMillis) return false
+                }
+
+                return true
             }
         }
     )
@@ -1040,6 +1031,20 @@ private fun OutingWizardDialog(
         }.timeInMillis
     }
 
+    val maxOutDateMillis = remember {
+        Calendar.getInstance().apply {
+            timeInMillis = todayStartMillis
+            add(Calendar.DAY_OF_YEAR, 30)
+        }.timeInMillis
+    }
+
+    val maxInDateMillis = remember(outDateMillis) {
+        Calendar.getInstance().apply {
+            timeInMillis = outDateMillis
+            add(Calendar.DAY_OF_YEAR, 15)
+        }.timeInMillis
+    }
+
     fun formatTimeDisplay(hour: Int, min: Int): String {
         val cal = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, hour); set(Calendar.MINUTE, min) }
         return timeFmt.format(cal.time)
@@ -1051,17 +1056,35 @@ private fun OutingWizardDialog(
     var showInTimePicker by remember { mutableStateOf(false) }
 
     if (showOutDatePicker) {
-        FormDatePickerDialog(initialDateMillis = outDateMillis, minDateMillis = todayStartMillis, onDateSelected = {
-            outDateMillis = it
-            if (inDateMillis < outDateMillis) inDateMillis = outDateMillis
-            showOutDatePicker = false
-        }, onDismiss = { showOutDatePicker = false })
+        FormDatePickerDialog(
+            initialDateMillis = outDateMillis,
+            minDateMillis = todayStartMillis,
+            maxDateMillis = maxOutDateMillis,
+            onDateSelected = {
+                outDateMillis = it
+                val newMaxIn = Calendar.getInstance().apply {
+                    timeInMillis = it
+                    add(Calendar.DAY_OF_YEAR, 15)
+                }.timeInMillis
+                if (inDateMillis < outDateMillis || inDateMillis > newMaxIn) {
+                    inDateMillis = outDateMillis
+                }
+                showOutDatePicker = false
+            },
+            onDismiss = { showOutDatePicker = false }
+        )
     }
     if (showInDatePicker) {
-        FormDatePickerDialog(initialDateMillis = inDateMillis, minDateMillis = outDateMillis, onDateSelected = {
-            inDateMillis = it
-            showInDatePicker = false
-        }, onDismiss = { showInDatePicker = false })
+        FormDatePickerDialog(
+            initialDateMillis = inDateMillis,
+            minDateMillis = outDateMillis,
+            maxDateMillis = maxInDateMillis,
+            onDateSelected = {
+                inDateMillis = it
+                showInDatePicker = false
+            },
+            onDismiss = { showInDatePicker = false }
+        )
     }
 
     if (showOutTimePicker) {
@@ -1118,12 +1141,12 @@ private fun OutingWizardDialog(
                     }
                 }
             } else {
-                OutlinedTextField(value = generalPlace, onValueChange = { if(it.length <= 25) generalPlace = it }, label = { Text("Place of Visit", color = Color.Gray) }, modifier = Modifier.fillMaxWidth(), colors = fieldColors, singleLine = true, shape = RoundedCornerShape(12.dp))
+                OutlinedTextField(value = generalPlace, onValueChange = { if (it.length <= 20) generalPlace = it }, label = { Text("Place of Visit (max 20)", color = Color.Gray) }, modifier = Modifier.fillMaxWidth(), colors = fieldColors, singleLine = true, shape = RoundedCornerShape(12.dp))
             }
 
             Spacer(Modifier.height(24.dp))
             Text("Purpose", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
-            OutlinedTextField(value = purpose, onValueChange = { if(it.length <= 25) purpose = it }, placeholder = { Text("Brief reason for leave", color = Color.Gray) }, modifier = Modifier.fillMaxWidth(), colors = fieldColors, singleLine = true, shape = RoundedCornerShape(12.dp))
+            OutlinedTextField(value = purpose, onValueChange = { if (it.length <= 20) purpose = it }, placeholder = { Text("Brief reason for leave (max 20)", color = Color.Gray) }, modifier = Modifier.fillMaxWidth(), colors = fieldColors, singleLine = true, shape = RoundedCornerShape(12.dp))
 
             if (type == "WEEKEND") {
                 Spacer(Modifier.height(24.dp))
@@ -1218,13 +1241,13 @@ private fun OutingWizardDialog(
                 }
                 showConfirmSheet = true
             },
-            enabled = canProceed, // Compose built-in state
+            enabled = canProceed,
             modifier = Modifier.fillMaxWidth().padding(24.dp).height(56.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = themePrimary,
-                disabledContainerColor = Color(0xFF151515), // Matches exact dark grey
+                disabledContainerColor = Color(0xFF151515),
                 contentColor = onThemePrimary,
-                disabledContentColor = Color(0xFF555555) // Dimmed text color
+                disabledContentColor = Color(0xFF555555)
             ),
             shape = RoundedCornerShape(16.dp)
         ) {
@@ -1239,7 +1262,7 @@ private fun OutingWizardDialog(
         ModalBottomSheet(
             onDismissRequest = { showConfirmSheet = false },
             sheetState = sheetState,
-            containerColor = Color(0xFF1E1E1E) // Premium dark background
+            containerColor = Color(0xFF1E1E1E)
         ) {
             Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp).padding(bottom = 32.dp)) {
                 Text("Apply for ${type.lowercase(Locale.getDefault())} outing", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -1326,7 +1349,7 @@ private fun OutingWizardDialog(
                         }
                     },
                     modifier = Modifier.fillMaxWidth().height(56.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = themePrimary), // Now uses app's dynamic theme!
+                    colors = ButtonDefaults.buttonColors(containerColor = themePrimary),
                     shape = RoundedCornerShape(28.dp)
                 ) {
                     if (isSubmitting) CircularProgressIndicator(color = onThemePrimary, modifier = Modifier.size(24.dp), strokeWidth = 2.dp)

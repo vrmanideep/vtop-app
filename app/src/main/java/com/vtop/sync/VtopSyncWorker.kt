@@ -266,29 +266,8 @@ class VtopSyncWorker(
             val newOutings = OutingParser.parseGeneral(genHtml) + OutingParser.parseWeekend(weekHtml)
 
             if (newOutings.isNotEmpty()) {
-                newOutings.forEach { newOut ->
-                    val oldOut = oldOutings.find { it.id == newOut.id }
-                    val isExpired = try {
-                        val sdfOut = if (newOut.fromDate.contains("-") && newOut.fromDate.split("-")[0].length == 4) SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH) else SimpleDateFormat("dd-MMM-yyyy", Locale.ENGLISH)
-                        val startDate = sdfOut.parse(newOut.fromDate)
-                        val todayMidnight = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.time
-                        startDate != null && startDate.before(todayMidnight)
-                    } catch (_: Exception) { false }
-
-                    if (oldOut != null && oldOut.status != newOut.status && !isExpired) {
-                        val s = newOut.status.uppercase(Locale.getDefault())
-                        val oldS = oldOut.status.uppercase(Locale.getDefault())
-                        val notifId = 501 + (newOut.id.hashCode() % 1000)
-
-                        if (s.contains("FORWARD") && !oldS.contains("FORWARD")) {
-                            NotificationHelper.showNotification(context, "Outing Update", "Your mentor has approved your request.", notifId)
-                        } else if ((s.contains("APPROVE") || s.contains("ACCEPT") || s.contains("ISSUED")) && !oldS.contains("APPROVE") && !oldS.contains("ACCEPT")) {
-                            NotificationHelper.showNotification(context, "Outing Approved!", "Your warden has approved your request.", notifId)
-                        } else if ((s.contains("REJECT") || s.contains("DECLINE")) && !oldS.contains("REJECT") && !oldS.contains("DECLINE")) {
-                            NotificationHelper.showNotification(context, "Outing Rejected", "Your outing request was rejected.", notifId)
-                        }
-                    }
-                }
+                OutpassCacheManager.autoCacheUpcomingApproved(context, client, authorizedId, newOutings)
+                OutpassCacheManager.notifyStatusChanges(context, oldOutings, newOutings)
                 OutingsRepository.update(context, newOutings)
             }
 

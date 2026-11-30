@@ -69,7 +69,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.jsoup.Jsoup
 import java.io.File
+import java.util.Calendar
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 
@@ -158,10 +160,8 @@ class MainActivity : ComponentActivity() {
         } else {
             WorkManager.getInstance(this).cancelUniqueWork("VTOP_BACKGROUND_SYNC")
         }
-
-        val testAttendanceWorker = OneTimeWorkRequestBuilder<VtopSyncWorker>().build() // FIX: Removed redundant qualifier
+        val testAttendanceWorker = OneTimeWorkRequestBuilder<VtopSyncWorker>().build()
         WorkManager.getInstance(this).enqueue(testAttendanceWorker)
-
         lifecycleScope.launch(Dispatchers.IO) {
             // Silently wipe any leftover outpass PDFs from the cache
             cacheDir.listFiles { file -> file.extension == "pdf" }?.forEach { it.delete() }
@@ -291,23 +291,88 @@ class MainActivity : ComponentActivity() {
 
                                             override fun onFetchWeekendFormData(callback: FetchCallback) {
                                                 val regNo = Vault.getRegNo(this@MainActivity).takeIf { it.isNotBlank() } ?: (Vault.getCredentials(this@MainActivity)[0] ?: "Unknown")
-                                                val dummyData = mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-", "parentContact" to "0000000000")
-                                                callback.onResult(dummyData)
+                                                val dayOfWeek = Calendar.getInstance().get(Calendar.DAY_OF_WEEK)
+                                                val isWeekendWindowOpen = dayOfWeek in Calendar.TUESDAY..Calendar.FRIDAY
+
+                                                val client = SessionManager.getSyncClient()
+                                                if (client == null) {
+                                                    if (!isWeekendWindowOpen) {
+                                                        callback.onResult(mapOf("error" to "You are eligible to fill this form from Tuesday 12:00AM to Friday 11:59PM"))
+                                                    } else {
+                                                        callback.onResult(mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-", "parentContact" to "0000000000"))
+                                                    }
+                                                    return
+                                                }
+
+                                                lifecycleScope.launch(Dispatchers.IO) {
+                                                    try {
+                                                        client.authorizedId = regNo
+                                                        val html = client.fetchWeekendOutingRawHtml(regNo, null)
+                                                        if (!html.isNullOrBlank()) {
+                                                            val doc = Jsoup.parse(html)
+                                                            val jsonBom = doc.selectFirst("input#jsonBom")?.attr("value")?.trim().orEmpty()
+                                                            val hasFormInputs = doc.selectFirst("input#outingDate, select#outTime, input#contactNumber") != null
+                                                            if (jsonBom.isNotEmpty() && !hasFormInputs) {
+                                                                withContext(Dispatchers.Main) {
+                                                                    callback.onResult(mapOf("error" to jsonBom))
+                                                                }
+                                                                return@launch
+                                                            }
+                                                        } else if (!isWeekendWindowOpen) {
+                                                            withContext(Dispatchers.Main) {
+                                                                callback.onResult(mapOf("error" to "You are eligible to fill this form from Tuesday 12:00AM to Friday 11:59PM"))
+                                                            }
+                                                            return@launch
+                                                        }
+
+                                                        withContext(Dispatchers.Main) {
+                                                            callback.onResult(mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-", "parentContact" to "0000000000"))
+                                                        }
+                                                    } catch (_: Exception) {
+                                                        withContext(Dispatchers.Main) {
+                                                            if (!isWeekendWindowOpen) {
+                                                                callback.onResult(mapOf("error" to "You are eligible to fill this form from Tuesday 12:00AM to Friday 11:59PM"))
+                                                            } else {
+                                                                callback.onResult(mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-", "parentContact" to "0000000000"))
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
 
                                             override fun onViewPass(id: String, isWeekend: Boolean, onReady: (File?) -> Unit) {
+                                                // 1. Offline-first: serve immediately from persistent outpass cache if present
+                                                OutpassCacheManager.getCachedPass(this@MainActivity, id)?.let { cachedFile ->
+                                                    onReady(cachedFile)
+                                                    return
+                                                }
+
+                                                // 2. Fallback to live VTOP fetch only if status is strictly approved
                                                 lifecycleScope.launch(Dispatchers.IO) {
                                                     try {
+                                                        val outing = Vault.getOutings(this@MainActivity).find { it.id == id }
+                                                        if (outing != null && (!outing.canDownload || !OutpassCacheManager.isStrictlyApproved(outing.status))) {
+                                                            withContext(Dispatchers.Main) {
+                                                                Toast.makeText(this@MainActivity, "Outpass is not approved yet.", Toast.LENGTH_SHORT).show()
+                                                                onReady(null)
+                                                            }
+                                                            return@launch
+                                                        }
+
                                                         val regNo = Vault.getRegNo(this@MainActivity)
                                                         val client = SessionManager.getSyncClient()
-                                                            ?: throw Exception("Session expired. Please pull down to sync again.")
+                                                            ?: throw Exception("Offline & pass not cached yet. Sync once with internet to cache it.")
 
                                                         client.authorizedId = regNo
-                                                        val tempFile = File(cacheDir, "outpass_$id.pdf")
-                                                        val success = client.downloadAndCacheOutpass(id, isWeekend, regNo, tempFile)
+                                                        val targetFile = if (outing != null) {
+                                                            OutpassCacheManager.downloadAndSaveIfEligible(this@MainActivity, client, regNo, outing)
+                                                        } else {
+                                                            val fallback = File(filesDir, "outpasses/$id.pdf").apply { parentFile?.mkdirs() }
+                                                            if (client.downloadAndCacheOutpass(id, isWeekend, regNo, fallback)) fallback else null
+                                                        }
 
-                                                        if (success && tempFile.exists()) {
-                                                            withContext(Dispatchers.Main) { onReady(tempFile) }
+                                                        if (targetFile != null && targetFile.exists()) {
+                                                            withContext(Dispatchers.Main) { onReady(targetFile) }
                                                         } else {
                                                             withContext(Dispatchers.Main) {
                                                                 Toast.makeText(this@MainActivity, "Failed to fetch outpass", Toast.LENGTH_SHORT).show()

@@ -418,29 +418,83 @@ object NotificationHelper {
             e.printStackTrace()
         }
     }
-}
 
-object BatteryUtils {
+    // 12. Fire Outing Approved Notification with Quick View & Share Actions
+    fun showOutingApprovedNotification(
+        context: Context,
+        outingId: String,
+        place: String,
+        cachedPdf: File?,
+        notificationId: Int
+    ) {
+        val openOutingsIntent = Intent(context, MainActivity::class.java).apply {
+            action = "com.vtop.SHORTCUT_OUTINGS"
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            notificationId,
+            openOutingsIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
 
-    fun requestBatteryExemption(context: Context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val message = if (cachedPdf != null) {
+            "Your warden approved your outing to $place. Outpass cached offline."
+        } else {
+            "Your warden has approved your request to $place."
+        }
 
-            if (!powerManager.isIgnoringBatteryOptimizations(context.packageName)) {
-                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                    data = Uri.parse("package:${context.packageName}")
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Outing Approved!")
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(contentPendingIntent)
+            .setAutoCancel(true)
+
+        if (cachedPdf != null && cachedPdf.exists()) {
+            try {
+                val uri = OutpassCacheManager.getFileProviderUri(context, cachedPdf)
+
+                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/pdf")
+                    flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK
                 }
-                context.startActivity(intent)
+                val viewPendingIntent = PendingIntent.getActivity(
+                    context,
+                    notificationId + 10000,
+                    viewIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+
+                val shareRawIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/pdf"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val shareChooser = Intent.createChooser(shareRawIntent, "Share Outpass").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val sharePendingIntent = PendingIntent.getActivity(
+                    context,
+                    notificationId + 20000,
+                    shareChooser,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+
+                builder.addAction(android.R.drawable.ic_menu_view, "View Pass", viewPendingIntent)
+                builder.addAction(android.R.drawable.ic_menu_share, "Share", sharePendingIntent)
+            } catch (e: Exception) {
+                e.printStackTrace()
             }
         }
-    }
 
-    fun isExempt(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-            return powerManager.isIgnoringBatteryOptimizations(context.packageName)
+        try {
+            telemetry("OUTING_APPROVED_POSTED", "Outing Approved! ($outingId)", notificationId)
+            NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+        } catch (e: SecurityException) {
+            e.printStackTrace()
         }
-        return true
     }
 }
