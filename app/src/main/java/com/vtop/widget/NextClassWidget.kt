@@ -172,6 +172,41 @@ class NextClassWidget : GlanceAppWidget() {
                 } catch (_: Exception) {}
             }
 
+            val preCommencementDate: String? = run {
+                val sdfParse = SimpleDateFormat("dd-MMM-yyyy", Locale.ENGLISH)
+                val sdfKey = SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH)
+
+                val firstInstructional = calendarEvents
+                    .filter {
+                        val p = it.particulars ?: ""
+                        p.contains("First Instructional Day", ignoreCase = true) ||
+                                p.contains("Commencement", ignoreCase = true)
+                    }
+                    .mapNotNull { runCatching { sdfParse.parse(it.date.trim()) }.getOrNull() }
+                    .minOrNull()
+
+                val earliestInstructional = firstInstructional ?: calendarEvents
+                    .filter {
+                        val p = it.particulars ?: ""
+                        p.contains("Instructional Day", ignoreCase = true) &&
+                                !p.contains("No Instructional", ignoreCase = true) &&
+                                !p.contains("Non Instructional", ignoreCase = true)
+                    }
+                    .mapNotNull { runCatching { sdfParse.parse(it.date.trim()) }.getOrNull() }
+                    .minOrNull()
+
+                val earliestDate = earliestInstructional ?: timetable?.courseStartDates?.values
+                    ?.mapNotNull { runCatching { sdfParse.parse(it.trim()) }.getOrNull() }
+                    ?.minOrNull()
+
+                val commencementDateStr = earliestDate?.let { sdfKey.format(it) }
+                val todayStrKey = sdfKey.format(cal.time)
+
+                if (commencementDateStr != null && todayStrKey < commencementDateStr) {
+                    SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(earliestDate)
+                } else null
+            }
+
             val sharedPrefs = context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
             val mergeLabs = sharedPrefs.getBoolean("MERGE_LABS", true)
 
@@ -221,7 +256,7 @@ class NextClassWidget : GlanceAppWidget() {
                 }
             }
 
-            if (todayExams.isEmpty() && todayHoliday == null) {
+            if (preCommencementDate == null && todayExams.isEmpty() && todayHoliday == null) {
                 val todayStr = SimpleDateFormat("EEEE", Locale.getDefault()).format(cal.time)
                 val todayCourses = processAndMergeCourses(timetable?.scheduleMap?.get(todayStr) ?: emptyList(), mergeLabs)
 
@@ -292,6 +327,7 @@ class NextClassWidget : GlanceAppWidget() {
                     ) {
                         when {
                             semesterEnded -> EmptyWidgetContent("Semester Completed")
+                            preCommencementDate != null -> PreCommencementWidgetContent(preCommencementDate)
                             displayExam != null -> ExamWidgetContent(context, displayExam, secondExam)
                             displayCourse != null -> {
                                 val activeReminder = reminders.find { it.classId == displayCourse.classId }
@@ -465,6 +501,34 @@ class NextClassWidget : GlanceAppWidget() {
         }
     }
 
+    @Composable
+    private fun PreCommencementWidgetContent(commencementDate: String) {
+        val textPrimary = ColorProvider(day = Color(0xFF18181B), night = Color(0xFFFFFFFF))
+
+        Column(
+            modifier = GlanceModifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = "Classes begin on",
+                style = TextStyle(
+                    color = ColorProvider(day = Color(0xFF10B981), night = Color(0xFF10B981)),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            )
+            Spacer(modifier = GlanceModifier.height(4.dp))
+            Text(
+                text = commencementDate,
+                style = TextStyle(
+                    color = textPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            )
+        }
+    }
     @Composable
     private fun EmptyWidgetContent(message: String) {
         val textPrimary = ColorProvider(day = Color(0xFF18181B), night = Color(0xFFFFFFFF))
