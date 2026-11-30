@@ -324,7 +324,43 @@ fun Timetable(
     // --- DYNAMIC HOLIDAY LOGIC ---
     val selectedSemId = remember { Vault.getSelectedSemester(context)[0] }
     val academicEvents = remember(selectedSemId) { Vault.getAcademicCalendar(context, selectedSemId) }
+    val commencementDateStr = remember(academicEvents, timetable) {
+        val sdfParse = SimpleDateFormat("dd-MMM-yyyy", Locale.ENGLISH)
+        val sdfKey = SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH)
 
+        val firstInstructional = academicEvents
+            .filter {
+                val p = it.particulars ?: ""
+                p.contains("First Instructional Day", ignoreCase = true) ||
+                        p.contains("Commencement", ignoreCase = true)
+            }
+            .mapNotNull { runCatching { sdfParse.parse(it.date) }.getOrNull() }
+            .minOrNull()
+
+        val earliestInstructional = firstInstructional ?: academicEvents
+            .filter {
+                val p = it.particulars ?: ""
+                p.contains("Instructional Day", ignoreCase = true) &&
+                        !p.contains("No Instructional", ignoreCase = true) &&
+                        !p.contains("Non Instructional", ignoreCase = true)
+            }
+            .mapNotNull { runCatching { sdfParse.parse(it.date) }.getOrNull() }
+            .minOrNull()
+
+        val earliestDate = earliestInstructional ?: timetable.courseStartDates.values
+            .mapNotNull { runCatching { sdfParse.parse(it) }.getOrNull() }
+            .minOrNull()
+
+        earliestDate?.let { sdfKey.format(it) }
+    }
+    val commencementDisplayDate = remember(commencementDateStr) {
+        commencementDateStr?.let { str ->
+            try {
+                val d = SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH).parse(str)
+                if (d != null) SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(d) else str
+            } catch (_: Exception) { str }
+        }
+    }
     val normalizedHolidays = remember(academicEvents) {
         val holidayMap = mutableMapOf<String, String>()
         val sdfParse = SimpleDateFormat("dd-MMM-yyyy", Locale.ENGLISH)
@@ -437,7 +473,12 @@ fun Timetable(
 
                 val isHolidayVisible = showHolidays && holidayToday != null
 
-                val rawCourses = if (examsToday.isNotEmpty() || isHolidayVisible) emptyList() else timetable.scheduleMap.entries.firstOrNull { it.key.trim().equals(dayName, ignoreCase = true) }?.value ?: emptyList()
+                val isBeforeCommencement = commencementDateStr != null && dateStr < commencementDateStr
+                val rawCourses = if (examsToday.isNotEmpty() || isHolidayVisible || isBeforeCommencement) {
+                    emptyList()
+                } else {
+                    timetable.scheduleMap.entries.firstOrNull { it.key.trim().equals(dayName, ignoreCase = true) }?.value ?: emptyList()
+                }
                 val isExpanded = expandedDateStr == dateStr
                 val daysOffset = abs(index - todayIndex)
                 val rowAlpha = when (daysOffset) { 0 -> 1f; 1, 2 -> 0.85f; in 3..5 -> 0.6f; in 6..14 -> 0.35f; else -> 0.15f }
@@ -492,7 +533,7 @@ fun Timetable(
                             )
                         }
                     }
-                } else if (isPrepDay && nextExamForPrep != null) {
+                } else if (!isBeforeCommencement && isPrepDay && nextExamForPrep != null) {
                     NextExamGapRow(dateCal, nextExamForPrep, isToday, rowAlpha)
                 } else if (isHolidayVisible) {
                     HolidayRow(dateCal, holidayToday!!, isToday, rowAlpha)
@@ -507,6 +548,9 @@ fun Timetable(
                         isExpanded = isExpanded,
                         alpha = rowAlpha,
                         currentTimeStr = currentTimeStr,
+                        commencementMessage = if (isBeforeCommencement && commencementDisplayDate != null) {
+                            "Classes begin on $commencementDisplayDate"
+                        } else null,
                         onExpandToggle = { expandedDateStr = if (isExpanded) "" else dateStr },
                         onCourseClick = { selectedCourse = it }
                     )
@@ -533,7 +577,8 @@ fun Timetable(
                 sortedExams = sortedExams,
                 normalizedHolidays = normalizedHolidays,
                 currentTimeStr = currentTimeStr,
-                showHolidays = showHolidays
+                showHolidays = showHolidays,
+                commencementDateStr = commencementDateStr
             )
         }
 
@@ -601,7 +646,8 @@ fun NextClassCard(
     sortedExams: List<Pair<String, ExamScheduleModel>>,
     normalizedHolidays: Map<String, String>,
     currentTimeStr: String,
-    showHolidays: Boolean = true
+    showHolidays: Boolean = true,
+    commencementDateStr: String? = null
 ) {
     val context = LocalContext.current
     val sharedPrefs = remember { context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE) }
@@ -610,7 +656,7 @@ fun NextClassCard(
     val themeOnSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
     val sdfDateKey = remember { SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH) }
 
-    val nextEvent: Pair<Any, Pair<String, Color>>? = remember(timetable, sortedExams, normalizedHolidays, currentTimeStr, showHolidays) {
+    val nextEvent: Pair<Any, Pair<String, Color>>? = remember(timetable, sortedExams, normalizedHolidays, currentTimeStr, showHolidays, commencementDateStr) {
         val mergeLabs = sharedPrefs.getBoolean("MERGE_LABS", true)
         val cal = Calendar.getInstance()
         val todayStrKey = sdfDateKey.format(cal.time)
@@ -642,6 +688,14 @@ fun NextClassCard(
         val holidayToday = normalizedHolidays[todayStrKey]
         if (showHolidays && holidayToday != null) {
             return@remember Pair(holidayToday, "HOLIDAY TODAY" to Color(0xFF10B981))
+        }
+
+        if (commencementDateStr != null && todayStrKey < commencementDateStr) {
+            val displayDate = try {
+                val d = sdfDateKey.parse(commencementDateStr)
+                if (d != null) SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(d) else commencementDateStr
+            } catch (_: Exception) { commencementDateStr }
+            return@remember Pair("Classes begin on $displayDate", "NO CLASSES YET" to themeOnSurfaceVariant)
         }
 
         val todayStr = SimpleDateFormat("EEEE", Locale.ENGLISH).format(cal.time)
@@ -735,8 +789,13 @@ fun NextClassCard(
                         Text(event.courseCode.clean(), fontSize = 22.sp, fontWeight = FontWeight.Black, color = themeOnSurface)
                         Text(event.mergedTimeSlot.clean(), fontSize = 12.sp, color = themeOnSurfaceVariant)
                     } else if (event is String) {
-                        Text("🌴 HOLIDAY", fontSize = 22.sp, fontWeight = FontWeight.Black, color = themeOnSurface)
-                        Text(event, fontSize = 12.sp, color = themeOnSurfaceVariant)
+                        if (headerText == "NO CLASSES YET") {
+                            Text("No Classes", fontSize = 22.sp, fontWeight = FontWeight.Black, color = themeOnSurface)
+                            Text(event, fontSize = 12.sp, color = themeOnSurfaceVariant)
+                        } else {
+                            Text("🌴 HOLIDAY", fontSize = 22.sp, fontWeight = FontWeight.Black, color = themeOnSurface)
+                            Text(event, fontSize = 12.sp, color = themeOnSurfaceVariant)
+                        }
                     }
                 }
                 Column(horizontalAlignment = Alignment.End) {
@@ -885,8 +944,9 @@ fun ExamRow(
 fun TimetableRow(
     dateCal: Calendar, rawCourses: List<CourseSession>, allReminders: List<CourseReminder>,
     isToday: Boolean, isExpanded: Boolean, alpha: Float, currentTimeStr: String,
+    commencementMessage: String? = null,
     onExpandToggle: () -> Unit, onCourseClick: (ProcessedCourse) -> Unit
-) {
+){
     val context = LocalContext.current
     val sharedPrefs = remember { context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE) }
     val themePrimary = MaterialTheme.colorScheme.primary
@@ -953,7 +1013,13 @@ fun TimetableRow(
                 }
                 Spacer(Modifier.height(12.dp))
                 if (mergedCourses.isEmpty()) {
-                    Text("No Classes", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp, horizontal = 12.dp))
+                    Text(
+                        text = commencementMessage ?: "No Classes",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp, horizontal = 12.dp)
+                    )
                 } else {
                     LazyRow(
                         state = classListState,
@@ -973,11 +1039,28 @@ fun TimetableRow(
             Column(modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (isToday) "Today" else SimpleDateFormat("EEE", Locale.ENGLISH).format(dateCal.time), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (isToday) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            if (isToday) "Today" else SimpleDateFormat(
+                                "EEE",
+                                Locale.ENGLISH
+                            ).format(dateCal.time),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isToday) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Spacer(Modifier.width(6.dp))
-                        Text(dateCal.get(Calendar.DAY_OF_MONTH).toString(), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                        Text(
+                            dateCal.get(Calendar.DAY_OF_MONTH).toString(),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        )
                     }
-                    Text(if (mergedCourses.isEmpty()) "No Classes" else "${mergedCourses.size} Classes", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                    Text(
+                        text = if (mergedCourses.isEmpty()) (commencementMessage
+                            ?: "No Classes") else "${mergedCourses.size} Classes",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    )
                 }
                 if (mergedCourses.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
