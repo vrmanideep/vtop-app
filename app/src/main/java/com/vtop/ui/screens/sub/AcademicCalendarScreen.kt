@@ -219,7 +219,6 @@ fun AcademicCalendarScreen(onBack: () -> Unit) {
             } catch (e: Exception) {
                 return@mapNotNull null
             }
-
             var cleanTitle = event.particulars
                 .replace(" - General (Semester)", "")
                 .replace(" - Combined", "")
@@ -228,14 +227,19 @@ fun AcademicCalendarScreen(onBack: () -> Unit) {
                 .replace("\n", " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
+
+            val catRegex = Regex("\\bCAT\\b", RegexOption.IGNORE_CASE)
+            val cat2Regex = Regex("\\bCAT\\s*-?\\s*(II|2)\\b", RegexOption.IGNORE_CASE)
+            val fatRegex = Regex("\\bFAT\\b", RegexOption.IGNORE_CASE)
+
             if (cleanTitle.contains("VITOPIA", ignoreCase = true)) cleanTitle = "VITOPIA"
-            else if (cleanTitle.contains("CAT", ignoreCase = true)) cleanTitle = if (cleanTitle.contains("II")) "CAT - II (Exam)" else "CAT - I (Exam)"
+            else if (catRegex.containsMatchIn(cleanTitle)) cleanTitle = if (cat2Regex.containsMatchIn(cleanTitle)) "CAT - II (Exam)" else "CAT - I (Exam)"
             else if (cleanTitle.contains("Lab FAT", ignoreCase = true) || cleanTitle.contains("Laboratory FAT", ignoreCase = true)) cleanTitle = "Lab FAT (Exam)"
-            else if (cleanTitle.contains("FAT", ignoreCase = true) || cleanTitle.contains("Final Assessment Test", ignoreCase = true)) cleanTitle = "FAT (Exam)"
+            else if (fatRegex.containsMatchIn(cleanTitle) || cleanTitle.contains("Final Assessment Test", ignoreCase = true)) cleanTitle = "FAT (Exam)"
             else if (cleanTitle.contains("Instructional Day", ignoreCase = true) && !cleanTitle.contains("No ", ignoreCase = true) && !cleanTitle.contains("Non ", ignoreCase = true)) cleanTitle = "Instructional Day"
 
             val category = when {
-                cleanTitle.contains("Exam", true) || cleanTitle.contains("CAT", true) || cleanTitle.contains("FAT", true) -> "Exam"
+                cleanTitle.contains("Exam", true) || catRegex.containsMatchIn(cleanTitle) || fatRegex.containsMatchIn(cleanTitle) -> "Exam"
                 cleanTitle.contains("Holiday", true) || cleanTitle.contains("no instructional", true) || cleanTitle.contains("non instructional", true) || cleanTitle.contains("VITOPIA", true) -> "Holiday"
                 else -> "Event"
             }
