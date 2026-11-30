@@ -30,8 +30,8 @@ android {
         applicationId = "com.vtop"
         minSdk = 24
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.2.3"
+        versionCode = 10
+        versionName = "1.2.4"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")

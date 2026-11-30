@@ -35,6 +35,25 @@ data class ReleaseLog(
 
 val releaseHistory = listOf(
     ReleaseLog(
+        version = "Version 1.2.4",
+        tag = "v1.2.4",
+        date = "30 Nov 2026",
+        features = listOf(
+            "Added offline-first hostel outpass caching that persists approved PDFs in internal storage, auto-caches upcoming approved passes during foreground and background syncs, and automatically prunes expired passes.",
+            "Enhanced Outing Approved notifications with direct View Pass and Share actions via FileProvider, and unified outing status-change notifications across both foreground and background syncs.",
+            "Added a full-screen UpdateSubView for in-app updates along with automated background update notifications.",
+            "Added a bell curve toggle, inline controls, and area-under-curve display to the Grade Detail view.",
+            "Displayed the semester commencement date on pre-commencement days across the Home timetable, Next Class card, and Next Class home screen widget."
+        ),
+        fixes = listOf(
+            "Enforced strict warden-approval guardrails before calling any VTOP pass download endpoint so pending or mentor-forwarded requests are never fetched prematurely.",
+            "Prevented duplicate outing notifications when intermediate approval states are skipped between syncs.",
+            "Enforced the Tuesday 12:00 AM to Friday 11:59 PM eligibility window before opening the Weekend Outing form, updated Weekend outings to a 3-step approval journey, and applied VTOP's 20-character and date-range limits.",
+            "Fixed Academic Calendar title matching so holidays containing 'cat' (such as Winter Vacation) are not mislabeled as CAT - I exams.",
+            "Cleaned up General and Weekend outing card headers and raised the New Request FAB clearance above the bottom navigation bar."
+        )
+    ),
+    ReleaseLog(
         version = "Version 1.2.3",
         tag = "v1.2.3",
         date = "29 Nov 2026",
