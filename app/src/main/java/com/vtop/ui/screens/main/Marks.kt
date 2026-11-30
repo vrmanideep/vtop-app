@@ -1005,8 +1005,11 @@ internal fun GradeDetailSubView(
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
-
     val context = LocalContext.current
+    val sharedPrefs = remember { context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE) }
+    var showBellCurve by remember {
+        mutableStateOf(sharedPrefs.getBoolean("SHOW_GRADE_BELL_CURVE", true))
+    }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var detail by remember { mutableStateOf<ParsedGradeViewDetail?>(null) }
@@ -1249,59 +1252,100 @@ internal fun GradeDetailSubView(
                         if (data.mean > 0.0 && data.sd > 0.0) {
                             item {
                                 Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(18.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            val next = !showBellCurve
+                                            showBellCurve = next
+                                            sharedPrefs.edit { putBoolean("SHOW_GRADE_BELL_CURVE", next) }
+                                        },
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                    ),
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        val zScore = (data.grandTotal - data.mean) / data.sd
-                                        val percentile = (normalCdf(zScore) * 100.0).coerceIn(0.1, 99.9)
+                                        Text(
+                                            text = if (showBellCurve) "Tap to turn off Grade Bell Curve" else "Tap to turn on Grade Bell Curve",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (showBellCurve) "ON" else "OFF",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = if (showBellCurve) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
 
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                            if (showBellCurve) {
+                                item {
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(18.dp),
+                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(16.dp),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp)
                                         ) {
-                                            Text(
-                                                text = "Class Distribution",
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                                shape = RoundedCornerShape(50)
+                                            val zScore = (data.grandTotal - data.mean) / data.sd
+                                            val percentile = (normalCdf(zScore) * 100.0).coerceIn(0.1, 99.9)
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Text(
-                                                    text = "~${String.format(Locale.US, "%.1f", percentile)}th percentile",
-                                                    fontSize = 11.sp,
+                                                    text = "Class Distribution",
+                                                    fontSize = 15.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                    color = MaterialTheme.colorScheme.onSurface
                                                 )
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                                    shape = RoundedCornerShape(50)
+                                                ) {
+                                                    Text(
+                                                        text = "~${String.format(Locale.US, "%.1f", percentile)}th percentile",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                    )
+                                                }
                                             }
-                                        }
 
-                                        GradeBellCurveChart(
-                                            mean = data.mean,
-                                            sd = data.sd,
-                                            studentScore = data.grandTotal,
-                                            studentGrade = data.grade,
-                                            cutoffs = data.gradeCutoffs
-                                        )
+                                            GradeBellCurveChart(
+                                                mean = data.mean,
+                                                sd = data.sd,
+                                                studentScore = data.grandTotal,
+                                                studentGrade = data.grade,
+                                                cutoffs = data.gradeCutoffs
+                                            )
 
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            StatPill(label = "Class Size", value = data.classStrength.toString())
-                                            StatPill(label = "Graded", value = data.gradingStrength.toString())
-                                            StatPill(label = "Mean", value = String.format(Locale.US, "%.2f", data.mean))
-                                            StatPill(label = "Std Dev", value = String.format(Locale.US, "%.2f", data.sd))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                StatPill(label = "Class Size", value = data.classStrength.toString())
+                                                StatPill(label = "Graded", value = data.gradingStrength.toString())
+                                                StatPill(label = "Mean", value = String.format(Locale.US, "%.2f", data.mean))
+                                                StatPill(label = "Std Dev", value = String.format(Locale.US, "%.2f", data.sd))
+                                            }
                                         }
                                     }
                                 }
@@ -1570,6 +1614,7 @@ private fun GradeBellCurveChart(
     val curveStrokeColor = MaterialTheme.colorScheme.primary
     val meanLineColor = MaterialTheme.colorScheme.onSurfaceVariant
     val studentColor = getGradeColor(studentGrade)
+    val areaUnderCurve = normalCdf((studentScore - mean) / sd).coerceIn(0.0, 1.0)
 
     val minX = minOf(0.0, mean - 3.2 * sd, studentScore - 5.0).coerceAtLeast(0.0)
     val maxX = maxOf(100.0, mean + 3.2 * sd, studentScore + 5.0).coerceAtMost(100.0)
@@ -1616,6 +1661,22 @@ private fun GradeBellCurveChart(
                     val alpha = if (g.equals(studentGrade, ignoreCase = true)) 0.34f else 0.14f
                     drawPath(fillPath, color = getGradeColor(g).copy(alpha = alpha))
                 }
+            }
+
+            // Cumulative Area Under Curve highlight up to studentScore
+            val clampedScore = studentScore.coerceIn(minX, maxX)
+            if (clampedScore > minX) {
+                val areaSteps = 80
+                val aucPath = Path().apply {
+                    moveTo(xToPx(minX), baseY)
+                    for (s in 0..areaSteps) {
+                        val xv = minX + (clampedScore - minX) * (s.toDouble() / areaSteps)
+                        lineTo(xToPx(xv), yToPx(pdf(xv)))
+                    }
+                    lineTo(xToPx(clampedScore), baseY)
+                    close()
+                }
+                drawPath(aucPath, color = curveStrokeColor.copy(alpha = 0.14f))
             }
 
             // Bell curve outline
@@ -1668,7 +1729,7 @@ private fun GradeBellCurveChart(
             )
         }
 
-        // Legend row
+        // Legend row with Area Under Curve
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1683,6 +1744,12 @@ private fun GradeBellCurveChart(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Text(
+                text = "Area: ${String.format(Locale.US, "%.3f", areaUnderCurve)}",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = curveStrokeColor
+            )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(Modifier.size(9.dp).background(studentColor, CircleShape))
                 Text(

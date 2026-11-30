@@ -303,9 +303,8 @@ fun Profile(
     var isDownloadingUpdate by remember { mutableStateOf(false) }
 
     var autoSyncInterval by remember { mutableIntStateOf(sharedPrefs.getInt("AUTO_SYNC_INTERVAL", 8)) }
-    var keepPortalResponsiveDuringSync by remember {
-        mutableStateOf(sharedPrefs.getBoolean("PARALLEL_PORTAL_SESSION", false))
-    }
+    var showGradeBellCurve by remember { mutableStateOf(sharedPrefs.getBoolean("SHOW_GRADE_BELL_CURVE", true)) }
+    var keepPortalResponsiveDuringSync by remember { mutableStateOf(sharedPrefs.getBoolean("PARALLEL_PORTAL_SESSION", false)) }
     var syncDropdownExpanded by remember { mutableStateOf(false) }
     val syncOptions = mapOf(0 to "None", 1 to "1 hr", 2 to "2 hrs", 4 to "4 hrs", 8 to "8 hrs")
 
@@ -778,6 +777,27 @@ fun Profile(
                                     onCheckedChange = { newValue ->
                                         sharedPrefs.edit().putBoolean("MERGE_MARKS", newValue).apply()
                                         onMergeMarksChange(newValue)
+                                    }
+                                )
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Show Grade Bell Curve", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                                    Spacer(Modifier.height(2.dp))
+                                    Text("Display class distribution curve in Grade Details", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Switch(
+                                    checked = showGradeBellCurve,
+                                    onCheckedChange = { newValue ->
+                                        showGradeBellCurve = newValue
+                                        sharedPrefs.edit().putBoolean("SHOW_GRADE_BELL_CURVE", newValue).apply()
                                     }
                                 )
                             }
