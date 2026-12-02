@@ -504,6 +504,12 @@ class MainActivity : ComponentActivity() {
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
+                                composable("semester_timetable") {
+                                    SemesterTimetableScreen(
+                                        vtopClient = SessionManager.getSyncClient(),
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
                             }
                         } else {
                             VtopSplashScreen()

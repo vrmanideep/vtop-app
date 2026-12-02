@@ -218,7 +218,8 @@ fun MainScreen(
                                 }
                             },
                             onOpenCoursePage = { navController.navigate("course_page") },
-                            onOpenGradeView = { navController.navigate("grade_view") }
+                            onOpenGradeView = { navController.navigate("grade_view") },
+                            onOpenSemesterTimetable = { navController.navigate("semester_timetable") }
                         )
                     }
                     "PROFILE" -> {

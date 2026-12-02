@@ -38,6 +38,7 @@ public class Vault {
     private static final String PUBLIC_PREFS = "VTOP_VAULT";
 
     private static final String KEY_TIMETABLE = "OFFLINE_TIMETABLE";
+    private static final String KEY_TIMETABLE_SEM_PREFIX = "OFFLINE_TIMETABLE_SEM_";
     private static final String KEY_ATTENDANCE = "OFFLINE_ATTENDANCE";
     private static final String KEY_EXAMS = "OFFLINE_EXAMS_JSON";
     private static final String KEY_ATTENDANCE_SEM_PREFIX = "OFFLINE_ATTENDANCE_SEM_";
@@ -192,6 +193,21 @@ public class Vault {
     }
     public static TimetableModel getTimetable(Context context) {
         String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).getString(KEY_TIMETABLE, null);
+        return json == null ? null : new Gson().fromJson(json, TimetableModel.class);
+    }
+    @SuppressLint("ApplySharedPref")
+    public static void saveTimetableForSem(Context context, String semId, TimetableModel timetable) {
+        if (semId == null || semId.trim().isEmpty()) return;
+        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_TIMETABLE_SEM_PREFIX + semId.trim(), new Gson().toJson(timetable))
+                .commit();
+    }
+
+    public static TimetableModel getTimetableForSem(Context context, String semId) {
+        if (semId == null || semId.trim().isEmpty()) return null;
+        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_TIMETABLE_SEM_PREFIX + semId.trim(), null);
         return json == null ? null : new Gson().fromJson(json, TimetableModel.class);
     }
 

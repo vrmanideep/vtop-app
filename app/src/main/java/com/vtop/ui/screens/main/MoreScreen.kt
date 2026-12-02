@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.Award
 import com.composables.icons.lucide.BookOpen
+import com.composables.icons.lucide.CalendarDays
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Users
 
@@ -26,7 +27,8 @@ import com.composables.icons.lucide.Users
 fun MoreScreen(
     onOpenFaculty: () -> Unit,
     onOpenCoursePage: () -> Unit,
-    onOpenGradeView: () -> Unit
+    onOpenGradeView: () -> Unit,
+    onOpenSemesterTimetable: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -52,6 +54,12 @@ fun MoreScreen(
             subtitle = "Semester-wise grades, SGPA & grade ranges",
             icon = Lucide.Award,
             onClick = onOpenGradeView
+        )
+        MoreFeatureCard(
+            title = "Semester Timetables",
+            subtitle = "View schedules & registered courses by semester",
+            icon = Lucide.CalendarDays,
+            onClick = onOpenSemesterTimetable
         )
     }
 }
