@@ -40,6 +40,8 @@ public class Vault {
     private static final String KEY_TIMETABLE = "OFFLINE_TIMETABLE";
     private static final String KEY_ATTENDANCE = "OFFLINE_ATTENDANCE";
     private static final String KEY_EXAMS = "OFFLINE_EXAMS_JSON";
+    private static final String KEY_EXAMS_SEM_PREFIX = "OFFLINE_EXAMS_SEM_";
+    private static final String KEY_MARKS_SEM_PREFIX = "OFFLINE_MARKS_SEM_";
     private static final String KEY_OUTINGS = "OFFLINE_OUTINGS";
     private static final String KEY_LAST_SYNC = "LAST_SYNC_TIME";
     private static final String KEY_SEM_ID = "SELECTED_SEM_ID";
@@ -251,6 +253,47 @@ public class Vault {
             List<CourseMark> list = new Gson().fromJson(json, new TypeToken<ArrayList<CourseMark>>(){}.getType());
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) { return new ArrayList<>(); }
+    }
+    @SuppressLint("ApplySharedPref")
+    public static void saveExamScheduleForSem(Context context, String semId, List<ExamScheduleModel> exams) {
+        if (semId == null || semId.trim().isEmpty()) return;
+        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_EXAMS_SEM_PREFIX + semId.trim(), new Gson().toJson(exams))
+                .commit();
+    }
+
+    public static List<ExamScheduleModel> getExamScheduleForSem(Context context, String semId) {
+        if (semId == null || semId.trim().isEmpty()) return new ArrayList<>();
+        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_EXAMS_SEM_PREFIX + semId.trim(), "[]");
+        try {
+            List<ExamScheduleModel> list = new Gson().fromJson(json, new TypeToken<ArrayList<ExamScheduleModel>>(){}.getType());
+            return list != null ? list : new ArrayList<>();
+        } catch (Exception e) {
+            return new ArrayList<>();
+        }
+    }
+
+    @SuppressLint("ApplySharedPref")
+    public static void saveMarksForSem(Context context, String semId, List<CourseMark> list) {
+        if (semId == null || semId.trim().isEmpty()) return;
+        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_MARKS_SEM_PREFIX + semId.trim(), new Gson().toJson(list))
+                .commit();
+    }
+
+    public static List<CourseMark> getMarksForSem(Context context, String semId) {
+        if (semId == null || semId.trim().isEmpty()) return new ArrayList<>();
+        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_MARKS_SEM_PREFIX + semId.trim(), "[]");
+        try {
+            List<CourseMark> list = new Gson().fromJson(json, new TypeToken<ArrayList<CourseMark>>(){}.getType());
+            return list != null ? list : new ArrayList<>();
+        } catch (Exception e) {
+            return new ArrayList<>();
+        }
     }
 
     @SuppressLint("ApplySharedPref")
