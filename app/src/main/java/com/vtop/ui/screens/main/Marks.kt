@@ -3254,32 +3254,109 @@ private data class Quadruple<A, B, C, D>(
 
 @Composable
 fun CurrentSemesterMarksView(marksData: List<CourseMark>, mergeMarks: Boolean) {
-    if (marksData.isEmpty()) {
-        Box(
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
+    val globalSem = remember { Vault.getSelectedSemester(context) }
+    val globalSemId = globalSem[0] ?: ""
+    val globalSemName = globalSem[1] ?: ""
+    val availableSemesters = remember { Vault.getSemesterOptions(context) }
+
+    var activeSemId by remember { mutableStateOf(globalSemId) }
+    var activeSemName by remember { mutableStateOf(globalSemName) }
+    var isLoadingSem by remember { mutableStateOf(false) }
+    var semCacheVersion by remember { mutableIntStateOf(0) }
+
+    val displayedMarks = remember(marksData, activeSemId, semCacheVersion) {
+        if (activeSemId == globalSemId) marksData
+        else Vault.getMarksForSem(context, activeSemId)
+    }
+
+    fun fetchMarksForSem(semId: String, forceRefresh: Boolean) {
+        if (semId == globalSemId && !forceRefresh) return
+        val cached = Vault.getMarksForSem(context, semId)
+        if (!forceRefresh && cached.isNotEmpty()) {
+            semCacheVersion++
+            return
+        }
+
+        val client = SessionManager.getSyncClient()
+        if (client == null) {
+            Toast.makeText(context, "Session expired. Sync first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        isLoadingSem = true
+        coroutineScope.launch(Dispatchers.IO) {
+            try {
+                val html = client.fetchMarksRawHtml(semId, null)
+                val parsed = if (!html.isNullOrBlank()) MarksParser.parseMarks(html) else emptyList()
+                if (semId == globalSemId) {
+                    MarksRepository.update(context, parsed)
+                } else {
+                    Vault.saveMarksForSem(context, semId, parsed)
+                }
+                withContext(Dispatchers.Main) {
+                    semCacheVersion++
+                    isLoadingSem = false
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    isLoadingSem = false
+                    Toast.makeText(context, e.message ?: "Failed to load marks", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    if (displayedMarks.isEmpty()) {
+        Column(
             modifier = Modifier
                 .fillMaxSize()
+                .padding(top = 136.dp, bottom = 120.dp)
                 .verticalScroll(rememberScrollState()),
-            contentAlignment = Alignment.Center
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally
+            InlineSemesterPicker(
+                selectedSemId = activeSemId,
+                selectedSemName = activeSemName,
+                availableSemesters = availableSemesters,
+                isLoading = isLoadingSem,
+                onSemesterSelected = { opt ->
+                    activeSemId = opt.id
+                    activeSemName = opt.name
+                    fetchMarksForSem(opt.id, forceRefresh = false)
+                },
+                onRefreshClick = { fetchMarksForSem(activeSemId, forceRefresh = true) },
+                modifier = Modifier.padding(horizontal = 20.dp)
+            )
+
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    "No Marks data available",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "Pull down to refresh",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (isLoadingSem) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                } else {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            "No Marks data available",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Pull down or tap refresh to load",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         }
     } else {
-        val uiMarks = remember(marksData, mergeMarks) {
+        val uiMarks = remember(displayedMarks, mergeMarks) {
             val list = mutableListOf<UiMark>()
-            val grouped = marksData.groupBy { it.courseCode.trim() }
+            val grouped = displayedMarks.groupBy { it.courseCode.trim() }
 
             grouped.forEach { (code, groupMarks) ->
                 val eth = groupMarks.find {
@@ -3372,9 +3449,23 @@ fun CurrentSemesterMarksView(marksData: List<CourseMark>, mergeMarks: Boolean) {
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 130.dp, bottom = 120.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 136.dp, bottom = 120.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            item {
+                InlineSemesterPicker(
+                    selectedSemId = activeSemId,
+                    selectedSemName = activeSemName,
+                    availableSemesters = availableSemesters,
+                    isLoading = isLoadingSem,
+                    onSemesterSelected = { opt ->
+                        activeSemId = opt.id
+                        activeSemName = opt.name
+                        fetchMarksForSem(opt.id, forceRefresh = false)
+                    },
+                    onRefreshClick = { fetchMarksForSem(activeSemId, forceRefresh = true) }
+                )
+            }
             items(uiMarks) { MarksExpandableCard(it) }
         }
     }
