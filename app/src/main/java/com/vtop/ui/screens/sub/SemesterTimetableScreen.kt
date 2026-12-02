@@ -3,6 +3,9 @@
 package com.vtop.ui.screens.sub
 
 import android.content.Context
+import android.content.Intent
+import com.composables.icons.lucide.ArrowDownToLine
+import com.vtop.services.TTExport
 import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -107,6 +110,7 @@ fun SemesterTimetableScreen(
     var activeSemId by remember { mutableStateOf(defaultSem.id) }
     var activeSemName by remember { mutableStateOf(defaultSem.name) }
     var isLoadingSem by remember { mutableStateOf(false) }
+    var isExporting by remember { mutableStateOf(false) }
     var semCacheVersion by remember { mutableIntStateOf(0) }
     var showSemesterSheet by remember { mutableStateOf(false) }
     var selectedSectionTab by remember { mutableIntStateOf(0) } // 0 = Schedule, 1 = Courses
@@ -196,6 +200,65 @@ fun SemesterTimetableScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            val client = vtopClient ?: SessionManager.getSyncClient()
+                            if (client == null) {
+                                Toast.makeText(context, "Session expired. Please sync first.", Toast.LENGTH_SHORT).show()
+                                return@IconButton
+                            }
+                            if (activeSemId.isBlank()) {
+                                Toast.makeText(context, "Select a semester first.", Toast.LENGTH_SHORT).show()
+                                return@IconButton
+                            }
+
+                            isExporting = true
+                            Toast.makeText(context, "Generating Timetable Image...", Toast.LENGTH_SHORT).show()
+
+                            coroutineScope.launch(Dispatchers.Main) {
+                                val result = TTExport.exportSemesterTimetable(
+                                    context = context,
+                                    client = client,
+                                    semesterSubId = activeSemId
+                                )
+                                isExporting = false
+
+                                if (result.isSuccess) {
+                                    Toast.makeText(context, "Saved to Downloads folder!", Toast.LENGTH_SHORT).show()
+                                    val imageUri = result.getOrNull()
+                                    if (imageUri != null) {
+                                        try {
+                                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                setDataAndType(imageUri, "image/png")
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(intent)
+                                        } catch (_: Exception) {
+                                            Toast.makeText(context, "No app found to open images.", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                } else {
+                                    val error = result.exceptionOrNull()?.message ?: "Unknown error"
+                                    Toast.makeText(context, "Export failed: $error", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        enabled = !isLoadingSem && !isExporting && activeSemId.isNotBlank()
+                    ) {
+                        if (isExporting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Lucide.ArrowDownToLine,
+                                contentDescription = "Export Timetable"
+                            )
+                        }
+                    }
+
                     IconButton(
                         onClick = { fetchTimetableForSem(activeSemId, forceRefresh = true) },
                         enabled = !isLoadingSem
