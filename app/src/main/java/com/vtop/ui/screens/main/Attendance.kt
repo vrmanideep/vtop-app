@@ -1,6 +1,7 @@
 package com.vtop.ui.screens.main
 
 import android.annotation.SuppressLint
+import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -30,25 +31,33 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vtop.core.SessionManager
+import com.vtop.logic.AttendanceSyncEngine
+import com.vtop.logic.AttendanceSyncMode
 import com.vtop.models.AttendanceModel
 import com.vtop.utils.AnalyticsManager
+import com.vtop.utils.Vault
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalDensity
-import kotlin.math.*
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 @Composable
 fun premiumSurfaceColor(): Color = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF141414) else Color(0xFFFFFFFF)
@@ -101,8 +110,7 @@ fun calculateBunkBudget(attended: Int, total: Int, weight: Int = 1, target: Floa
 }
 
 @Composable
-fun AttendanceCard(item: AttendanceModel, onClick: () -> Unit) {
-
+fun AttendanceCard(item: AttendanceModel, showBunkChip: Boolean = true, onClick: () -> Unit) {
     val attended = item.attendedClasses?.toIntOrNull() ?: 0
     val total = item.totalClasses?.toIntOrNull() ?: 0
     val percentage = item.attendancePercentage?.toFloatOrNull()?.toInt() ?: 0
@@ -127,7 +135,6 @@ fun AttendanceCard(item: AttendanceModel, onClick: () -> Unit) {
             .clickable { onClick() }
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -142,9 +149,10 @@ fun AttendanceCard(item: AttendanceModel, onClick: () -> Unit) {
                         lineHeight = 20.sp
                     )
 
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    BunkPredictorChip(bunkState)
+                    if (showBunkChip) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        BunkPredictorChip(bunkState)
+                    }
                 }
 
                 // Right side: Percentage + Fraction
@@ -214,16 +222,23 @@ private fun BunkPredictorChip(bunkState: BunkState) {
     val chipStatusColor = if (isDangerous) MaterialTheme.colorScheme.error else Color(0xFF4CAF50)
 
     Row(
-        modifier = Modifier.background(chipStatusColor.copy(alpha = 0.1f), CircleShape).padding(horizontal = 8.dp, vertical = 4.dp),
+        modifier = Modifier
+            .background(chipStatusColor.copy(alpha = 0.1f), CircleShape)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(if (isDangerous) Icons.Default.Warning else Icons.Default.CheckCircle, contentDescription = null, tint = chipStatusColor, modifier = Modifier.size(12.dp))
+        Icon(
+            imageVector = if (isDangerous) Icons.Default.Warning else Icons.Default.CheckCircle,
+            contentDescription = null,
+            tint = chipStatusColor,
+            modifier = Modifier.size(12.dp)
+        )
         Spacer(Modifier.width(4.dp))
         Text(text = statusText, color = chipStatusColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("NewApi")
 @Composable
 fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> Unit = {}) {
@@ -234,37 +249,120 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
     var selectedCourse by remember { mutableStateOf<AttendanceModel?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    if (attendanceData.isEmpty()) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
+    val globalSem = remember { Vault.getSelectedSemester(context) }
+    val globalSemId = globalSem[0] ?: ""
+    val globalSemName = globalSem[1] ?: ""
+    val availableSemesters = remember { Vault.getSemesterOptions(context) }
+
+    var activeSemId by remember { mutableStateOf(globalSemId) }
+    var activeSemName by remember { mutableStateOf(globalSemName) }
+    var isLoadingSem by remember { mutableStateOf(false) }
+    var semCacheVersion by remember { mutableIntStateOf(0) }
+
+    val isGlobalSem = activeSemId == globalSemId
+    val displayedAttendance = remember(attendanceData, activeSemId, semCacheVersion) {
+        if (isGlobalSem) attendanceData
+        else Vault.getAttendanceForSem(context, activeSemId)
+    }
+
+    fun fetchAttendanceForSem(semId: String, forceRefresh: Boolean) {
+        if (semId == globalSemId && !forceRefresh) return
+        val cached = Vault.getAttendanceForSem(context, semId)
+        if (!forceRefresh && cached.isNotEmpty()) {
+            semCacheVersion++
+            return
+        }
+
+        val client = SessionManager.getSyncClient()
+        if (client == null) {
+            Toast.makeText(context, "Session expired. Sync first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val rawReg = Vault.getRegNo(context)
+        val authorizedId = if (rawReg.isNotBlank() && rawReg != "-") rawReg else (Vault.getCredentials(context)[0] ?: "")
+
+        isLoadingSem = true
+        coroutineScope.launch(Dispatchers.IO) {
+            try {
+                AttendanceSyncEngine.sync(
+                    context = context,
+                    client = client,
+                    semId = semId,
+                    authorizedId = authorizedId,
+                    mode = if (forceRefresh) AttendanceSyncMode.FORCE_FULL else AttendanceSyncMode.OPTIMIZED,
+                    logTag = "ATT_INLINE"
+                )
+                withContext(Dispatchers.Main) {
+                    semCacheVersion++
+                    isLoadingSem = false
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    isLoadingSem = false
+                    Toast.makeText(context, e.message ?: "Failed to load attendance", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    if (displayedAttendance.isEmpty()) {
         val screenHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(screenHeight)
+                .padding(top = 96.dp, bottom = 92.dp)
                 .verticalScroll(rememberScrollState()),
-            contentAlignment = Alignment.Center
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("No Attendance Data Found", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            InlineSemesterPicker(
+                selectedSemId = activeSemId,
+                selectedSemName = activeSemName,
+                availableSemesters = availableSemesters,
+                isLoading = isLoadingSem,
+                onSemesterSelected = { opt ->
+                    activeSemId = opt.id
+                    activeSemName = opt.name
+                    fetchAttendanceForSem(opt.id, forceRefresh = false)
+                },
+                onRefreshClick = { fetchAttendanceForSem(activeSemId, forceRefresh = true) },
+                modifier = Modifier.padding(horizontal = 20.dp)
+            )
+
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isLoadingSem) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                } else {
+                    Text("No Attendance Data Found", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
         return
     }
 
     // Evaluate Risk using the True Count engine
-    val atRiskCount = attendanceData.count { item ->
-        val (_, total) = getRealAttendanceCounts(item)
-        if (total == 0) false else {
-            val (attended, _) = getRealAttendanceCounts(item)
-            ((attended.toFloat() / total) * 100) < 75
+    val atRiskCount = remember(displayedAttendance) {
+        displayedAttendance.count { item ->
+            val (attended, total) = getRealAttendanceCounts(item)
+            total > 0 && ((attended.toFloat() / total) * 100f) < 75f
         }
     }
 
     // Group courses by type
-    val groupedCourses = remember(attendanceData) {
+    val groupedCourses = remember(displayedAttendance) {
         val theory = mutableListOf<AttendanceModel>()
         val lab = mutableListOf<AttendanceModel>()
         val project = mutableListOf<AttendanceModel>()
         val other = mutableListOf<AttendanceModel>()
 
-        attendanceData.forEach { course ->
+        displayedAttendance.forEach { course ->
             val type = course.courseType?.uppercase(Locale.getDefault()) ?: ""
             when {
                 type.contains("TH") || type.contains("ETH") -> theory.add(course)
@@ -283,10 +381,9 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
     }
 
     val categories = groupedCourses.keys.toList()
-    var selectedTabIndex by remember { mutableIntStateOf(0) }
+    var selectedTabIndex by remember(categories) { mutableIntStateOf(0) }
 
     val pagerState = rememberPagerState(pageCount = { categories.size })
-    val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(pagerState.currentPage) {
         selectedTabIndex = pagerState.currentPage
@@ -315,6 +412,22 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
             .nestedScroll(nestedScrollConnection)
             .padding(top = 96.dp)
     ) {
+        InlineSemesterPicker(
+            selectedSemId = activeSemId,
+            selectedSemName = activeSemName,
+            availableSemesters = availableSemesters,
+            isLoading = isLoadingSem,
+            onSemesterSelected = { opt ->
+                activeSemId = opt.id
+                activeSemName = opt.name
+                fetchAttendanceForSem(opt.id, forceRefresh = false)
+            },
+            onRefreshClick = { fetchAttendanceForSem(activeSemId, forceRefresh = true) },
+            modifier = Modifier
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 12.dp)
+        )
+
         // 1. Monochromatic Status Banner with Semantic Accent
         AnimatedVisibility(
             visible = isBannerVisible,
@@ -371,7 +484,12 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = if (isSafe) "Bunk some classes" else "Please attend classes.",
+                                    text = when {
+                                        isSafe && isGlobalSem -> "Bunk some classes"
+                                        isSafe -> "All courses above 75%"
+                                        isGlobalSem -> "Please attend classes."
+                                        else -> "Below 75% threshold."
+                                    },
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
@@ -379,34 +497,36 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
                                 )
                             }
 
-                            // Right: Bunk Simulator Action Pill
-                            Surface(
-                                color = Color.Transparent,
-                                shape = RoundedCornerShape(50),
-                                border = BorderStroke(1.dp, premiumBorderColor()),
-                                modifier = Modifier.clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = { onLaunchSimulator() }
-                                )
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                            // Right: Bunk Simulator Action Pill (active global semester only)
+                            if (isGlobalSem) {
+                                Surface(
+                                    color = Color.Transparent,
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, premiumBorderColor()),
+                                    modifier = Modifier.clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = { onLaunchSimulator() }
+                                    )
                                 ) {
-                                    Text(
-                                        text = "Bunk Simulator",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Bunk Simulator",
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -416,8 +536,9 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
         }
 
         // 2. TabRow (Standard Underline)
+        val safeTabIndex = selectedTabIndex.coerceIn(0, (categories.size - 1).coerceAtLeast(0))
         TabRow(
-            selectedTabIndex = selectedTabIndex,
+            selectedTabIndex = safeTabIndex,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
@@ -425,15 +546,17 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
             containerColor = Color.Transparent,
             divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)) },
             indicator = { tabPositions ->
-                TabRowDefaults.SecondaryIndicator(
-                    modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTabIndex]),
-                    color = MaterialTheme.colorScheme.primary,
-                    height = 3.dp
-                )
+                if (safeTabIndex < tabPositions.size) {
+                    TabRowDefaults.SecondaryIndicator(
+                        modifier = Modifier.tabIndicatorOffset(tabPositions[safeTabIndex]),
+                        color = MaterialTheme.colorScheme.primary,
+                        height = 3.dp
+                    )
+                }
             }
         ) {
             categories.forEachIndexed { index, title ->
-                val isSelected = selectedTabIndex == index
+                val isSelected = safeTabIndex == index
                 Tab(
                     selected = isSelected,
                     onClick = {
@@ -473,7 +596,11 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
             ) {
                 items(coursesToDisplay) { course ->
                     Box(modifier = Modifier.padding(bottom = 16.dp)) {
-                        AttendanceCard(item = course, onClick = { selectedCourse = course })
+                        AttendanceCard(
+                            item = course,
+                            showBunkChip = isGlobalSem,
+                            onClick = { selectedCourse = course }
+                        )
                     }
                 }
             }
@@ -489,14 +616,21 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
         ) {
             AttendanceBottomSheetContent(
                 course = selectedCourse!!,
+                isGlobalSem = isGlobalSem,
                 onSimulateClick = { selectedCourse = null; onLaunchSimulator() },
                 onBack = { selectedCourse = null }
             )
         }
     }
 }
+
 @Composable
-fun AttendanceBottomSheetContent(course: AttendanceModel, onSimulateClick: () -> Unit, onBack: () -> Unit) {
+fun AttendanceBottomSheetContent(
+    course: AttendanceModel,
+    isGlobalSem: Boolean = true,
+    onSimulateClick: () -> Unit,
+    onBack: () -> Unit
+) {
     val cType = course.courseType ?: ""
     val categoryLabel = when {
         cType.contains("TH", ignoreCase = true) || cType.contains("ETH", ignoreCase = true) -> "Theory"
@@ -508,22 +642,55 @@ fun AttendanceBottomSheetContent(course: AttendanceModel, onSimulateClick: () ->
     val scrollState = rememberScrollState()
     val screenHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
 
-    Column(modifier = Modifier.fillMaxWidth().heightIn(max = screenHeight * 0.85f).verticalScroll(scrollState).padding(horizontal = 24.dp, vertical = 16.dp).padding(bottom = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack, modifier = Modifier.offset(x = (-12).dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onSurface) }
-            Text(text = "${course.courseCode} · $categoryLabel", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = screenHeight * 0.85f)
+            .verticalScroll(scrollState)
+            .padding(horizontal = 24.dp, vertical = 16.dp)
+            .padding(bottom = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.offset(x = (-12).dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onSurface)
+            }
+            Text(
+                text = "${course.courseCode} · $categoryLabel",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
         }
 
-        Text(text = course.courseName ?: "N/A", color = MaterialTheme.colorScheme.onSurface, fontSize = 18.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 4.dp))
+        Text(
+            text = course.courseName ?: "N/A",
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Black,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(vertical = 4.dp)
+        )
         Spacer(Modifier.height(16.dp))
 
-        AttendanceDetailCore(course = course, onSimulateClick = onSimulateClick)
+        AttendanceDetailCore(
+            course = course,
+            showPredictions = isGlobalSem,
+            onSimulateClick = onSimulateClick
+        )
     }
 }
 
 // --- SHARED CORE EXPORTED FOR TIMETABLE ---
 @Composable
-fun AttendanceDetailCore(course: AttendanceModel, onSimulateClick: (() -> Unit)? = null) {
+fun AttendanceDetailCore(
+    course: AttendanceModel,
+    showPredictions: Boolean = true,
+    onSimulateClick: (() -> Unit)? = null
+) {
     val attended = course.attendedClasses?.toIntOrNull() ?: 0
     val total = course.totalClasses?.toIntOrNull() ?: 0
     val percentage = course.attendancePercentage?.toFloatOrNull()?.toInt() ?: 0
@@ -555,24 +722,38 @@ fun AttendanceDetailCore(course: AttendanceModel, onSimulateClick: (() -> Unit)?
                 Text("Total", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Spacer(Modifier.height(24.dp))
 
-        Box(
-            modifier = Modifier.fillMaxWidth()
-                .background(premiumSurfaceColor(), RoundedCornerShape(12.dp))
-                .border(1.dp, premiumBorderColor(), RoundedCornerShape(12.dp))
-                .padding(16.dp)
-        ) {
-            when (bunkState) {
-                is BunkState.Safe -> Column {
-                    Text(text = "You can safely skip the next ${bunkState.canMiss} classes and stay above 75%.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp)
+        if (showPredictions) {
+            Spacer(Modifier.height(24.dp))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(premiumSurfaceColor(), RoundedCornerShape(12.dp))
+                    .border(1.dp, premiumBorderColor(), RoundedCornerShape(12.dp))
+                    .padding(16.dp)
+            ) {
+                when (bunkState) {
+                    is BunkState.Safe -> Column {
+                        Text(
+                            text = "You can safely skip the next ${bunkState.canMiss} classes and stay above 75%.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
+                        )
+                    }
+                    is BunkState.AtRisk -> Column {
+                        Text("Recovery Path", color = MaterialTheme.colorScheme.error, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "If you attend the next ${bunkState.mustAttend} consecutive classes, you will reach 75%.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
+                        )
+                    }
+                    is BunkState.NoData -> Text("Not enough data to calculate predictions.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                 }
-                is BunkState.AtRisk -> Column {
-                    Text("Recovery Path", color = MaterialTheme.colorScheme.error, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(4.dp))
-                    Text(text = "If you attend the next ${bunkState.mustAttend} consecutive classes, you will reach 75%.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp)
-                }
-                is BunkState.NoData -> Text("Not enough data to calculate predictions.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
             }
         }
 
@@ -581,15 +762,23 @@ fun AttendanceDetailCore(course: AttendanceModel, onSimulateClick: (() -> Unit)?
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
             Spacer(Modifier.height(16.dp))
 
-            var showHistory by remember { mutableStateOf(false) }
+            var showHistory by remember { mutableStateOf(!showPredictions) }
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { showHistory = !showHistory }.padding(vertical = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showHistory = !showHistory }
+                        .padding(vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Full History", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                    Icon(if (showHistory) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, "Toggle History", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(
+                        imageVector = if (showHistory) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = "Toggle History",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 AnimatedVisibility(showHistory) {

@@ -40,6 +40,7 @@ public class Vault {
     private static final String KEY_TIMETABLE = "OFFLINE_TIMETABLE";
     private static final String KEY_ATTENDANCE = "OFFLINE_ATTENDANCE";
     private static final String KEY_EXAMS = "OFFLINE_EXAMS_JSON";
+    private static final String KEY_ATTENDANCE_SEM_PREFIX = "OFFLINE_ATTENDANCE_SEM_";
     private static final String KEY_EXAMS_SEM_PREFIX = "OFFLINE_EXAMS_SEM_";
     private static final String KEY_MARKS_SEM_PREFIX = "OFFLINE_MARKS_SEM_";
     private static final String KEY_OUTINGS = "OFFLINE_OUTINGS";
@@ -201,6 +202,27 @@ public class Vault {
         String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).getString(KEY_ATTENDANCE, null);
         if (json == null) return new ArrayList<>();
         return new Gson().fromJson(json, new TypeToken<ArrayList<AttendanceModel>>(){}.getType());
+    }
+
+    @SuppressLint("ApplySharedPref")
+    public static void saveAttendanceForSem(Context context, String semId, List<AttendanceModel> list) {
+        if (semId == null || semId.trim().isEmpty()) return;
+        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_ATTENDANCE_SEM_PREFIX + semId.trim(), new Gson().toJson(list))
+                .commit();
+    }
+
+    public static List<AttendanceModel> getAttendanceForSem(Context context, String semId) {
+        if (semId == null || semId.trim().isEmpty()) return new ArrayList<>();
+        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_ATTENDANCE_SEM_PREFIX + semId.trim(), "[]");
+        try {
+            List<AttendanceModel> list = new Gson().fromJson(json, new TypeToken<ArrayList<AttendanceModel>>(){}.getType());
+            return list != null ? list : new ArrayList<>();
+        } catch (Exception e) {
+            return new ArrayList<>();
+        }
     }
 
     @SuppressLint("ApplySharedPref")

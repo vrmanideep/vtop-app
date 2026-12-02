@@ -31,15 +31,24 @@ object AttendanceSyncEngine {
         logTag: String = "ATT_OPT"
     ): AttendanceSyncResult {
 
+        val globalSemId = Vault.getSelectedSemester(context)[0]?.trim().orEmpty()
+        val isGlobalSem = semId.trim() == globalSemId
+
         val html = client.fetchAttendanceRawHtml(semId, null) ?: ""
         val parsedSummary = AttendanceParser.parseSummary(html)
-        val cachedAttendance = Vault.getAttendance(context).orEmpty()
+        val cachedAttendance = if (isGlobalSem) {
+            Vault.getAttendance(context).orEmpty()
+        } else {
+            Vault.getAttendanceForSem(context, semId).orEmpty()
+        }
 
         if (parsedSummary.isEmpty()) {
             if (cachedAttendance.isNotEmpty()) {
                 Log.w(logTag, "SUMMARY EMPTY - preserving ${cachedAttendance.size} cached courses")
-                withContext(Dispatchers.Main) {
-                    AttendanceRepository.update(context, cachedAttendance)
+                if (isGlobalSem) {
+                    withContext(Dispatchers.Main) {
+                        AttendanceRepository.update(context, cachedAttendance)
+                    }
                 }
             } else {
                 Log.w(logTag, "SUMMARY EMPTY - no cache to preserve")
@@ -119,8 +128,12 @@ object AttendanceSyncEngine {
             }
         }
 
-        withContext(Dispatchers.Main) {
-            AttendanceRepository.update(context, summary)
+        if (isGlobalSem) {
+            withContext(Dispatchers.Main) {
+                AttendanceRepository.update(context, summary)
+            }
+        } else {
+            Vault.saveAttendanceForSem(context, semId, summary)
         }
 
         Log.i(logTag, "Attendance sync complete: total=${summary.size}, detailFetched=$fetched, cacheReused=$reused, mode=$mode, successful=$syncSuccessful")
