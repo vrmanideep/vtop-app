@@ -498,6 +498,12 @@ class MainActivity : ComponentActivity() {
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
+                                composable("grade_view") {
+                                    GradeViewScreen(
+                                        vtopClient = SessionManager.getSyncClient(),
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
                             }
                         } else {
                             VtopSplashScreen()

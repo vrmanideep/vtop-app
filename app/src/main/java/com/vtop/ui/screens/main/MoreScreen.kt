@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.composables.icons.lucide.Award
 import com.composables.icons.lucide.BookOpen
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Users
@@ -24,7 +25,8 @@ import com.composables.icons.lucide.Users
 @Composable
 fun MoreScreen(
     onOpenFaculty: () -> Unit,
-    onOpenCoursePage: () -> Unit
+    onOpenCoursePage: () -> Unit,
+    onOpenGradeView: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -44,6 +46,12 @@ fun MoreScreen(
             subtitle = "Syllabus, lecture topics & reference materials",
             icon = Lucide.BookOpen,
             onClick = onOpenCoursePage
+        )
+        MoreFeatureCard(
+            title = "Grade View",
+            subtitle = "Semester-wise grades, SGPA & grade ranges",
+            icon = Lucide.Award,
+            onClick = onOpenGradeView
         )
     }
 }

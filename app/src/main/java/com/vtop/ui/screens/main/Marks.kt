@@ -99,11 +99,13 @@ private val MarksColorSuccess = Color(0xFF4ADE80)
 private val MarksColorWarning = Color(0xFFF97316)
 private val MarksColorDanger = Color(0xFFF87171)
 
-private val MarksColorSGrade = Color(0xFFa855f7)
-private val MarksColorAGrade = Color(0xFF4ADE80)
-private val MarksColorBGrade = Color(0xFF60A5FA)
-private val MarksColorCGrade = Color(0xFFFBBF24)
-private val MarksColorFGrade = Color(0xFFF87171)
+private val MarksColorSGrade = Color(0xFFA855F7) // Purple
+private val MarksColorAGrade = Color(0xFF4ADE80) // Green
+private val MarksColorBGrade = Color(0xFF60A5FA) // Blue
+private val MarksColorCGrade = Color(0xFF2DD4BF) // Teal
+private val MarksColorDGrade = Color(0xFFFBBF24) // Amber
+private val MarksColorEGrade = Color(0xFFF97316) // Orange
+private val MarksColorFGrade = Color(0xFFF87171) // Red
 
 data class UiMarkDetail(
     val title: String,
@@ -337,7 +339,8 @@ private fun getGradeColor(grade: String): Color {
         "A" -> MarksColorAGrade
         "B" -> MarksColorBGrade
         "C" -> MarksColorCGrade
-        "D", "E" -> MarksColorCGrade.copy(alpha = 0.7f)
+        "D" -> MarksColorDGrade
+        "E" -> MarksColorEGrade
         "F", "N" -> MarksColorFGrade
         else -> Color.Gray
     }
@@ -699,15 +702,25 @@ private suspend fun loadGradeDetailWithCache(
     context: Context,
     course: GradeHistoryItem,
     historyData: List<GradeHistoryItem>,
-    forceRefresh: Boolean
+    forceRefresh: Boolean,
+    directSemId: String? = null,
+    directSemName: String? = null,
+    directCourseId: String? = null
 ): Result<ParsedGradeViewDetail> = withContext(Dispatchers.IO) {
     try {
         val prefs = context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
-        val attemptsMap = CourseAttemptStore.getAll(context)
-        val semOptionMap = buildSemesterOptionMap(context, historyData, attemptsMap)
-        val semOption = semOptionMap[course.examMonth.trim()]
-        val semId = semOption?.id?.trim().orEmpty()
-        val semName = semOption?.name?.trim().orEmpty().ifBlank { course.examMonth }
+        val semId: String
+        val semName: String
+        if (!directSemId.isNullOrBlank()) {
+            semId = directSemId.trim()
+            semName = directSemName?.trim().orEmpty().ifBlank { course.examMonth }
+        } else {
+            val attemptsMap = CourseAttemptStore.getAll(context)
+            val semOptionMap = buildSemesterOptionMap(context, historyData, attemptsMap)
+            val semOption = semOptionMap[course.examMonth.trim()]
+            semId = semOption?.id?.trim().orEmpty()
+            semName = semOption?.name?.trim().orEmpty().ifBlank { course.examMonth }
+        }
 
         if (semId.isEmpty()) {
             return@withContext Result.failure(Exception("Semester ID not found for ${course.examMonth}. Sync once to refresh semesters."))
@@ -751,7 +764,7 @@ private suspend fun loadGradeDetailWithCache(
             emptyMap()
         }
 
-        var internalCourseId = codeToIdMap[normCode]
+        var internalCourseId: String? = directCourseId?.takeIf { it.isNotBlank() } ?: codeToIdMap[normCode]
         if (internalCourseId.isNullOrBlank()) {
             val semListHtml = client.fetchGradesRawHtml(semId, null)
                 ?: return@withContext Result.failure(Exception("Unable to load semester grade list from VTOP."))
@@ -999,10 +1012,13 @@ private fun normalCdf(z: Double): Double {
 
 @OptIn(ExperimentalMaterialApi::class)
 @Composable
-internal fun GradeDetailSubView(
+fun GradeDetailSubView(
     course: GradeHistoryItem,
     historyData: List<GradeHistoryItem>,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    directSemId: String? = null,
+    directSemName: String? = null,
+    directCourseId: String? = null
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
@@ -1026,14 +1042,17 @@ internal fun GradeDetailSubView(
         buildSemesterNameMap(context, historyData, attemptsMap)
     }
 
-    LaunchedEffect(course, refreshTrigger) {
+    LaunchedEffect(course, directSemId, directCourseId, refreshTrigger) {
         isLoading = true
         errorMessage = null
         val res = loadGradeDetailWithCache(
             context = context,
             course = course,
             historyData = historyData,
-            forceRefresh = refreshTrigger > 0
+            forceRefresh = refreshTrigger > 0,
+            directSemId = directSemId,
+            directSemName = directSemName,
+            directCourseId = directCourseId
         )
         isLoading = false
         if (res.isSuccess) {
@@ -1075,7 +1094,7 @@ internal fun GradeDetailSubView(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = detail?.semesterName ?: semesterNameMap[course.examMonth] ?: course.examMonth,
+                    text = detail?.semesterName ?: directSemName?.takeIf { it.isNotBlank() } ?: semesterNameMap[course.examMonth] ?: course.examMonth,
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

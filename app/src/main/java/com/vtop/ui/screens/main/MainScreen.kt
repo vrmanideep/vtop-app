@@ -217,7 +217,8 @@ fun MainScreen(
                                     Toast.makeText(context, "Session expired. Sync first.", Toast.LENGTH_SHORT).show()
                                 }
                             },
-                            onOpenCoursePage = { navController.navigate("course_page") }
+                            onOpenCoursePage = { navController.navigate("course_page") },
+                            onOpenGradeView = { navController.navigate("grade_view") }
                         )
                     }
                     "PROFILE" -> {
