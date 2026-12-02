@@ -51,6 +51,7 @@ public class Vault {
     private static final String KEY_SEMESTER_OPTIONS = "OFFLINE_SEM_OPTIONS";
     private static final String KEY_MARKS = "OFFLINE_MARKS";
     private static final String KEY_GRADES = "OFFLINE_GRADES";
+    private static final String KEY_GRADE_VIEW_SEM_PREFIX = "OFFLINE_GRADE_VIEW_SEM_";
     private static final String KEY_ACADEMIC_CALENDAR_PREFIX = "OFFLINE_ACADEMIC_CALENDAR_";
     private static final String KEY_CALENDAR_SEMESTER_OPTIONS = "OFFLINE_CAL_SEM_OPTIONS";
     private static final String KEY_HISTORY_ITEMS = "OFFLINE_HISTORY_ITEMS";
@@ -328,6 +329,21 @@ public class Vault {
             List<CourseGrade> list = new Gson().fromJson(json, new TypeToken<ArrayList<CourseGrade>>(){}.getType());
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) { return new ArrayList<>(); }
+    }
+
+    @SuppressLint("ApplySharedPref")
+    public static void saveGradeViewRawForSem(Context context, String semId, String rawJson) {
+        if (semId == null || semId.trim().isEmpty()) return;
+        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_GRADE_VIEW_SEM_PREFIX + semId.trim(), rawJson != null ? rawJson : "[]")
+                .commit();
+    }
+
+    public static String getGradeViewRawForSem(Context context, String semId) {
+        if (semId == null || semId.trim().isEmpty()) return "[]";
+        return context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_GRADE_VIEW_SEM_PREFIX + semId.trim(), "[]");
     }
 
     @SuppressLint("ApplySharedPref")
