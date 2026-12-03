@@ -18,12 +18,14 @@ import com.vtop.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import kotlin.coroutines.resume
 import com.vtop.telemetry.Telemetry
 import com.vtop.telemetry.model.TelemetryModule
@@ -50,9 +52,10 @@ object UpdateManager {
             level = TelemetryStatus.INFO,
             tag = TAG,
             message = "Checking for updates",
-            module = TelemetryModule.UPDATE
+            module = TelemetryModule.UPDATE,
+            metadata = mapOf("flavor" to BuildConfig.FLAVOR)
         )
-        Log.d(TAG, "Starting Dual-Engine Update Check...")
+        Log.d(TAG, "Starting Dual-Engine Update Check (flavor=${BuildConfig.FLAVOR})...")
 
         val firebaseResult = fetchFromFirebase()
         if (firebaseResult.isUpdateAvailable) {
@@ -63,7 +66,8 @@ object UpdateManager {
                 message = "Firebase update available",
                 module = TelemetryModule.UPDATE,
                 metadata = mapOf(
-                    "version" to firebaseResult.latestVersion
+                    "version" to firebaseResult.latestVersion,
+                    "flavor" to BuildConfig.FLAVOR
                 )
             )
             return@withContext firebaseResult
@@ -79,7 +83,8 @@ object UpdateManager {
                 message = "GitHub update available",
                 module = TelemetryModule.UPDATE,
                 metadata = mapOf(
-                    "version" to githubResult.latestVersion
+                    "version" to githubResult.latestVersion,
+                    "flavor" to BuildConfig.FLAVOR
                 )
             )
             return@withContext githubResult
@@ -105,11 +110,35 @@ object UpdateManager {
 
         remoteConfig.fetchAndActivate().addOnCompleteListener { task: Task<Boolean> ->
             if (task.isSuccessful) {
-                val latestVersion = remoteConfig.getString("latest_version")
-                val downloadUrl = remoteConfig.getString("download_url")
+                val isPrivileged = BuildConfig.IS_PRIVILEGED
 
-                val releaseNotesJsonStr = remoteConfig.getString("release_notes_json")
-                val fallbackNotes = remoteConfig.getString("release_notes")
+                val latestVersion = if (isPrivileged) {
+                    remoteConfig.getString("privileged_latest_version")
+                        .ifBlank { remoteConfig.getString("latest_version") }
+                } else {
+                    remoteConfig.getString("latest_version")
+                }
+
+                val downloadUrl = if (isPrivileged) {
+                    remoteConfig.getString("privileged_download_url")
+                        .ifBlank { remoteConfig.getString("download_url") }
+                } else {
+                    remoteConfig.getString("download_url")
+                }
+
+                val releaseNotesJsonStr = if (isPrivileged) {
+                    remoteConfig.getString("privileged_release_notes_json")
+                        .ifBlank { remoteConfig.getString("release_notes_json") }
+                } else {
+                    remoteConfig.getString("release_notes_json")
+                }
+
+                val fallbackNotes = if (isPrivileged) {
+                    remoteConfig.getString("privileged_release_notes")
+                        .ifBlank { remoteConfig.getString("release_notes") }
+                } else {
+                    remoteConfig.getString("release_notes")
+                }
 
                 val features = mutableListOf<String>()
                 val fixes = mutableListOf<String>()
@@ -198,12 +227,7 @@ object UpdateManager {
                     }
                 }
 
-                var downloadUrl = ""
-                val assets = json.optJSONArray("assets")
-                if (assets != null && assets.length() > 0) {
-                    val asset = assets.getJSONObject(0)
-                    downloadUrl = asset.optString("browser_download_url", "")
-                }
+                val downloadUrl = selectFlavorAssetUrl(json.optJSONArray("assets"))
 
                 if (tagName.isNotBlank() && downloadUrl.isNotBlank()) {
                     val isNewer = isVersionGreater(tagName, BuildConfig.VERSION_NAME)
@@ -234,6 +258,34 @@ object UpdateManager {
         }
     }
 
+    private fun selectFlavorAssetUrl(assets: JSONArray?): String {
+        if (assets == null || assets.length() == 0) return ""
+        val apkAssets = mutableListOf<Pair<String, String>>()
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name", "").lowercase(Locale.ENGLISH)
+            val url = asset.optString("browser_download_url", "")
+            if (name.endsWith(".apk") && url.isNotBlank()) {
+                apkAssets.add(name to url)
+            }
+        }
+        if (apkAssets.isEmpty()) {
+            return assets.optJSONObject(0)?.optString("browser_download_url", "").orEmpty()
+        }
+
+        return if (BuildConfig.IS_PRIVILEGED) {
+            apkAssets.firstOrNull { (name, _) ->
+                name.contains("privileged") || name.contains("priv")
+            }?.second ?: "" // Do not fall back to public APK on privileged builds
+        } else {
+            apkAssets.firstOrNull { (name, _) ->
+                name.contains("public")
+            }?.second ?: apkAssets.firstOrNull { (name, _) ->
+                !name.contains("privileged") && !name.contains("priv")
+            }?.second.orEmpty()
+        }
+    }
+
     fun downloadAndInstallUpdate(context: Context, downloadUrl: String, version: String) {
         Telemetry.log(
             level = TelemetryStatus.INFO,
@@ -242,11 +294,13 @@ object UpdateManager {
             module = TelemetryModule.UPDATE,
             metadata = mapOf(
                 "version" to version,
-                "url" to downloadUrl
+                "url" to downloadUrl,
+                "flavor" to BuildConfig.FLAVOR
             )
         )
         try {
-            val fileName = "vtop_update_v$version.apk"
+            val flavorSuffix = if (BuildConfig.IS_PRIVILEGED) "_priv" else ""
+            val fileName = "vtop_update_v${version}${flavorSuffix}.apk"
             val destinationFile = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), fileName)
             if (destinationFile.exists()) destinationFile.delete()
 
@@ -341,8 +395,10 @@ object UpdateManager {
     }
 
     private fun isVersionGreater(v1: String, v2: String): Boolean {
-        val parts1 = v1.replace("v", "").split(".").mapNotNull { it.toIntOrNull() }
-        val parts2 = v2.replace("v", "").split(".").mapNotNull { it.toIntOrNull() }
+        val clean1 = v1.substringBefore("-").replace("v", "", ignoreCase = true)
+        val clean2 = v2.substringBefore("-").replace("v", "", ignoreCase = true)
+        val parts1 = clean1.split(".").mapNotNull { it.toIntOrNull() }
+        val parts2 = clean2.split(".").mapNotNull { it.toIntOrNull() }
 
         val length = maxOf(parts1.size, parts2.size)
         for (i in 0 until length) {
