@@ -48,3 +48,6 @@ Thumbs.db
 
 # Google Services (Optional: Uncomment if you use Firebase/Google Services and want to keep it private)
 # google-services.json
+
+# Ignore privileged APK source set (endpoints, parsers, screens)
+app/src/privileged/
