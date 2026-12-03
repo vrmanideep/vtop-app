@@ -8,6 +8,7 @@ import com.vtop.utils.Vault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
+import java.util.Locale
 
 object TTExport {
 
@@ -20,30 +21,56 @@ object TTExport {
         return exportSemesterTimetable(context, client, semId)
     }
 
-    suspend fun exportSemesterTimetable(context: Context, client: VtopClient, semesterSubId: String): Result<Uri> =
-        withContext(Dispatchers.IO) {
-            try {
-                require(semesterSubId.isNotBlank()) { "Semester ID unavailable" }
+    suspend fun exportSemesterTimetable(
+        context: Context,
+        client: VtopClient,
+        semesterSubId: String
+    ): Result<Uri> = withContext(Dispatchers.IO) {
+        try {
+            require(semesterSubId.isNotBlank()) { "Semester ID unavailable" }
 
-                Vault.getRegNo(context).takeIf { it.isNotBlank() && it != "-" }?.let { client.authorizedId = it }
-                Log.d("TT_EXPORT", "Exporting sem=$semesterSubId auth=${client.authorizedId}")
+            Vault.getRegNo(context).takeIf { it.isNotBlank() && it != "-" }?.let { client.authorizedId = it }
+            Log.d("TT_EXPORT", "Exporting sem=$semesterSubId auth=${client.authorizedId}")
 
-                val fragment = client.fetchTimetableRawHtml(semesterSubId, null)
-                    ?: error("Failed fetching timetable")
+            val fragment = client.fetchTimetableRawHtml(semesterSubId, null)
+                ?: error("Failed fetching timetable")
 
-                Log.d("TT_EXPORT", "Fragment length=${fragment.length}, sending HTML to Gotenberg")
-                H2P.htmlToPng(context, buildExportHtml(fragment))
-            } catch (e: Exception) {
-                Log.e("TT_EXPORT", "Export failed", e)
-                Result.failure(e)
-            }
+            Log.d("TT_EXPORT", "Fragment length=${fragment.length}, sending HTML to Gotenberg")
+            val fileName = "timetable_${semesterSubId.trim()}_${System.currentTimeMillis()}.png"
+            H2P.htmlToPng(context, buildExportHtml(fragment), fileName)
+        } catch (e: Exception) {
+            Log.e("TT_EXPORT", "Export failed", e)
+            Result.failure(e)
         }
+    }
+
+    suspend fun exportAdminTimetableHtml(
+        context: Context,
+        rawFragment: String,
+        regNo: String = "",
+        semId: String = ""
+    ): Result<Uri> = withContext(Dispatchers.IO) {
+        try {
+            require(rawFragment.isNotBlank()) { "Timetable HTML unavailable" }
+            val safeReg = regNo.trim().uppercase(Locale.ENGLISH).ifBlank { "student" }
+            val safeSem = semId.trim().ifBlank { "sem" }
+            val fileName = "timetable_${safeReg}_${safeSem}_${System.currentTimeMillis()}.png"
+            H2P.htmlToPng(context, buildExportHtml(rawFragment), fileName)
+        } catch (e: Exception) {
+            Log.e("TT_EXPORT", "Admin export failed", e)
+            Result.failure(e)
+        }
+    }
 
     private fun buildExportHtml(fragment: String): String {
         val document = Jsoup.parse(fragment).apply {
             select("script, nav, .navbar, .sidebar, .footer").remove()
         }
-        val contentHtml = (document.getElementById("studentDetailsList") ?: document.body()).outerHtml()
+        val contentHtml = (
+                document.getElementById("studentDetailsList")
+                    ?: document.getElementById("getStudentDetails")
+                    ?: document.body()
+                ).outerHtml()
 
         return """
         <!DOCTYPE html>
@@ -61,8 +88,8 @@ object TTExport {
                     font-family: Arial, sans-serif;
                 }
                 body { display: inline-block; }
-                body, #studentDetailsList { height: auto !important; }
-                #studentDetailsList { width: 100% !important; overflow: visible !important; }
+                body, #studentDetailsList, #getStudentDetails { height: auto !important; }
+                #studentDetailsList, #getStudentDetails { width: 100% !important; overflow: visible !important; }
                 .table-responsive { width: 100% !important; overflow: visible !important; }
                 table {
                     width: 100% !important;
