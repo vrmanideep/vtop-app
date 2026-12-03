@@ -33,6 +33,7 @@ object AttendanceSyncEngine {
 
         val globalSemId = Vault.getSelectedSemester(context)[0]?.trim().orEmpty()
         val isGlobalSem = semId.trim() == globalSemId
+        val isForceFull = mode == AttendanceSyncMode.FORCE_FULL
 
         val html = client.fetchAttendanceRawHtml(semId, null) ?: ""
         val parsedSummary = AttendanceParser.parseSummary(html)
@@ -43,7 +44,7 @@ object AttendanceSyncEngine {
         }
 
         if (parsedSummary.isEmpty()) {
-            if (cachedAttendance.isNotEmpty()) {
+            if (!isForceFull && cachedAttendance.isNotEmpty()) {
                 Log.w(logTag, "SUMMARY EMPTY - preserving ${cachedAttendance.size} cached courses")
                 if (isGlobalSem) {
                     withContext(Dispatchers.Main) {
@@ -51,13 +52,18 @@ object AttendanceSyncEngine {
                     }
                 }
             } else {
-                Log.w(logTag, "SUMMARY EMPTY - no cache to preserve")
+                Log.w(logTag, "SUMMARY EMPTY - no cache preserved (force=$isForceFull)")
             }
             return AttendanceSyncResult(0, 0, 0, false)
         }
 
         val summary = parsedSummary
-        val cachedMap = cachedAttendance.associateBy { "${it.courseId}|${it.courseType}" }
+        // On FORCE_FULL, bypass existing cache completely so stale classId/history is never reused
+        val cachedMap = if (isForceFull) {
+            emptyMap()
+        } else {
+            cachedAttendance.associateBy { "${it.courseId}|${it.courseType}" }
+        }
 
         var syncSuccessful = true
         var fetched = 0
@@ -67,7 +73,14 @@ object AttendanceSyncEngine {
             val key = "${course.courseId}|${course.courseType}"
             val old = cachedMap[key]
 
+            val newClassId = course.classId?.trim().orEmpty()
+            val oldClassId = old?.classId?.trim().orEmpty()
+            val classChanged = old != null &&
+                    newClassId.isNotEmpty() &&
+                    oldClassId != newClassId
+
             val summaryChanged = old == null ||
+                    classChanged ||
                     old.attendedClasses != course.attendedClasses ||
                     old.totalClasses != course.totalClasses ||
                     old.attendancePercentage != course.attendancePercentage
@@ -75,7 +88,7 @@ object AttendanceSyncEngine {
             val cachedTotal = old?.totalClasses?.toIntOrNull() ?: 0
             val historyMissing = old == null || (cachedTotal > 0 && old.history.isNullOrEmpty())
 
-            val shouldFetchDetail = (mode == AttendanceSyncMode.FORCE_FULL) || summaryChanged || historyMissing
+            val shouldFetchDetail = isForceFull || summaryChanged || historyMissing
 
             if (shouldFetchDetail) {
                 val cId = course.courseId
@@ -85,9 +98,9 @@ object AttendanceSyncEngine {
                     syncSuccessful = false
                     Log.w(logTag, "DETAIL INVALID ${course.courseCode} $cType - courseId/type missing")
 
-                    if (old != null) {
+                    if (old != null && !classChanged) {
                         course.history = ArrayList(old.history.orEmpty())
-                        if (!old.classId.isNullOrBlank()) {
+                        if (newClassId.isEmpty() && oldClassId.isNotEmpty()) {
                             course.classId = old.classId
                         }
                     }
@@ -105,26 +118,32 @@ object AttendanceSyncEngine {
                 }
 
                 if (detailParsed) {
+                    // Preserve summary classId if detail parser didn't set a non-empty one
+                    if (course.classId.isNullOrBlank() && newClassId.isNotEmpty()) {
+                        course.classId = newClassId
+                    }
                     fetched++
-                    val forceStr = (mode == AttendanceSyncMode.FORCE_FULL)
-                    Log.d(logTag, "FETCH ${course.courseCode} $cType changed=$summaryChanged missing=$historyMissing force=$forceStr")
+                    Log.d(
+                        logTag,
+                        "FETCH ${course.courseCode} $cType classChanged=$classChanged ($oldClassId->$newClassId) changed=$summaryChanged missing=$historyMissing force=$isForceFull"
+                    )
                 } else {
                     syncSuccessful = false
-                    if (old != null) {
+                    if (old != null && !classChanged) {
                         course.history = ArrayList(old.history.orEmpty())
-                        if (!old.classId.isNullOrBlank()) {
+                        if (newClassId.isEmpty() && oldClassId.isNotEmpty()) {
                             course.classId = old.classId
                         }
                     }
-                    Log.w(logTag, "DETAIL REJECTED ${course.courseCode} $cType - preserving cached history")
+                    Log.w(logTag, "DETAIL REJECTED ${course.courseCode} $cType (classChanged=$classChanged)")
                 }
             } else {
                 course.history = ArrayList(old!!.history.orEmpty())
-                if (!old.classId.isNullOrBlank()) {
+                if (newClassId.isEmpty() && oldClassId.isNotEmpty()) {
                     course.classId = old.classId
                 }
                 reused++
-                Log.d(logTag, "CACHE ${course.courseCode} ${course.courseType}")
+                Log.d(logTag, "CACHE ${course.courseCode} ${course.courseType} classId=$newClassId")
             }
         }
 
@@ -136,7 +155,10 @@ object AttendanceSyncEngine {
             Vault.saveAttendanceForSem(context, semId, summary)
         }
 
-        Log.i(logTag, "Attendance sync complete: total=${summary.size}, detailFetched=$fetched, cacheReused=$reused, mode=$mode, successful=$syncSuccessful")
+        Log.i(
+            logTag,
+            "Attendance sync complete: total=${summary.size}, detailFetched=$fetched, cacheReused=$reused, mode=$mode, successful=$syncSuccessful"
+        )
 
         return AttendanceSyncResult(
             total = summary.size,
