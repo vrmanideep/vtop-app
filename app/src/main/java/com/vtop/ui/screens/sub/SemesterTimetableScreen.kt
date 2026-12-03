@@ -682,7 +682,7 @@ fun SemesterTimetableScreen(
 }
 
 @Composable
-private fun SemesterClassCard(
+fun SemesterClassCard(
     course: ProcessedCourse,
     onClick: () -> Unit
 ) {
@@ -811,7 +811,7 @@ private fun sortVtopSlots(slots: Iterable<String>): List<String> {
 }
 
 @Composable
-private fun RegisteredCourseCard(
+fun RegisteredCourseCard(
     components: List<TimetableModel.RegisteredCourse>,
     sessions: List<CourseSession>
 ) {

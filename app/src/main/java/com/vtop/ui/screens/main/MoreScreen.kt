@@ -22,13 +22,15 @@ import com.composables.icons.lucide.BookOpen
 import com.composables.icons.lucide.CalendarDays
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Users
+import com.vtop.config.CapabilitiesProvider
 
 @Composable
 fun MoreScreen(
     onOpenFaculty: () -> Unit,
     onOpenCoursePage: () -> Unit,
     onOpenGradeView: () -> Unit,
-    onOpenSemesterTimetable: () -> Unit
+    onOpenSemesterTimetable: () -> Unit,
+    onOpenAdminTimetables: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -61,11 +63,12 @@ fun MoreScreen(
             icon = Lucide.CalendarDays,
             onClick = onOpenSemesterTimetable
         )
+        CapabilitiesProvider.MoreScreenExtraEntries(onOpenAdminTimetables = onOpenAdminTimetables)
     }
 }
 
 @Composable
-private fun MoreFeatureCard(
+fun MoreFeatureCard(
     title: String,
     subtitle: String,
     icon: ImageVector,

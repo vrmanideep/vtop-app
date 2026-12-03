@@ -63,6 +63,7 @@ import com.vtop.ui.screens.main.*
 import com.vtop.ui.screens.sub.*
 import com.vtop.ui.theme.*
 import com.vtop.utils.*
+import com.vtop.config.CapabilitiesProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -506,6 +507,12 @@ class MainActivity : ComponentActivity() {
                                 }
                                 composable("semester_timetable") {
                                     SemesterTimetableScreen(
+                                        vtopClient = SessionManager.getSyncClient(),
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+                                composable("admin_timetables") {
+                                    CapabilitiesProvider.AdminTimetablesScreenHost(
                                         vtopClient = SessionManager.getSyncClient(),
                                         onBack = { navController.popBackStack() }
                                     )

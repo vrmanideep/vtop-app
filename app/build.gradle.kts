@@ -67,6 +67,19 @@ android {
         compose = true
         buildConfig = true
     }
+
+    flavorDimensions += "tier"
+    productFlavors {
+        create("public") {
+            dimension = "tier"
+            buildConfigField("Boolean", "IS_PRIVILEGED", "false")
+        }
+        create("privileged") {
+            dimension = "tier"
+            versionNameSuffix = "-priv"
+            buildConfigField("Boolean", "IS_PRIVILEGED", "true")
+        }
+    }
 }
 
 dependencies {
