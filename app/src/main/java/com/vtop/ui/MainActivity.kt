@@ -522,6 +522,12 @@ class MainActivity : ComponentActivity() {
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
+                                composable("proctor_details") {
+                                    CapabilitiesProvider.ProctorDetailsScreenHost(
+                                        vtopClient = SessionManager.getSyncClient(),
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
                             }
                         } else {
                             VtopSplashScreen()

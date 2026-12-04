@@ -220,6 +220,7 @@ fun MainScreen(
                             onOpenCoursePage = { navController.navigate("course_page") },
                             onOpenGradeView = { navController.navigate("grade_view") },
                             onOpenAdminTimetables = { navController.navigate("admin_timetables") },
+                            onOpenProctorDetails = { navController.navigate("proctor_details") },
                             onOpenSemesterTimetable = { navController.navigate("semester_timetable") }
                         )
                     }

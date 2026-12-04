@@ -30,7 +30,8 @@ fun MoreScreen(
     onOpenCoursePage: () -> Unit,
     onOpenGradeView: () -> Unit,
     onOpenSemesterTimetable: () -> Unit,
-    onOpenAdminTimetables: () -> Unit = {}
+    onOpenAdminTimetables: () -> Unit = {},
+    onOpenProctorDetails: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -63,7 +64,10 @@ fun MoreScreen(
             icon = Lucide.CalendarDays,
             onClick = onOpenSemesterTimetable
         )
-        CapabilitiesProvider.MoreScreenExtraEntries(onOpenAdminTimetables = onOpenAdminTimetables)
+        CapabilitiesProvider.MoreScreenExtraEntries(
+            onOpenAdminTimetables = onOpenAdminTimetables,
+            onOpenProctorDetails = onOpenProctorDetails
+        )
     }
 }
 

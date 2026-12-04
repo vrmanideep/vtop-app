@@ -7,12 +7,20 @@ object CapabilitiesProvider : PrivilegedCapabilities {
     override val isPrivileged: Boolean = false
 
     @Composable
-    override fun MoreScreenExtraEntries(onOpenAdminTimetables: () -> Unit) {
+    override fun MoreScreenExtraEntries(
+        onOpenAdminTimetables: () -> Unit,
+        onOpenProctorDetails: () -> Unit
+    ) {
         // No-op in public APK
     }
 
     @Composable
     override fun AdminTimetablesScreenHost(vtopClient: VtopClient?, onBack: () -> Unit) {
+        // No-op in public APK
+    }
+
+    @Composable
+    override fun ProctorDetailsScreenHost(vtopClient: VtopClient?, onBack: () -> Unit) {
         // No-op in public APK
     }
 }
