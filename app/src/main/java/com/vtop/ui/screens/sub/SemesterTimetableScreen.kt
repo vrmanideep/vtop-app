@@ -13,7 +13,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,11 +22,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.pullrefresh.PullRefreshIndicator
+import androidx.compose.material.pullrefresh.pullRefresh
+import androidx.compose.material.pullrefresh.rememberPullRefreshState
 import androidx.compose.material3.*
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
@@ -43,7 +45,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.BookOpen
 import com.composables.icons.lucide.CalendarDays
-import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.Clock
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.MapPin
@@ -53,6 +54,7 @@ import com.vtop.models.CourseSession
 import com.vtop.models.SemesterOption
 import com.vtop.models.TimetableModel
 import com.vtop.network.VtopClient
+import com.vtop.ui.components.InlineSemesterPicker
 import com.vtop.ui.screens.main.DetailRow
 import com.vtop.ui.screens.main.ExpandableFacultyRow
 import com.vtop.ui.screens.main.ProcessedCourse
@@ -78,7 +80,7 @@ private fun formatCourseTypeLabel(rawType: String): String {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterialApi::class)
 @Composable
 fun SemesterTimetableScreen(
     vtopClient: VtopClient?,
@@ -112,7 +114,6 @@ fun SemesterTimetableScreen(
     var isLoadingSem by remember { mutableStateOf(false) }
     var isExporting by remember { mutableStateOf(false) }
     var semCacheVersion by remember { mutableIntStateOf(0) }
-    var showSemesterSheet by remember { mutableStateOf(false) }
     var selectedSectionTab by remember { mutableIntStateOf(0) } // 0 = Schedule, 1 = Courses
     var selectedDay by remember { mutableStateOf("Monday") }
     var selectedCourseDetail by remember { mutableStateOf<ProcessedCourse?>(null) }
@@ -173,6 +174,15 @@ fun SemesterTimetableScreen(
             fetchTimetableForSem(activeSemId, forceRefresh = false)
         }
     }
+
+    val pullRefreshState = rememberPullRefreshState(
+        refreshing = isLoadingSem,
+        onRefresh = {
+            if (!isLoadingSem && activeSemId.isNotBlank()) {
+                fetchTimetableForSem(activeSemId, forceRefresh = true)
+            }
+        }
+    )
 
     // Only keep non-empty days
     val nonEmptyDays = remember(timetable, mergeLabs) {
@@ -276,369 +286,256 @@ fun SemesterTimetableScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
-            if (availableSemesters.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 8.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
-                        .clickable { showSemesterSheet = true }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
+            InlineSemesterPicker(
+                selectedSemId = activeSemId,
+                selectedSemName = activeSemName,
+                availableSemesters = availableSemesters,
+                isLoading = isLoadingSem,
+                onSemesterSelected = { opt ->
+                    activeSemId = opt.id
+                    activeSemName = opt.name
+                },
+                onRefreshClick = { fetchTimetableForSem(activeSemId, forceRefresh = true) },
+                showRefreshButton = false,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+            )
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .pullRefresh(pullRefreshState)
+            ) {
+                if (isLoadingSem && timetable == null) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    }
+                } else if (timetable == null || (timetable.registeredCourses.isEmpty() && nonEmptyDays.isEmpty())) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Lucide.CalendarDays,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = activeSemName.ifBlank { activeSemId },
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Icon(
-                        imageVector = Lucide.ChevronDown,
-                        contentDescription = "Select Semester",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-
-            if (isLoadingSem && timetable == null) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                }
-            } else if (timetable == null || (timetable.registeredCourses.isEmpty() && nonEmptyDays.isEmpty())) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState()),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Lucide.CalendarDays,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.size(64.dp)
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            text = "No Timetable Available",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Select another semester or tap refresh",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            } else {
-                TabRow(
-                    selectedTabIndex = selectedSectionTab,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    containerColor = Color.Transparent,
-                    divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)) },
-                    indicator = { tabPositions ->
-                        if (selectedSectionTab < tabPositions.size) {
-                            TabRowDefaults.SecondaryIndicator(
-                                modifier = Modifier.tabIndicatorOffset(tabPositions[selectedSectionTab]),
-                                color = MaterialTheme.colorScheme.primary,
-                                height = 3.dp
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Lucide.CalendarDays,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(64.dp)
                             )
-                        }
-                    }
-                ) {
-                    Tab(
-                        selected = selectedSectionTab == 0,
-                        onClick = { selectedSectionTab = 0 },
-                        text = { Text("Schedule", fontSize = 14.sp, fontWeight = if (selectedSectionTab == 0) FontWeight.Bold else FontWeight.Medium) },
-                        selectedContentColor = MaterialTheme.colorScheme.onSurface,
-                        unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Tab(
-                        selected = selectedSectionTab == 1,
-                        onClick = { selectedSectionTab = 1 },
-                        text = {
-                            val uniqueCount = timetable.registeredCourses.map { it.courseCode.trim() }.distinct().size
-                            Text("Courses ($uniqueCount)", fontSize = 14.sp, fontWeight = if (selectedSectionTab == 1) FontWeight.Bold else FontWeight.Medium)
-                        },
-                        selectedContentColor = MaterialTheme.colorScheme.onSurface,
-                        unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                if (selectedSectionTab == 0) {
-                    if (nonEmptyDays.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState()),
-                            contentAlignment = Alignment.Center
-                        ) {
+                            Spacer(Modifier.height(14.dp))
                             Text(
-                                text = "No scheduled class slots",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                text = "No Timetable Available",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Select another semester or pull down to refresh",
+                                fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                    } else {
-                        LazyRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp),
-                            contentPadding = PaddingValues(horizontal = 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(nonEmptyDays) { day ->
-                                val isSelected = selectedDay.equals(day, ignoreCase = true)
-                                val count = processAndMergeCourses(
-                                    timetable.scheduleMap[day].orEmpty(),
-                                    mergeLabs
-                                ).size
-                                FilterChip(
-                                    selected = isSelected,
-                                    onClick = { selectedDay = day },
-                                    label = {
-                                        Text(
-                                            text = "${day.take(3).uppercase(Locale.ENGLISH)} ($count)",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                                        containerColor = MaterialTheme.colorScheme.surface,
-                                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = isSelected,
-                                        borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f),
-                                        selectedBorderColor = MaterialTheme.colorScheme.primary
-                                    )
-                                )
-                            }
-                        }
-
-                        val dayCourses = remember(timetable, selectedDay, mergeLabs) {
-                            processAndMergeCourses(timetable.scheduleMap[selectedDay].orEmpty(), mergeLabs)
-                        }
-
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 32.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            items(dayCourses) { course ->
-                                SemesterClassCard(
-                                    course = course,
-                                    onClick = { selectedCourseDetail = course }
-                                )
-                            }
-                        }
                     }
                 } else {
-                    val groupedCourses = remember(timetable) {
-                        timetable.registeredCourses.groupBy { it.courseCode.trim() }.values.toList()
-                    }
-                    val totalCredits = remember(timetable) {
-                        timetable.registeredCourses.sumOf { it.credits }
-                    }
-                    val sessionsByCode = remember(timetable) {
-                        timetable.scheduleMap.values.flatten().groupBy { it.courseCode?.trim().orEmpty() }
-                    }
-
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 32.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(18.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(18.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column {
-                                        Text(
-                                            text = "REGISTERED COURSES",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
-                                            letterSpacing = 1.sp
-                                        )
-                                        Spacer(Modifier.height(2.dp))
-                                        Text(
-                                            text = "${groupedCourses.size} Courses",
-                                            fontSize = 24.sp,
-                                            fontWeight = FontWeight.Black,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(
-                                            text = "TOTAL CREDITS",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
-                                            letterSpacing = 1.sp
-                                        )
-                                        Spacer(Modifier.height(2.dp))
-                                        val crFmt = if (totalCredits % 1.0 == 0.0) totalCredits.toInt().toString() else String.format(Locale.US, "%.1f", totalCredits)
-                                        Text(
-                                            text = crFmt,
-                                            fontSize = 24.sp,
-                                            fontWeight = FontWeight.Black,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        items(groupedCourses, key = { it.first().courseCode }) { comps ->
-                            val code = comps.first().courseCode.trim()
-                            RegisteredCourseCard(
-                                components = comps,
-                                sessions = sessionsByCode[code].orEmpty()
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (showSemesterSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-        val semIdRegex = remember { Regex("(\\d{4})(\\d{2})") }
-        fun extractYear(id: String): String {
-            val m = semIdRegex.find(id)
-            return if (m != null) "${m.groupValues[1]}-${m.groupValues[2]}" else "Other"
-        }
-
-        val groupedSemesters = remember(availableSemesters) {
-            availableSemesters.groupBy { extractYear(it.id) }.toSortedMap(compareByDescending { it })
-        }
-        val yearTabs = groupedSemesters.keys.toList()
-        var selectedYearTab by remember(activeSemId, yearTabs) {
-            mutableStateOf(extractYear(activeSemId).takeIf { yearTabs.contains(it) } ?: yearTabs.firstOrNull() ?: "")
-        }
-
-        ModalBottomSheet(
-            onDismissRequest = { showSemesterSheet = false },
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.65f)) {
-                Text(
-                    text = "Select Semester",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Black,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 14.dp)
-                )
-
-                if (yearTabs.size > 1) {
-                    ScrollableTabRow(
-                        selectedTabIndex = yearTabs.indexOf(selectedYearTab).coerceAtLeast(0),
-                        containerColor = Color.Transparent,
-                        edgePadding = 24.dp,
-                        divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)) },
-                        indicator = { tabPositions ->
-                            val idx = yearTabs.indexOf(selectedYearTab).coerceAtLeast(0)
-                            if (idx < tabPositions.size) {
-                                TabRowDefaults.SecondaryIndicator(
-                                    modifier = Modifier.tabIndicatorOffset(tabPositions[idx]),
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    ) {
-                        yearTabs.forEach { year ->
-                            Tab(
-                                selected = year == selectedYearTab,
-                                onClick = { selectedYearTab = year },
-                                text = {
-                                    Text(
-                                        text = year,
-                                        fontWeight = if (year == selectedYearTab) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (year == selectedYearTab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            )
-                        }
-                    }
-                }
-
-                val semestersInYear = groupedSemesters[selectedYearTab] ?: availableSemesters
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(vertical = 8.dp)
-                ) {
-                    items(semestersInYear) { option: SemesterOption ->
-                        val isSelected = option.id == activeSemId
-                        Row(
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        TabRow(
+                            selectedTabIndex = selectedSectionTab,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    activeSemId = option.id
-                                    activeSemName = option.name
-                                    showSemesterSheet = false
+                                .padding(horizontal = 20.dp),
+                            containerColor = Color.Transparent,
+                            divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)) },
+                            indicator = { tabPositions ->
+                                if (selectedSectionTab < tabPositions.size) {
+                                    TabRowDefaults.SecondaryIndicator(
+                                        modifier = Modifier.tabIndicatorOffset(tabPositions[selectedSectionTab]),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        height = 3.dp
+                                    )
                                 }
-                                .padding(horizontal = 24.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            }
                         ) {
-                            Text(
-                                text = option.name,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                fontSize = 15.sp,
-                                modifier = Modifier.weight(1f)
+                            Tab(
+                                selected = selectedSectionTab == 0,
+                                onClick = { selectedSectionTab = 0 },
+                                text = { Text("Schedule", fontSize = 14.sp, fontWeight = if (selectedSectionTab == 0) FontWeight.Bold else FontWeight.Medium) },
+                                selectedContentColor = MaterialTheme.colorScheme.onSurface,
+                                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = "Selected",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            Tab(
+                                selected = selectedSectionTab == 1,
+                                onClick = { selectedSectionTab = 1 },
+                                text = {
+                                    val uniqueCount = timetable.registeredCourses.map { it.courseCode.trim() }.distinct().size
+                                    Text("Courses ($uniqueCount)", fontSize = 14.sp, fontWeight = if (selectedSectionTab == 1) FontWeight.Bold else FontWeight.Medium)
+                                },
+                                selectedContentColor = MaterialTheme.colorScheme.onSurface,
+                                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (selectedSectionTab == 0) {
+                            if (nonEmptyDays.isEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState()),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "No scheduled class slots",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                LazyRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    contentPadding = PaddingValues(horizontal = 20.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(nonEmptyDays) { day ->
+                                        val isSelected = selectedDay.equals(day, ignoreCase = true)
+                                        val count = processAndMergeCourses(
+                                            timetable.scheduleMap[day].orEmpty(),
+                                            mergeLabs
+                                        ).size
+                                        FilterChip(
+                                            selected = isSelected,
+                                            onClick = { selectedDay = day },
+                                            label = {
+                                                Text(
+                                                    text = "${day.take(3).uppercase(Locale.ENGLISH)} ($count)",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            },
+                                            shape = RoundedCornerShape(14.dp),
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                                containerColor = MaterialTheme.colorScheme.surface,
+                                                labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                            ),
+                                            border = FilterChipDefaults.filterChipBorder(
+                                                enabled = true,
+                                                selected = isSelected,
+                                                borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f),
+                                                selectedBorderColor = MaterialTheme.colorScheme.primary
+                                            )
+                                        )
+                                    }
+                                }
+
+                                val dayCourses = remember(timetable, selectedDay, mergeLabs) {
+                                    processAndMergeCourses(timetable.scheduleMap[selectedDay].orEmpty(), mergeLabs)
+                                }
+
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 32.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    items(dayCourses) { course ->
+                                        SemesterClassCard(
+                                            course = course,
+                                            onClick = { selectedCourseDetail = course }
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            val groupedCourses = remember(timetable) {
+                                timetable.registeredCourses.groupBy { it.courseCode.trim() }.values.toList()
+                            }
+                            val totalCredits = remember(timetable) {
+                                timetable.registeredCourses.sumOf { it.credits }
+                            }
+                            val sessionsByCode = remember(timetable) {
+                                timetable.scheduleMap.values.flatten().groupBy { it.courseCode?.trim().orEmpty() }
+                            }
+
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 32.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                item {
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(18.dp),
+                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(18.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column {
+                                                Text(
+                                                    text = "REGISTERED COURSES",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                                                    letterSpacing = 1.sp
+                                                )
+                                                Spacer(Modifier.height(2.dp))
+                                                Text(
+                                                    text = "${groupedCourses.size} Courses",
+                                                    fontSize = 24.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                )
+                                            }
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text(
+                                                    text = "TOTAL CREDITS",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                                                    letterSpacing = 1.sp
+                                                )
+                                                Spacer(Modifier.height(2.dp))
+                                                val crFmt = if (totalCredits % 1.0 == 0.0) totalCredits.toInt().toString() else String.format(Locale.US, "%.1f", totalCredits)
+                                                Text(
+                                                    text = crFmt,
+                                                    fontSize = 24.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                items(groupedCourses, key = { it.first().courseCode }) { comps ->
+                                    val code = comps.first().courseCode.trim()
+                                    RegisteredCourseCard(
+                                        components = comps,
+                                        sessions = sessionsByCode[code].orEmpty()
+                                    )
+                                }
                             }
                         }
                     }
                 }
+
+                PullRefreshIndicator(
+                    refreshing = isLoadingSem,
+                    state = pullRefreshState,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    backgroundColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.primary
+                )
             }
         }
     }
