@@ -2,11 +2,13 @@ package com.vtop.logic
 
 import android.content.Context
 import android.util.Log
-import com.vtop.network.VtopClient
 import com.vtop.core.AttendanceRepository
+import com.vtop.models.AttendanceModel
+import com.vtop.network.VtopClient
 import com.vtop.utils.Vault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 enum class AttendanceSyncMode {
     OPTIMIZED,
@@ -22,6 +24,17 @@ data class AttendanceSyncResult(
 
 object AttendanceSyncEngine {
 
+    private fun resolveStartDateKey(course: AttendanceModel): String? {
+        val code = course.courseCode?.trim()?.uppercase(Locale.ENGLISH).orEmpty()
+        if (code.isEmpty()) return null
+        val t = course.courseType?.trim()?.uppercase(Locale.ENGLISH).orEmpty()
+        val isLab = t.contains("LAB") || t.contains("LO") || t.contains("ELA") ||
+                t.contains("PRJ") || t.contains("PJT") || t.contains("EPJ") ||
+                t == "L" || t == "P" || t.contains("PRACTICAL")
+        val compKey = if (isLab) "LAB" else "THEORY"
+        return "$code|$compKey"
+    }
+
     suspend fun sync(
         context: Context,
         client: VtopClient,
@@ -31,16 +44,30 @@ object AttendanceSyncEngine {
         logTag: String = "ATT_OPT"
     ): AttendanceSyncResult {
 
+        val cleanSemId = semId.trim()
         val globalSemId = Vault.getSelectedSemester(context)[0]?.trim().orEmpty()
-        val isGlobalSem = semId.trim() == globalSemId
+        val isGlobalSem = cleanSemId == globalSemId
         val isForceFull = mode == AttendanceSyncMode.FORCE_FULL
 
-        val html = client.fetchAttendanceRawHtml(semId, null) ?: ""
+        val html = client.fetchAttendanceRawHtml(cleanSemId, null) ?: ""
         val parsedSummary = AttendanceParser.parseSummary(html)
         val cachedAttendance = if (isGlobalSem) {
             Vault.getAttendance(context).orEmpty()
         } else {
-            Vault.getAttendanceForSem(context, semId).orEmpty()
+            Vault.getAttendanceForSem(context, cleanSemId).orEmpty()
+        }
+
+        // Load latest known timetable start dates for this semester
+        val storedStartDates = Vault.getAttendanceStartDatesForSem(context, cleanSemId).toMutableMap()
+        val timetable = Vault.getTimetableForSem(context, cleanSemId)
+            ?: if (isGlobalSem) Vault.getTimetable(context) else null
+        timetable?.courseStartDates?.forEach { (k, v) ->
+            if (!v.isNullOrBlank()) {
+                storedStartDates[k.trim().uppercase(Locale.ENGLISH)] = v.trim()
+            }
+        }
+        if (storedStartDates.isNotEmpty()) {
+            Vault.saveAttendanceStartDatesForSem(context, cleanSemId, storedStartDates)
         }
 
         if (parsedSummary.isEmpty()) {
@@ -58,7 +85,7 @@ object AttendanceSyncEngine {
         }
 
         val summary = parsedSummary
-        // On FORCE_FULL, bypass existing cache completely so stale classId/history is never reused
+        // On FORCE_FULL, bypass existing cache completely so stale classId/date/history is never reused
         val cachedMap = if (isForceFull) {
             emptyMap()
         } else {
@@ -73,6 +100,15 @@ object AttendanceSyncEngine {
             val key = "${course.courseId}|${course.courseType}"
             val old = cachedMap[key]
 
+            val startDateKey = resolveStartDateKey(course)
+            val newStartDate = startDateKey?.let { storedStartDates[it] }.orEmpty()
+            val oldStartDate = old?.let { prev ->
+                resolveStartDateKey(prev)?.let { storedStartDates[it] }
+            }.orEmpty()
+            val startDateChanged = old != null &&
+                    newStartDate.isNotEmpty() &&
+                    oldStartDate != newStartDate
+
             val newClassId = course.classId?.trim().orEmpty()
             val oldClassId = old?.classId?.trim().orEmpty()
             val classChanged = old != null &&
@@ -81,6 +117,7 @@ object AttendanceSyncEngine {
 
             val summaryChanged = old == null ||
                     classChanged ||
+                    startDateChanged ||
                     old.attendedClasses != course.attendedClasses ||
                     old.totalClasses != course.totalClasses ||
                     old.attendancePercentage != course.attendancePercentage
@@ -98,7 +135,7 @@ object AttendanceSyncEngine {
                     syncSuccessful = false
                     Log.w(logTag, "DETAIL INVALID ${course.courseCode} $cType - courseId/type missing")
 
-                    if (old != null && !classChanged) {
+                    if (old != null && !classChanged && !startDateChanged) {
                         course.history = ArrayList(old.history.orEmpty())
                         if (newClassId.isEmpty() && oldClassId.isNotEmpty()) {
                             course.classId = old.classId
@@ -108,7 +145,7 @@ object AttendanceSyncEngine {
                 }
 
                 val detailHtml = client.fetchAttendanceDetailRawHtml(
-                    semId, cId, cType, authorizedId, null
+                    cleanSemId, cId, cType, authorizedId, null
                 )
 
                 val detailParsed = if (!detailHtml.isNullOrBlank()) {
@@ -118,24 +155,23 @@ object AttendanceSyncEngine {
                 }
 
                 if (detailParsed) {
-                    // Preserve summary classId if detail parser didn't set a non-empty one
                     if (course.classId.isNullOrBlank() && newClassId.isNotEmpty()) {
                         course.classId = newClassId
                     }
                     fetched++
                     Log.d(
                         logTag,
-                        "FETCH ${course.courseCode} $cType classChanged=$classChanged ($oldClassId->$newClassId) changed=$summaryChanged missing=$historyMissing force=$isForceFull"
+                        "FETCH ${course.courseCode} $cType classChanged=$classChanged ($oldClassId->$newClassId) dateChanged=$startDateChanged ($oldStartDate->$newStartDate) changed=$summaryChanged missing=$historyMissing force=$isForceFull"
                     )
                 } else {
                     syncSuccessful = false
-                    if (old != null && !classChanged) {
+                    if (old != null && !classChanged && !startDateChanged) {
                         course.history = ArrayList(old.history.orEmpty())
                         if (newClassId.isEmpty() && oldClassId.isNotEmpty()) {
                             course.classId = old.classId
                         }
                     }
-                    Log.w(logTag, "DETAIL REJECTED ${course.courseCode} $cType (classChanged=$classChanged)")
+                    Log.w(logTag, "DETAIL REJECTED ${course.courseCode} $cType (classChanged=$classChanged, dateChanged=$startDateChanged)")
                 }
             } else {
                 course.history = ArrayList(old!!.history.orEmpty())
@@ -143,7 +179,7 @@ object AttendanceSyncEngine {
                     course.classId = old.classId
                 }
                 reused++
-                Log.d(logTag, "CACHE ${course.courseCode} ${course.courseType} classId=$newClassId")
+                Log.d(logTag, "CACHE ${course.courseCode} ${course.courseType} classId=$newClassId startDate=$newStartDate")
             }
         }
 
@@ -152,7 +188,7 @@ object AttendanceSyncEngine {
                 AttendanceRepository.update(context, summary)
             }
         } else {
-            Vault.saveAttendanceForSem(context, semId, summary)
+            Vault.saveAttendanceForSem(context, cleanSemId, summary)
         }
 
         Log.i(

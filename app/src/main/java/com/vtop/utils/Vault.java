@@ -43,6 +43,7 @@ public class Vault {
     private static final String KEY_TIMETABLE = "OFFLINE_TIMETABLE";
     private static final String KEY_TIMETABLE_SEM_PREFIX = "OFFLINE_TIMETABLE_SEM_";
     private static final String KEY_ATTENDANCE = "OFFLINE_ATTENDANCE";
+    private static final String KEY_ATT_START_DATES_PREFIX = "ATT_START_DATES_SEM_";
     private static final String KEY_EXAMS = "OFFLINE_EXAMS_JSON";
     private static final String KEY_ATTENDANCE_SEM_PREFIX = "OFFLINE_ATTENDANCE_SEM_";
     private static final String KEY_EXAMS_SEM_PREFIX = "OFFLINE_EXAMS_SEM_";
@@ -51,7 +52,6 @@ public class Vault {
     private static final String KEY_LAST_SYNC = "LAST_SYNC_TIME";
     private static final String KEY_SEM_ID = "SELECTED_SEM_ID";
     private static final String KEY_SEM_NAME = "SELECTED_SEM_NAME";
-
     private static final String KEY_SEMESTER_OPTIONS = "OFFLINE_SEM_OPTIONS";
     private static final String KEY_MARKS = "OFFLINE_MARKS";
     private static final String KEY_GRADES = "OFFLINE_GRADES";
@@ -239,6 +239,22 @@ public class Vault {
     @SuppressLint("ApplySharedPref")
     public static void saveAttendance(Context context, List<AttendanceModel> list) {
         putStr(context, PUBLIC_PREFS, KEY_ATTENDANCE, new Gson().toJson(list));
+    }
+    @SuppressLint("ApplySharedPref")
+    public static void saveAttendanceStartDatesForSem(Context context, String semId, Map<String, String> startDates) {
+        if (semId == null || semId.trim().isEmpty()) return;
+        putStr(context, PUBLIC_PREFS, KEY_ATT_START_DATES_PREFIX + semId.trim(), new Gson().toJson(startDates != null ? startDates : new HashMap<String, String>()));
+    }
+
+    public static Map<String, String> getAttendanceStartDatesForSem(Context context, String semId) {
+        if (semId == null || semId.trim().isEmpty()) return new HashMap<>();
+        String json = getStr(context, PUBLIC_PREFS, KEY_ATT_START_DATES_PREFIX + semId.trim(), "{}");
+        try {
+            Map<String, String> map = new Gson().fromJson(json, new TypeToken<HashMap<String, String>>(){}.getType());
+            return map != null ? map : new HashMap<>();
+        } catch (Exception e) {
+            return new HashMap<>();
+        }
     }
 
     public static List<AttendanceModel> getAttendance(Context context) {
