@@ -118,26 +118,26 @@ class MainActivity : ComponentActivity() {
             packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
         } catch (_: Exception) { "1.0.0" }
 
-        val savedAppVersion = sharedPrefs.getString("SAVED_APP_VERSION", "0.0.0") ?: "0.0.0"
+        val savedAppVersion = SharedVaultBridge.getString(this, "VTOP_PREFS", "SAVED_APP_VERSION", "0.0.0") ?: "0.0.0"
 
         if (savedAppVersion != currentAppVersion) {
-            vaultPrefs.edit {
-                remove("OFFLINE_SEM_OPTIONS")
-                remove("OFFLINE_CAL_SEM_OPTIONS")
-                vaultPrefs.all.keys.forEach { key ->
-                    if (key.startsWith("OFFLINE_ACADEMIC_CALENDAR_")) remove(key)
+            SharedVaultBridge.removeKey(this, "VTOP_VAULT", "OFFLINE_SEM_OPTIONS")
+            SharedVaultBridge.removeKey(this, "VTOP_VAULT", "OFFLINE_CAL_SEM_OPTIONS")
+            SharedVaultBridge.getAllStrings(this, "VTOP_VAULT").keys.forEach { key ->
+                if (key.startsWith("OFFLINE_ACADEMIC_CALENDAR_")) {
+                    SharedVaultBridge.removeKey(this, "VTOP_VAULT", key)
                 }
             }
-            sharedPrefs.edit { putString("SAVED_APP_VERSION", currentAppVersion) } // FIX: KTX Extension
+            SharedVaultBridge.putString(this, "VTOP_PREFS", "SAVED_APP_VERSION", currentAppVersion)
             intent.putExtra("TRIGGER_INITIAL_SYNC", true)
         }
 
-        val savedThemeString = sharedPrefs.getString("APP_THEME", AppThemeMode.SYSTEM.name) ?: AppThemeMode.SYSTEM.name
+        val savedThemeString = SharedVaultBridge.getString(this, "VTOP_PREFS", "APP_THEME", AppThemeMode.SYSTEM.name) ?: AppThemeMode.SYSTEM.name
         ThemeManager.themeMode.value = try { AppThemeMode.valueOf(savedThemeString) } catch (_: IllegalArgumentException) { AppThemeMode.DARK }
 
-        ThemeManager.useDynamicColor.value = sharedPrefs.getBoolean("USE_DYNAMIC_COLOR", true)
+        ThemeManager.useDynamicColor.value = SharedVaultBridge.getBoolean(this, "VTOP_PREFS", "USE_DYNAMIC_COLOR", true)
         val defaultAccentInt = VtopPrimaryBlue.toArgb()
-        ThemeManager.customAccent.value = Color(sharedPrefs.getInt("CUSTOM_ACCENT", defaultAccentInt))
+        ThemeManager.customAccent.value = Color(SharedVaultBridge.getInt(this, "VTOP_PREFS", "CUSTOM_ACCENT", defaultAccentInt))
 
         NotificationHelper.createNotificationChannel(this)
 
@@ -146,23 +146,28 @@ class MainActivity : ComponentActivity() {
             updateTriggerFlow.value = true
         }
 
-        val autoSyncInterval = try { sharedPrefs.getInt("AUTO_SYNC_INTERVAL", 8) } catch (_: ClassCastException) {
-            val legacy = sharedPrefs.getLong("AUTO_SYNC_INTERVAL", 8L).toInt()
-            sharedPrefs.edit { putInt("AUTO_SYNC_INTERVAL", legacy) } // FIX: KTX Extension
+        val autoSyncInterval = try {
+            SharedVaultBridge.getInt(this, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 8)
+        } catch (_: ClassCastException) {
+            val legacy = SharedVaultBridge.getLong(this, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 8L).toInt()
+            SharedVaultBridge.putInt(this, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", legacy)
             legacy
         }
 
-        if (autoSyncInterval > 0) {
-            val syncRequest = PeriodicWorkRequestBuilder<VtopSyncWorker>( // FIX: Removed redundant qualifier
-                autoSyncInterval.toLong(), TimeUnit.HOURS
-            ).build()
-
-            WorkManager.getInstance(this).enqueueUniquePeriodicWork("VTOP_BACKGROUND_SYNC", ExistingPeriodicWorkPolicy.KEEP, syncRequest)
+        if (SharedVaultBridge.shouldRunBackgroundTasks(this)) {
+            if (autoSyncInterval > 0) {
+                val syncRequest = PeriodicWorkRequestBuilder<VtopSyncWorker>(
+                    autoSyncInterval.toLong(), TimeUnit.HOURS
+                ).build()
+                WorkManager.getInstance(this).enqueueUniquePeriodicWork("VTOP_BACKGROUND_SYNC", ExistingPeriodicWorkPolicy.KEEP, syncRequest)
+            } else {
+                WorkManager.getInstance(this).cancelUniqueWork("VTOP_BACKGROUND_SYNC")
+            }
+            val testAttendanceWorker = OneTimeWorkRequestBuilder<VtopSyncWorker>().build()
+            WorkManager.getInstance(this).enqueue(testAttendanceWorker)
         } else {
             WorkManager.getInstance(this).cancelUniqueWork("VTOP_BACKGROUND_SYNC")
         }
-        val testAttendanceWorker = OneTimeWorkRequestBuilder<VtopSyncWorker>().build()
-        WorkManager.getInstance(this).enqueue(testAttendanceWorker)
         lifecycleScope.launch(Dispatchers.IO) {
             // Silently wipe any leftover outpass PDFs from the cache
             cacheDir.listFiles { file -> file.extension == "pdf" }?.forEach { it.delete() }
@@ -278,7 +283,7 @@ class MainActivity : ComponentActivity() {
                                             lifecycleScope.launch { SyncManager.performSync(this@MainActivity, activeTab, forceNewSession) }
                                         },
                                         onLogoutClick = {
-                                            sharedPrefs.edit { putBoolean("IS_EXPLICITLY_LOGGED_OUT", true) }
+                                            SharedVaultBridge.putBoolean(this@MainActivity, "VTOP_PREFS", "IS_EXPLICITLY_LOGGED_OUT", true)
                                             Vault.clearAll(this@MainActivity)
                                             startActivity(Intent(this@MainActivity, LoginActivity::class.java))
                                             finish()

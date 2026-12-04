@@ -66,17 +66,21 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        resValues = true
     }
 
     flavorDimensions += "tier"
     productFlavors {
         create("public") {
             dimension = "tier"
+            resValue("string", "app_name", "vtop")
             buildConfigField("Boolean", "IS_PRIVILEGED", "false")
         }
         create("privileged") {
             dimension = "tier"
+            applicationIdSuffix = ".priv"
             versionNameSuffix = "-priv"
+            resValue("string", "app_name", "vtoP")
             buildConfigField("Boolean", "IS_PRIVILEGED", "true")
         }
     }

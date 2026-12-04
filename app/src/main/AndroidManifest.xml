@@ -2,6 +2,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <permission
+        android:name="com.vtop.permission.ACCESS_SHARED_VAULT"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.vtop.permission.ACCESS_SHARED_VAULT" />
+
+    <queries>
+        <package android:name="com.vtop" />
+        <package android:name="com.vtop.priv" />
+    </queries>
+
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -58,6 +68,12 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/provider_paths" />
         </provider>
+
+        <provider
+            android:name=".core.VaultContentProvider"
+            android:authorities="${applicationId}.vault.provider"
+            android:exported="true"
+            android:permission="com.vtop.permission.ACCESS_SHARED_VAULT" />
 
         <!-- Firebase Cloud Messaging Service -->
         <service

@@ -38,10 +38,7 @@ class LoginActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        val sharedPrefs = getSharedPreferences("VTOP_PREFS", MODE_PRIVATE)
-        val isExplicitlyLoggedOut = sharedPrefs.getBoolean("IS_EXPLICITLY_LOGGED_OUT", false)
-
+        val isExplicitlyLoggedOut = com.vtop.core.SharedVaultBridge.getBoolean(this, "VTOP_PREFS", "IS_EXPLICITLY_LOGGED_OUT", false)
         val credentials = Vault.getCredentials(this)
         val savedReg = credentials[0]
         val savedPass = credentials[1]
@@ -57,7 +54,7 @@ class LoginActivity : ComponentActivity() {
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        val savedThemeString = sharedPrefs.getString("APP_THEME", AppThemeMode.SYSTEM.name) ?: AppThemeMode.SYSTEM.name
+        val savedThemeString = com.vtop.core.SharedVaultBridge.getString(this, "VTOP_PREFS", "APP_THEME", AppThemeMode.SYSTEM.name) ?: AppThemeMode.SYSTEM.name
         val savedTheme = AppThemeMode.valueOf(savedThemeString)
 
         AuthStateManager.currentState.value = AuthState.FORM
@@ -80,8 +77,7 @@ class LoginActivity : ComponentActivity() {
 
                             override fun onLoginSubmit(regNo: String, pass: String) {
                                 Vault.saveCredentials(this@LoginActivity, regNo, pass)
-                                sharedPrefs.edit { putBoolean("IS_EXPLICITLY_LOGGED_OUT", false) }
-
+                                com.vtop.core.SharedVaultBridge.putBoolean(this@LoginActivity, "VTOP_PREFS", "IS_EXPLICITLY_LOGGED_OUT", false)
                                 AuthStateManager.currentState.value = AuthState.LOADING_SEMESTERS
 
                                 lifecycleScope.launch(Dispatchers.IO) {

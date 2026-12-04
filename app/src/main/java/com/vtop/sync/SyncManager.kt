@@ -170,7 +170,7 @@ object SyncManager {
 
                 val semInfo = Vault.getSelectedSemester(context)
                 val semId = targetSemId ?: semInfo[0] ?: ""
-                val showOutings = context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE).getBoolean("SHOW_OUTINGS", true)
+                val showOutings = SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "SHOW_OUTINGS", true)
 
                 // Removed the redundant 'suspend' modifier from this internal function
                 fun updateStatus(msg: String) {
@@ -265,7 +265,9 @@ object SyncManager {
             val html = client.fetchExamScheduleRawHtml(semId, null)
             val data = ExamScheduleParser.parse(html)
             ExamsRepository.update(context, data)
-            ExamSeatScheduler.buildExamQueue(context, data)
+            if (SharedVaultBridge.shouldRunBackgroundTasks(context)) {
+                ExamSeatScheduler.buildExamQueue(context, data)
+            }
         }
     }
 

@@ -3,6 +3,7 @@ package com.vtop.utils;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Bundle;
 import android.util.Log;
 
 import androidx.security.crypto.EncryptedSharedPreferences;
@@ -10,6 +11,7 @@ import androidx.security.crypto.MasterKey;
 
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
+import com.vtop.core.SharedVaultBridge;
 import com.vtop.models.AttendanceModel;
 import com.vtop.models.ExamScheduleModel;
 import com.vtop.models.TimetableModel;
@@ -36,6 +38,7 @@ public class Vault {
     private static final String TAG = "VTOP_VAULT";
     private static final String SECRET_PREFS = "secret_vtop_prefs";
     private static final String PUBLIC_PREFS = "VTOP_VAULT";
+    private static final String APP_PREFS = "VTOP_PREFS";
 
     private static final String KEY_TIMETABLE = "OFFLINE_TIMETABLE";
     private static final String KEY_TIMETABLE_SEM_PREFIX = "OFFLINE_TIMETABLE_SEM_";
@@ -61,46 +64,58 @@ public class Vault {
     private static final String KEY_GOOGLE_EMAIL = "GOOGLE_EMAIL";
     private static final String KEY_PROMPTED_GOOGLE = "PROMPTED_GOOGLE_SIGNIN";
 
+    private static String getStr(Context c, String prefs, String key, String def) {
+        return SharedVaultBridge.getString(c, prefs, key, def);
+    }
+
+    private static void putStr(Context c, String prefs, String key, String val) {
+        SharedVaultBridge.putString(c, prefs, key, val);
+    }
+
     public static void saveNavStyle(Context context, String style) {
-        SharedPreferences prefs = context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE);
-        prefs.edit().putString("NAV_STYLE", style).apply();
+        putStr(context, APP_PREFS, "NAV_STYLE", style);
     }
 
     public static String getNavStyle(Context context) {
-        SharedPreferences prefs = context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE);
-        return prefs.getString("NAV_STYLE", "DOCK");
+        String val = getStr(context, APP_PREFS, "NAV_STYLE", "DOCK");
+        return val != null ? val : "DOCK";
     }
 
     public static void saveRegNo(Context context, String regNo) {
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
-                .edit()
-                .putString("PARSED_REG_NO", regNo)
-                .apply();
+        putStr(context, PUBLIC_PREFS, "PARSED_REG_NO", regNo);
     }
 
     public static String getRegNo(Context context) {
-        return context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
-                .getString("PARSED_REG_NO", "");
+        String val = getStr(context, PUBLIC_PREFS, "PARSED_REG_NO", "");
+        return val != null ? val : "";
     }
 
     public static void saveGoogleEmail(Context context, String email) {
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_GOOGLE_EMAIL, email).apply();
+        putStr(context, PUBLIC_PREFS, KEY_GOOGLE_EMAIL, email);
     }
 
     public static String getGoogleEmail(Context context) {
-        return context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).getString(KEY_GOOGLE_EMAIL, "");
+        String val = getStr(context, PUBLIC_PREFS, KEY_GOOGLE_EMAIL, "");
+        return val != null ? val : "";
     }
 
     public static void setHasPromptedGoogleSignIn(Context context, boolean prompted) {
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_PROMPTED_GOOGLE, prompted).apply();
+        SharedVaultBridge.putBoolean(context, PUBLIC_PREFS, KEY_PROMPTED_GOOGLE, prompted);
     }
 
     public static boolean hasPromptedGoogleSignIn(Context context) {
-        return context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_PROMPTED_GOOGLE, false);
+        return SharedVaultBridge.getBoolean(context, PUBLIC_PREFS, KEY_PROMPTED_GOOGLE, false);
     }
 
     public static void saveCredentials(Context context, String regNo, String password) {
-        // 1. Nuke the old plaintext fallback if it exists
+        if (SharedVaultBridge.useRemoteVault(context)) {
+            Bundle args = new Bundle();
+            args.putString("regNo", regNo);
+            args.putString("password", password);
+            SharedVaultBridge.call(context, "SAVE_CREDENTIALS", null, args);
+            return;
+        }
+
         context.getSharedPreferences("vtop_fallback", Context.MODE_PRIVATE).edit().clear().apply();
 
         try {
@@ -122,6 +137,18 @@ public class Vault {
     }
 
     public static String[] getCredentials(Context context) {
+        if (SharedVaultBridge.useRemoteVault(context)) {
+            Bundle res = SharedVaultBridge.call(context, "GET_CREDENTIALS", null, null);
+            if (res != null) {
+                String reg = res.getString("regNo");
+                String pwd = res.getString("password");
+                if (reg != null && pwd != null && !reg.trim().isEmpty()) {
+                    return new String[]{reg, pwd};
+                }
+            }
+            return new String[]{null, null};
+        }
+
         try {
             MasterKey masterKey = new MasterKey.Builder(context)
                     .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
@@ -154,7 +181,7 @@ public class Vault {
                 }
                 rootObj.put(categoryEntry.getKey(), categoryObj);
             }
-            context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE).edit().putString("STUDENT_PROFILE_DATA", rootObj.toString()).apply();
+            putStr(context, APP_PREFS, "STUDENT_PROFILE_DATA", rootObj.toString());
         } catch (Exception e) {
             Log.e(TAG, "Failed to serialize and save profile data", e);
         }
@@ -162,7 +189,7 @@ public class Vault {
 
     public static Map<String, Map<String, String>> getProfile(Context context) {
         Map<String, Map<String, String>> profileData = new HashMap<>();
-        String jsonString = context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE).getString("STUDENT_PROFILE_DATA", null);
+        String jsonString = getStr(context, APP_PREFS, "STUDENT_PROFILE_DATA", null);
 
         if (jsonString != null) {
             try {
@@ -189,34 +216,33 @@ public class Vault {
 
     @SuppressLint("ApplySharedPref")
     public static void saveTimetable(Context context, TimetableModel timetable) {
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_TIMETABLE, new Gson().toJson(timetable)).commit();
+        putStr(context, PUBLIC_PREFS, KEY_TIMETABLE, new Gson().toJson(timetable));
     }
+
     public static TimetableModel getTimetable(Context context) {
-        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).getString(KEY_TIMETABLE, null);
+        String json = getStr(context, PUBLIC_PREFS, KEY_TIMETABLE, null);
         return json == null ? null : new Gson().fromJson(json, TimetableModel.class);
     }
+
     @SuppressLint("ApplySharedPref")
     public static void saveTimetableForSem(Context context, String semId, TimetableModel timetable) {
         if (semId == null || semId.trim().isEmpty()) return;
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_TIMETABLE_SEM_PREFIX + semId.trim(), new Gson().toJson(timetable))
-                .commit();
+        putStr(context, PUBLIC_PREFS, KEY_TIMETABLE_SEM_PREFIX + semId.trim(), new Gson().toJson(timetable));
     }
 
     public static TimetableModel getTimetableForSem(Context context, String semId) {
         if (semId == null || semId.trim().isEmpty()) return null;
-        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
-                .getString(KEY_TIMETABLE_SEM_PREFIX + semId.trim(), null);
+        String json = getStr(context, PUBLIC_PREFS, KEY_TIMETABLE_SEM_PREFIX + semId.trim(), null);
         return json == null ? null : new Gson().fromJson(json, TimetableModel.class);
     }
 
     @SuppressLint("ApplySharedPref")
     public static void saveAttendance(Context context, List<AttendanceModel> list) {
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_ATTENDANCE, new Gson().toJson(list)).commit();
+        putStr(context, PUBLIC_PREFS, KEY_ATTENDANCE, new Gson().toJson(list));
     }
+
     public static List<AttendanceModel> getAttendance(Context context) {
-        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).getString(KEY_ATTENDANCE, null);
+        String json = getStr(context, PUBLIC_PREFS, KEY_ATTENDANCE, null);
         if (json == null) return new ArrayList<>();
         return new Gson().fromJson(json, new TypeToken<ArrayList<AttendanceModel>>(){}.getType());
     }
@@ -224,16 +250,12 @@ public class Vault {
     @SuppressLint("ApplySharedPref")
     public static void saveAttendanceForSem(Context context, String semId, List<AttendanceModel> list) {
         if (semId == null || semId.trim().isEmpty()) return;
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_ATTENDANCE_SEM_PREFIX + semId.trim(), new Gson().toJson(list))
-                .commit();
+        putStr(context, PUBLIC_PREFS, KEY_ATTENDANCE_SEM_PREFIX + semId.trim(), new Gson().toJson(list));
     }
 
     public static List<AttendanceModel> getAttendanceForSem(Context context, String semId) {
         if (semId == null || semId.trim().isEmpty()) return new ArrayList<>();
-        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
-                .getString(KEY_ATTENDANCE_SEM_PREFIX + semId.trim(), "[]");
+        String json = getStr(context, PUBLIC_PREFS, KEY_ATTENDANCE_SEM_PREFIX + semId.trim(), "[]");
         try {
             List<AttendanceModel> list = new Gson().fromJson(json, new TypeToken<ArrayList<AttendanceModel>>(){}.getType());
             return list != null ? list : new ArrayList<>();
@@ -244,26 +266,27 @@ public class Vault {
 
     @SuppressLint("ApplySharedPref")
     public static void saveExamSchedule(Context context, List<ExamScheduleModel> exams) {
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_EXAMS, new Gson().toJson(exams)).commit();
+        putStr(context, PUBLIC_PREFS, KEY_EXAMS, new Gson().toJson(exams));
     }
 
     public static List<ExamScheduleModel> getExamSchedule(Context context) {
-        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).getString(KEY_EXAMS, "[]");
+        String json = getStr(context, PUBLIC_PREFS, KEY_EXAMS, "[]");
         try {
             List<ExamScheduleModel> list = new Gson().fromJson(json, new TypeToken<ArrayList<ExamScheduleModel>>(){}.getType());
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) {
-            context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).edit().remove(KEY_EXAMS).apply();
+            SharedVaultBridge.removeKey(context, PUBLIC_PREFS, KEY_EXAMS);
             return new ArrayList<>();
         }
     }
 
     @SuppressLint("ApplySharedPref")
     public static void saveOutings(Context context, List<com.vtop.models.OutingModel> outings) {
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_OUTINGS, new Gson().toJson(outings)).commit();
+        putStr(context, PUBLIC_PREFS, KEY_OUTINGS, new Gson().toJson(outings));
     }
+
     public static List<com.vtop.models.OutingModel> getOutings(Context context) {
-        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).getString(KEY_OUTINGS, "[]");
+        String json = getStr(context, PUBLIC_PREFS, KEY_OUTINGS, "[]");
         try {
             List<com.vtop.models.OutingModel> list = new Gson().fromJson(json, new TypeToken<ArrayList<com.vtop.models.OutingModel>>(){}.getType());
             return list != null ? list : new ArrayList<>();
@@ -272,10 +295,11 @@ public class Vault {
 
     @SuppressLint("ApplySharedPref")
     public static void saveSemesterOptions(Context context, List<SemesterOption> list) {
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SEMESTER_OPTIONS, new Gson().toJson(list)).commit();
+        putStr(context, PUBLIC_PREFS, KEY_SEMESTER_OPTIONS, new Gson().toJson(list));
     }
+
     public static List<SemesterOption> getSemesterOptions(Context context) {
-        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).getString(KEY_SEMESTER_OPTIONS, "[]");
+        String json = getStr(context, PUBLIC_PREFS, KEY_SEMESTER_OPTIONS, "[]");
         try {
             List<SemesterOption> list = new Gson().fromJson(json, new TypeToken<ArrayList<SemesterOption>>(){}.getType());
             return list != null ? list : new ArrayList<>();
@@ -284,28 +308,26 @@ public class Vault {
 
     @SuppressLint("ApplySharedPref")
     public static void saveMarks(Context context, List<CourseMark> list) {
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_MARKS, new Gson().toJson(list)).commit();
+        putStr(context, PUBLIC_PREFS, KEY_MARKS, new Gson().toJson(list));
     }
+
     public static List<CourseMark> getMarks(Context context) {
-        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).getString(KEY_MARKS, "[]");
+        String json = getStr(context, PUBLIC_PREFS, KEY_MARKS, "[]");
         try {
             List<CourseMark> list = new Gson().fromJson(json, new TypeToken<ArrayList<CourseMark>>(){}.getType());
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) { return new ArrayList<>(); }
     }
+
     @SuppressLint("ApplySharedPref")
     public static void saveExamScheduleForSem(Context context, String semId, List<ExamScheduleModel> exams) {
         if (semId == null || semId.trim().isEmpty()) return;
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_EXAMS_SEM_PREFIX + semId.trim(), new Gson().toJson(exams))
-                .commit();
+        putStr(context, PUBLIC_PREFS, KEY_EXAMS_SEM_PREFIX + semId.trim(), new Gson().toJson(exams));
     }
 
     public static List<ExamScheduleModel> getExamScheduleForSem(Context context, String semId) {
         if (semId == null || semId.trim().isEmpty()) return new ArrayList<>();
-        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
-                .getString(KEY_EXAMS_SEM_PREFIX + semId.trim(), "[]");
+        String json = getStr(context, PUBLIC_PREFS, KEY_EXAMS_SEM_PREFIX + semId.trim(), "[]");
         try {
             List<ExamScheduleModel> list = new Gson().fromJson(json, new TypeToken<ArrayList<ExamScheduleModel>>(){}.getType());
             return list != null ? list : new ArrayList<>();
@@ -317,16 +339,12 @@ public class Vault {
     @SuppressLint("ApplySharedPref")
     public static void saveMarksForSem(Context context, String semId, List<CourseMark> list) {
         if (semId == null || semId.trim().isEmpty()) return;
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_MARKS_SEM_PREFIX + semId.trim(), new Gson().toJson(list))
-                .commit();
+        putStr(context, PUBLIC_PREFS, KEY_MARKS_SEM_PREFIX + semId.trim(), new Gson().toJson(list));
     }
 
     public static List<CourseMark> getMarksForSem(Context context, String semId) {
         if (semId == null || semId.trim().isEmpty()) return new ArrayList<>();
-        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
-                .getString(KEY_MARKS_SEM_PREFIX + semId.trim(), "[]");
+        String json = getStr(context, PUBLIC_PREFS, KEY_MARKS_SEM_PREFIX + semId.trim(), "[]");
         try {
             List<CourseMark> list = new Gson().fromJson(json, new TypeToken<ArrayList<CourseMark>>(){}.getType());
             return list != null ? list : new ArrayList<>();
@@ -337,10 +355,11 @@ public class Vault {
 
     @SuppressLint("ApplySharedPref")
     public static void saveGrades(Context context, List<CourseGrade> list) {
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_GRADES, new Gson().toJson(list)).commit();
+        putStr(context, PUBLIC_PREFS, KEY_GRADES, new Gson().toJson(list));
     }
+
     public static List<CourseGrade> getGrades(Context context) {
-        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).getString(KEY_GRADES, "[]");
+        String json = getStr(context, PUBLIC_PREFS, KEY_GRADES, "[]");
         try {
             List<CourseGrade> list = new Gson().fromJson(json, new TypeToken<ArrayList<CourseGrade>>(){}.getType());
             return list != null ? list : new ArrayList<>();
@@ -350,24 +369,22 @@ public class Vault {
     @SuppressLint("ApplySharedPref")
     public static void saveGradeViewRawForSem(Context context, String semId, String rawJson) {
         if (semId == null || semId.trim().isEmpty()) return;
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_GRADE_VIEW_SEM_PREFIX + semId.trim(), rawJson != null ? rawJson : "[]")
-                .commit();
+        putStr(context, PUBLIC_PREFS, KEY_GRADE_VIEW_SEM_PREFIX + semId.trim(), rawJson != null ? rawJson : "[]");
     }
 
     public static String getGradeViewRawForSem(Context context, String semId) {
         if (semId == null || semId.trim().isEmpty()) return "[]";
-        return context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
-                .getString(KEY_GRADE_VIEW_SEM_PREFIX + semId.trim(), "[]");
+        String val = getStr(context, PUBLIC_PREFS, KEY_GRADE_VIEW_SEM_PREFIX + semId.trim(), "[]");
+        return val != null ? val : "[]";
     }
 
     @SuppressLint("ApplySharedPref")
     public static void saveHistory(Context context, List<GradeHistoryItem> list) {
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_HISTORY_ITEMS, new Gson().toJson(list)).commit();
+        putStr(context, PUBLIC_PREFS, KEY_HISTORY_ITEMS, new Gson().toJson(list));
     }
+
     public static List<GradeHistoryItem> getHistory(Context context) {
-        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).getString(KEY_HISTORY_ITEMS, "[]");
+        String json = getStr(context, PUBLIC_PREFS, KEY_HISTORY_ITEMS, "[]");
         try {
             List<GradeHistoryItem> list = new Gson().fromJson(json, new TypeToken<ArrayList<GradeHistoryItem>>(){}.getType());
             return list != null ? list : new ArrayList<>();
@@ -376,44 +393,43 @@ public class Vault {
 
     @SuppressLint("ApplySharedPref")
     public static void saveCGPASummary(Context context, CGPASummary summary) {
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_HISTORY_SUMMARY, new Gson().toJson(summary)).commit();
+        putStr(context, PUBLIC_PREFS, KEY_HISTORY_SUMMARY, new Gson().toJson(summary));
     }
+
     public static CGPASummary getCGPASummary(Context context) {
-        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).getString(KEY_HISTORY_SUMMARY, null);
+        String json = getStr(context, PUBLIC_PREFS, KEY_HISTORY_SUMMARY, null);
         return json == null ? null : new Gson().fromJson(json, CGPASummary.class);
     }
 
     public static void saveLastSyncTime(Context context) {
         String time = new SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(new Date());
         long currentMillis = System.currentTimeMillis();
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_LAST_SYNC, time)
-                .putLong("LAST_SYNC_TIMESTAMP", currentMillis)
-                .apply();
+        putStr(context, PUBLIC_PREFS, KEY_LAST_SYNC, time);
+        SharedVaultBridge.putLong(context, PUBLIC_PREFS, "LAST_SYNC_TIMESTAMP", currentMillis);
     }
 
     public static long getLastSyncTimestamp(Context context) {
-        return context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).getLong("LAST_SYNC_TIMESTAMP", 0L);
+        return SharedVaultBridge.getLong(context, PUBLIC_PREFS, "LAST_SYNC_TIMESTAMP", 0L);
     }
+
     public static void saveSelectedSemester(Context context, String id, String name) {
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SEM_ID, id).putString(KEY_SEM_NAME, name).apply();
+        putStr(context, PUBLIC_PREFS, KEY_SEM_ID, id);
+        putStr(context, PUBLIC_PREFS, KEY_SEM_NAME, name);
     }
+
     public static String[] getSelectedSemester(Context context) {
-        SharedPreferences prefs = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE);
-        return new String[]{ prefs.getString(KEY_SEM_ID, "AP2025264"), prefs.getString(KEY_SEM_NAME, "Winter Semester 2025-26") };
+        String id = getStr(context, PUBLIC_PREFS, KEY_SEM_ID, "AP2025264");
+        String name = getStr(context, PUBLIC_PREFS, KEY_SEM_NAME, "Winter Semester 2025-26");
+        return new String[]{ id != null ? id : "AP2025264", name != null ? name : "Winter Semester 2025-26" };
     }
+
     @SuppressLint("ApplySharedPref")
     public static void saveCalendarSemesterOptions(Context context, List<SemesterOption> list) {
-        context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_CALENDAR_SEMESTER_OPTIONS, new Gson().toJson(list))
-                .commit();
+        putStr(context, PUBLIC_PREFS, KEY_CALENDAR_SEMESTER_OPTIONS, new Gson().toJson(list));
     }
 
     public static List<SemesterOption> getCalendarSemesterOptions(Context context) {
-        String json = context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE)
-                .getString(KEY_CALENDAR_SEMESTER_OPTIONS, "[]");
+        String json = getStr(context, PUBLIC_PREFS, KEY_CALENDAR_SEMESTER_OPTIONS, "[]");
         try {
             List<SemesterOption> list = new Gson().fromJson(json, new TypeToken<ArrayList<SemesterOption>>(){}.getType());
             return list != null ? list : new ArrayList<>();
@@ -421,58 +437,38 @@ public class Vault {
             return new ArrayList<>();
         }
     }
+
     @SuppressLint("ApplySharedPref")
     public static void saveAcademicCalendar(
             Context context,
             String semId,
             List<com.vtop.models.AcademicCalendarEvent> events
     ) {
-
-        context.getSharedPreferences(
-                        PUBLIC_PREFS,
-                        Context.MODE_PRIVATE
-                ).edit()
-                .putString(
-                        KEY_ACADEMIC_CALENDAR_PREFIX + semId,
-                        new Gson().toJson(events)
-                )
-                .commit();
+        putStr(context, PUBLIC_PREFS, KEY_ACADEMIC_CALENDAR_PREFIX + semId, new Gson().toJson(events));
     }
 
-    public static List<com.vtop.models.AcademicCalendarEvent>
-    getAcademicCalendar(
+    public static List<com.vtop.models.AcademicCalendarEvent> getAcademicCalendar(
             Context context,
             String semId
     ) {
-
-        String json =
-                context.getSharedPreferences(
-                        PUBLIC_PREFS,
-                        Context.MODE_PRIVATE
-                ).getString(
-                        KEY_ACADEMIC_CALENDAR_PREFIX + semId,
-                        "[]"
-                );
-
+        String json = getStr(context, PUBLIC_PREFS, KEY_ACADEMIC_CALENDAR_PREFIX + semId, "[]");
         try {
-
             List<com.vtop.models.AcademicCalendarEvent> list =
                     new Gson().fromJson(
                             json,
                             new TypeToken<ArrayList<com.vtop.models.AcademicCalendarEvent>>() {
                             }.getType()
                     );
-
-            return list != null
-                    ? list
-                    : new ArrayList<>();
-
+            return list != null ? list : new ArrayList<>();
         } catch (Exception e) {
-
             return new ArrayList<>();
         }
     }
+
     public static void clearAll(Context context) {
+        if (SharedVaultBridge.useRemoteVault(context)) {
+            SharedVaultBridge.call(context, "CLEAR_ALL", null, null);
+        }
         context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).edit().clear().apply();
         context.getSharedPreferences("vtop_fallback", Context.MODE_PRIVATE).edit().clear().apply();
         context.getSharedPreferences(SECRET_PREFS, Context.MODE_PRIVATE).edit().clear().apply();

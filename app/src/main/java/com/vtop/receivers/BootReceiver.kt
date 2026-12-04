@@ -13,6 +13,7 @@ import com.vtop.telemetry.model.TelemetryStatus
 class BootReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (!com.vtop.core.SharedVaultBridge.shouldRunBackgroundTasks(context)) return
         // Double-check that this is actually a reboot broadcast
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
             Telemetry.log(

@@ -11,6 +11,7 @@ import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import com.vtop.core.SharedVaultBridge
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -81,29 +82,27 @@ object CourseFileManager {
     // --- Developer Options Flag ---
 
     fun isDevOptionsEnabled(context: Context): Boolean =
-        context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
-            .getBoolean(PREF_DEV_OPTIONS, false)
+        SharedVaultBridge.getBoolean(context, "VTOP_PREFS", PREF_DEV_OPTIONS, false)
 
     fun setDevOptionsEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
-            .edit().putBoolean(PREF_DEV_OPTIONS, enabled).apply()
+        SharedVaultBridge.putBoolean(context, "VTOP_PREFS", PREF_DEV_OPTIONS, enabled)
     }
 
     fun computeCourseFilesFolderSizeBytes(context: Context): Long {
         return try {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 var total = 0L
-                val projection = arrayOf(android.provider.MediaStore.Downloads.SIZE)
-                val selection = "${android.provider.MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
+                val projection = arrayOf(MediaStore.Downloads.SIZE)
+                val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
                 val selectionArgs = arrayOf("Download/vtop_course_files%")
                 context.contentResolver.query(
-                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                     projection,
                     selection,
                     selectionArgs,
                     null
                 )?.use { cursor ->
-                    val sizeCol = cursor.getColumnIndex(android.provider.MediaStore.Downloads.SIZE)
+                    val sizeCol = cursor.getColumnIndex(MediaStore.Downloads.SIZE)
                     if (sizeCol != -1) {
                         while (cursor.moveToNext()) {
                             total += cursor.getLong(sizeCol).coerceAtLeast(0L)
@@ -112,8 +111,9 @@ object CourseFileManager {
                 }
                 total
             } else {
+                @Suppress("DEPRECATION")
                 val root = File(
-                    android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                     "vtop_course_files"
                 )
                 if (!root.exists()) 0L
@@ -139,51 +139,44 @@ object CourseFileManager {
 
     // --- Storage Mode ---
     fun isSaveToDiskEnabled(context: Context): Boolean =
-        context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
-            .getBoolean(PREF_SAVE_TO_DISK, true)
+        SharedVaultBridge.getBoolean(context, "VTOP_PREFS", PREF_SAVE_TO_DISK, true)
 
     fun setSaveToDiskEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
-            .edit().putBoolean(PREF_SAVE_TO_DISK, enabled).apply()
+        SharedVaultBridge.putBoolean(context, "VTOP_PREFS", PREF_SAVE_TO_DISK, enabled)
     }
 
     fun isAutoOpenEnabled(context: Context): Boolean =
-        context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
-            .getBoolean(PREF_AUTO_OPEN, true)
+        SharedVaultBridge.getBoolean(context, "VTOP_PREFS", PREF_AUTO_OPEN, true)
 
     fun setAutoOpenEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
-            .edit().putBoolean(PREF_AUTO_OPEN, enabled).apply()
+        SharedVaultBridge.putBoolean(context, "VTOP_PREFS", PREF_AUTO_OPEN, enabled)
     }
 
     // --- Rich Download History ---
 
     fun recordDownloadedFile(context: Context, record: DownloadedFileRecord) {
-        context.getSharedPreferences(PREF_FILE_HISTORY, Context.MODE_PRIVATE)
-            .edit().putString(record.key, record.toJson()).apply()
+        SharedVaultBridge.putString(context, PREF_FILE_HISTORY, record.key, record.toJson())
     }
 
     fun getDownloadRecord(context: Context, key: String): DownloadedFileRecord? {
-        val raw = context.getSharedPreferences(PREF_FILE_HISTORY, Context.MODE_PRIVATE)
-            .getString(key, null) ?: return null
+        val raw = SharedVaultBridge.getString(context, PREF_FILE_HISTORY, key, null) ?: return null
         return DownloadedFileRecord.fromJson(raw)
     }
 
     fun getAllDownloadRecords(context: Context): List<DownloadedFileRecord> {
-        val all = context.getSharedPreferences(PREF_FILE_HISTORY, Context.MODE_PRIVATE).all
-        return all.values.mapNotNull { (it as? String)?.let(DownloadedFileRecord::fromJson) }
+        val all = SharedVaultBridge.getAllStrings(context, PREF_FILE_HISTORY)
+        return all.values.mapNotNull(DownloadedFileRecord::fromJson)
     }
 
     fun removeDownloadRecord(context: Context, key: String) {
-        context.getSharedPreferences(PREF_FILE_HISTORY, Context.MODE_PRIVATE)
-            .edit().remove(key).apply()
+        SharedVaultBridge.removeKey(context, PREF_FILE_HISTORY, key)
     }
 
     fun getDownloadedKeys(context: Context, keys: List<String>): Set<String> {
-        val prefs = context.getSharedPreferences(PREF_FILE_HISTORY, Context.MODE_PRIVATE)
+        val all = SharedVaultBridge.getAllStrings(context, PREF_FILE_HISTORY)
         val result = mutableSetOf<String>()
         for (key in keys) {
-            val raw = prefs.getString(key, null) ?: continue
+            val raw = all[key] ?: continue
             val record = DownloadedFileRecord.fromJson(raw) ?: continue
             if (findExistingUri(context, record) != null) {
                 result.add(key)
@@ -201,13 +194,6 @@ object CourseFileManager {
             .trim()
             .take(80)
 
-    /**
-     * Builds the relative path under `Downloads/vtop_course_files`:
-     * - Course root: `{courseCode}- {courseTitle}`
-     * - Syllabus: always in course root
-     * - Embedded courses (ETH / ELA): `Theory` or `Lab` subfolder (created lazily on save)
-     * - Single-component courses (TH, LO, SS, PJT, etc.): flat in course root
-     */
     fun buildCourseSubPath(
         courseCode: String,
         courseTitle: String,
@@ -308,14 +294,12 @@ object CourseFileManager {
     }
 
     fun findExistingUri(context: Context, fileName: String, subPath: String = ""): Uri? {
-        // 1. Check cache subfolder first
         val cached = File(getCacheDir(context), fileName)
         if (cached.exists() && cached.length() > 0) {
             return FileProvider.getUriForFile(context, "${context.packageName}.provider", cached)
         }
 
         val cleanSub = subPath.trim('/')
-        // 2. Check Downloads/vtop_course_files/{subPath}
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val expectedRelPath = if (cleanSub.isNotEmpty()) {
                 "${Environment.DIRECTORY_DOWNLOADS}/$ROOT_FOLDER/$cleanSub/"

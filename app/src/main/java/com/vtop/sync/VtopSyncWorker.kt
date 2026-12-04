@@ -52,6 +52,10 @@ class VtopSyncWorker(
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        if (!com.vtop.core.SharedVaultBridge.shouldRunBackgroundTasks(context)) {
+            androidx.work.WorkManager.getInstance(context).cancelUniqueWork("VTOP_BACKGROUND_SYNC")
+            return@withContext Result.success()
+        }
         val workerStart = SystemClock.elapsedRealtime()
 
         Telemetry.log(
@@ -129,8 +133,7 @@ class VtopSyncWorker(
                 } catch (_: VtopException.InvalidCredentials) {
                     // WIPE STATE COMPLETELY TO PREVENT AUTO-LOGIN
                     Vault.saveCredentials(context, "", "") // Nuke password
-                    val sharedPrefs = context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
-                    sharedPrefs.edit().putBoolean("IS_EXPLICITLY_LOGGED_OUT", true).apply()
+                    com.vtop.core.SharedVaultBridge.putBoolean(context, "VTOP_PREFS", "IS_EXPLICITLY_LOGGED_OUT", true)
 
                     NotificationHelper.showInvalidCredentialsNotification(context)
                     return@withContext Result.failure()
@@ -214,8 +217,7 @@ class VtopSyncWorker(
                     ExamsRepository.update(context, newExams)
 
                     // --- LOCAL BACKGROUND CALENDAR SYNC ---
-                    val prefs = context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
-                    val savedCalId = prefs.getLong("CALENDAR_ID", -1L)
+                    val savedCalId = com.vtop.core.SharedVaultBridge.getLong(context, "VTOP_PREFS", "CALENDAR_ID", -1L)
 
                     if (savedCalId != -1L) {
                         val timetable = Vault.getTimetable(context)
@@ -225,13 +227,13 @@ class VtopSyncWorker(
                                 context = context,
                                 timetable = timetable,
                                 exams = newExams,
-                                mergeLabs = prefs.getBoolean("MERGE_LABS", true),
+                                mergeLabs = com.vtop.core.SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "MERGE_LABS", true),
                                 calendarId = savedCalId,
-                                reminderMinutes = prefs.getInt("CALENDAR_REMINDER", 15),
+                                reminderMinutes = com.vtop.core.SharedVaultBridge.getInt(context, "VTOP_PREFS", "CALENDAR_REMINDER", 15),
                                 endDateString = CalendarSync.getDefaultEndDate(context),
-                                titleTemplate = prefs.getString("CALENDAR_TITLE", "{courseCode} ({slot}) - {venue}") ?: "{courseCode} ({slot}) - {venue}",
-                                descTemplate = prefs.getString("CALENDAR_DESC", "{courseTitle}\n{faculty}") ?: "{courseTitle}\n{faculty}",
-                                locTemplate = prefs.getString("CALENDAR_LOC", "{venue}") ?: "{venue}"
+                                titleTemplate = com.vtop.core.SharedVaultBridge.getString(context, "VTOP_PREFS", "CALENDAR_TITLE", "{courseCode} ({slot}) - {venue}") ?: "{courseCode} ({slot}) - {venue}",
+                                descTemplate = com.vtop.core.SharedVaultBridge.getString(context, "VTOP_PREFS", "CALENDAR_DESC", "{courseTitle}\n{faculty}") ?: "{courseTitle}\n{faculty}",
+                                locTemplate = com.vtop.core.SharedVaultBridge.getString(context, "VTOP_PREFS", "CALENDAR_LOC", "{venue}") ?: "{venue}"
                             )
                         }
                     }

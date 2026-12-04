@@ -26,8 +26,6 @@ object NotificationHelper {
     private const val CHANNEL_ID = "vtop_alerts_channel"
     private const val CHANNEL_NAME = "VTOP Academic Alerts"
     const val OTP_NOTIFICATION_ID = 888
-
-    // --- NEW CHANNELS & IDs ---
     private const val CHANNEL_DOWNLOADS = "DOWNLOADS_CHANNEL"
     private const val CHANNEL_EXAMS = "EXAMS_CHANNEL"
     private const val CHANNEL_UPDATES = "UPDATES_CHANNEL"
@@ -85,6 +83,7 @@ object NotificationHelper {
 
     // 2. Fire a Standard Notification
     fun showNotification(context: Context, title: String, message: String, notificationId: Int = 1) {
+        if (!com.vtop.core.SharedVaultBridge.shouldRunBackgroundTasks(context)) return
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
         }
@@ -111,6 +110,7 @@ object NotificationHelper {
 
     // 3. Fire the Interactive OTP Notification
     fun showOtpNotification(context: Context) {
+        if (!com.vtop.core.SharedVaultBridge.shouldRunBackgroundTasks(context)) return
         val remoteInput = RemoteInput.Builder("KEY_OTP_REPLY")
             .setLabel("Enter VTOP OTP")
             .build()
@@ -241,6 +241,7 @@ object NotificationHelper {
 
     // 7. Fire Exam Seat Notification (Sticky until +30 mins)
     fun showExamSeatNotification(context: Context, title: String, message: String, examStartTimeMillis: Long) {
+        if (!com.vtop.core.SharedVaultBridge.shouldRunBackgroundTasks(context)) return
         val clearTimeMillis = examStartTimeMillis + (30 * 60 * 1000) // +30 mins
         val timeUntilClear = clearTimeMillis - System.currentTimeMillis()
 
@@ -302,6 +303,7 @@ object NotificationHelper {
 
     // 9. Fire Invalid Credentials Notification with Hyperlink
     fun showInvalidCredentialsNotification(context: Context) {
+        if (!com.vtop.core.SharedVaultBridge.shouldRunBackgroundTasks(context)) return
         val vtopIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://vtop.vitap.ac.in/vtop/"))
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -327,6 +329,7 @@ object NotificationHelper {
 
     // 10. Fire Account Locked Notification with Hyperlink
     fun showAccountLockedNotification(context: Context) {
+        if (!com.vtop.core.SharedVaultBridge.shouldRunBackgroundTasks(context)) return
         val vtopIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://vtop.vitap.ac.in/vtop/"))
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -352,6 +355,7 @@ object NotificationHelper {
 
     // 11. Fire Automated Update Available Notification with Actions
     fun showUpdateAvailableNotification(context: Context, info: UpdateInfo) {
+        if (!com.vtop.core.SharedVaultBridge.shouldRunBackgroundTasks(context)) return
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("SHOW_UPDATE", true)
@@ -427,6 +431,7 @@ object NotificationHelper {
         cachedPdf: File?,
         notificationId: Int
     ) {
+        if (!com.vtop.core.SharedVaultBridge.shouldRunBackgroundTasks(context)) return
         val openOutingsIntent = Intent(context, MainActivity::class.java).apply {
             action = "com.vtop.SHORTCUT_OUTINGS"
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP

@@ -18,14 +18,14 @@ object FacultyStorage {
 
     suspend fun loadFaculty(context: Context): List<FacultyEntity> = withContext(Dispatchers.IO) {
         try {
-            val file = facultyFile(context)
-            if (!file.exists()) {
-                return@withContext emptyList()
+            val json = if (SharedVaultBridge.useRemoteVault(context)) {
+                SharedVaultBridge.call(context, "READ_FACULTY_JSON")?.getString("json").orEmpty()
+            } else {
+                val file = facultyFile(context)
+                if (!file.exists()) return@withContext emptyList()
+                file.readText(Charsets.UTF_8)
             }
-            val json = file.readText(Charsets.UTF_8)
-            if (json.isBlank()) {
-                return@withContext emptyList()
-            }
+            if (json.isBlank()) return@withContext emptyList()
             Gson().fromJson(
                 json,
                 object : TypeToken<List<FacultyEntity>>() {}.type
@@ -38,14 +38,27 @@ object FacultyStorage {
 
     suspend fun saveFaculty(context: Context, faculty: List<FacultyEntity>) = withContext(Dispatchers.IO) {
         val json = Gson().toJson(faculty)
-        facultyFile(context).writeText(json, Charsets.UTF_8)
+        if (SharedVaultBridge.useRemoteVault(context)) {
+            val args = android.os.Bundle().apply { putString("json", json) }
+            SharedVaultBridge.call(context, "WRITE_FACULTY_JSON", null, args)
+        } else {
+            facultyFile(context).writeText(json, Charsets.UTF_8)
+        }
     }
 
     suspend fun clearFaculty(context: Context) = withContext(Dispatchers.IO) {
-        facultyFile(context).delete()
+        if (SharedVaultBridge.useRemoteVault(context)) {
+            SharedVaultBridge.call(context, "CLEAR_FACULTY_JSON")
+        } else {
+            facultyFile(context).delete()
+        }
     }
 
     suspend fun hasFaculty(context: Context): Boolean = withContext(Dispatchers.IO) {
-        facultyFile(context).exists()
+        if (SharedVaultBridge.useRemoteVault(context)) {
+            SharedVaultBridge.call(context, "READ_FACULTY_JSON")?.getBoolean("exists", false) ?: false
+        } else {
+            facultyFile(context).exists()
+        }
     }
 }

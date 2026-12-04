@@ -48,6 +48,9 @@ object UpdateManager {
     private const val GITHUB_API_URL = "https://api.github.com/repos/vrmanideep/vtop-app/releases/latest"
 
     suspend fun checkForUpdates(): UpdateInfo = withContext(Dispatchers.IO) {
+        if (BuildConfig.IS_PRIVILEGED) {
+            return@withContext UpdateInfo(false, "", "", emptyList(), emptyList(), emptyList(), "")
+        }
         Telemetry.log(
             level = TelemetryStatus.INFO,
             tag = TAG,

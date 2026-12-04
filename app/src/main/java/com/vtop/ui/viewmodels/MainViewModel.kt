@@ -1,7 +1,6 @@
 package com.vtop.ui.viewmodels
 
 import android.app.Application
-import android.content.Context
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.AndroidViewModel
 import com.vtop.core.*
@@ -24,14 +23,13 @@ data class MainUiState(
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
-    private val prefs = application.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(
         MainUiState(
             navStyle = Vault.getNavStyle(application).takeIf { it.isNotBlank() } ?: "STATIC",
-            showOutings = prefs.getBoolean("SHOW_OUTINGS", true),
-            mergeLabs = prefs.getBoolean("MERGE_LABS", true),
-            mergeMarks = prefs.getBoolean("MERGE_MARKS", true)
+            showOutings = SharedVaultBridge.getBoolean(application, "VTOP_PREFS", "SHOW_OUTINGS", true),
+            mergeLabs = SharedVaultBridge.getBoolean(application, "VTOP_PREFS", "MERGE_LABS", true),
+            mergeMarks = SharedVaultBridge.getBoolean(application, "VTOP_PREFS", "MERGE_MARKS", true)
         )
     )
     val uiState = _uiState.asStateFlow()
@@ -64,17 +62,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setShowOutings(show: Boolean) {
-        prefs.edit().putBoolean("SHOW_OUTINGS", show).apply()
+        SharedVaultBridge.putBoolean(getApplication(), "VTOP_PREFS", "SHOW_OUTINGS", show)
         _uiState.update { it.copy(showOutings = show) }
     }
 
     fun setMergeLabs(merge: Boolean) {
-        prefs.edit().putBoolean("MERGE_LABS", merge).apply()
+        SharedVaultBridge.putBoolean(getApplication(), "VTOP_PREFS", "MERGE_LABS", merge)
         _uiState.update { it.copy(mergeLabs = merge) }
     }
 
     fun setMergeMarks(merge: Boolean) {
-        prefs.edit().putBoolean("MERGE_MARKS", merge).apply()
+        SharedVaultBridge.putBoolean(getApplication(), "VTOP_PREFS", "MERGE_MARKS", merge)
         _uiState.update { it.copy(mergeMarks = merge) }
     }
 }

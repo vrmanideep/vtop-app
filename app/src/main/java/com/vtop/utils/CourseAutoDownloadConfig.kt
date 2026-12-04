@@ -1,8 +1,10 @@
 package com.vtop.utils
 
 import android.content.Context
+import com.vtop.core.SharedVaultBridge
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.collections.get
 
 data class AutoDownloadFacultyTarget(
     val erpId: String,
@@ -35,8 +37,7 @@ data class AutoDownloadCourseConfig(
     val defaultClassId: String,
     val enabled: Boolean = true,
     val faculties: List<AutoDownloadFacultyTarget> = emptyList()
-)
-{
+) {
     val configKey: String get() = "${semId}_${courseCode}_${courseType.trim().uppercase()}"
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -78,8 +79,7 @@ data class CustomClassIdTarget(
     val courseTitle: String,
     val courseType: String,
     val enabled: Boolean = true
-)
-{
+) {
     val targetKey: String get() = "${semId}_${classId}_${erpId}"
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -158,14 +158,12 @@ object CourseAutoDownloadConfig {
     private const val KEY_FORGOTTEN_KEYS = "forgotten_keys"
     private const val KEY_LAST_RUN_TIME = "last_run_time"
     private const val KEY_LAST_RUN_SUMMARY = "last_run_summary"
-
     private const val KEY_FORGOTTEN_META = "forgotten_file_meta_json"
 
     fun loadForgottenMeta(context: Context): Map<String, ForgottenFileMeta> {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val raw = prefs.getString(KEY_FORGOTTEN_META, null) ?: return emptyMap()
+        val raw = SharedVaultBridge.getString(context, PREFS_NAME, KEY_FORGOTTEN_META, null) ?: return emptyMap()
         return try {
-            val root = org.json.JSONObject(raw)
+            val root = JSONObject(raw)
             val result = mutableMapOf<String, ForgottenFileMeta>()
             val keys = root.keys()
             while (keys.hasNext()) {
@@ -204,16 +202,13 @@ object CourseAutoDownloadConfig {
     }
 
     fun clearForgottenMeta(context: Context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .remove(KEY_FORGOTTEN_META)
-            .apply()
+        SharedVaultBridge.removeKey(context, PREFS_NAME, KEY_FORGOTTEN_META)
     }
 
     private fun writeForgottenMeta(context: Context, map: Map<String, ForgottenFileMeta>) {
-        val root = org.json.JSONObject()
+        val root = JSONObject()
         map.forEach { (k, v) ->
-            val obj = org.json.JSONObject().apply {
+            val obj = JSONObject().apply {
                 put("semId", v.semId)
                 put("courseCode", v.courseCode)
                 put("courseTitle", v.courseTitle)
@@ -225,51 +220,53 @@ object CourseAutoDownloadConfig {
             }
             root.put(k, obj)
         }
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_FORGOTTEN_META, root.toString())
-            .apply()
+        SharedVaultBridge.putString(context, PREFS_NAME, KEY_FORGOTTEN_META, root.toString())
     }
 
-    private fun prefs(context: Context) =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-
     fun load(context: Context): AutoDownloadSettings {
-        val p = prefs(context)
         val defaultSem = Vault.getSelectedSemester(context)[0] ?: ""
-        val activeSem = p.getString(KEY_ACTIVE_SEM, null)?.takeIf { it.isNotBlank() } ?: defaultSem
+        val activeSem = SharedVaultBridge.getString(context, PREFS_NAME, KEY_ACTIVE_SEM, null)
+            ?.takeIf { it.isNotBlank() } ?: defaultSem
 
-        val extraSems = parseStringList(p.getString(KEY_EXTRA_SEMS, null))
-        val specificTimes = parseStringList(p.getString(KEY_SPECIFIC_TIMES, null))
+        val extraSems = parseStringList(SharedVaultBridge.getString(context, PREFS_NAME, KEY_EXTRA_SEMS, null))
+        val specificTimes = parseStringList(SharedVaultBridge.getString(context, PREFS_NAME, KEY_SPECIFIC_TIMES, null))
 
-        val coursesArr = try { JSONArray(p.getString(KEY_COURSE_CONFIGS, "[]")) } catch (_: Exception) { JSONArray() }
+        val coursesArr = try {
+            JSONArray(SharedVaultBridge.getString(context, PREFS_NAME, KEY_COURSE_CONFIGS, "[]"))
+        } catch (_: Exception) {
+            JSONArray()
+        }
         val courseConfigs = (0 until coursesArr.length()).mapNotNull { i ->
             coursesArr.optJSONObject(i)?.let(AutoDownloadCourseConfig::fromJson)
         }
 
-        val customArr = try { JSONArray(p.getString(KEY_CUSTOM_TARGETS, "[]")) } catch (_: Exception) { JSONArray() }
+        val customArr = try {
+            JSONArray(SharedVaultBridge.getString(context, PREFS_NAME, KEY_CUSTOM_TARGETS, "[]"))
+        } catch (_: Exception) {
+            JSONArray()
+        }
         val customTargets = (0 until customArr.length()).mapNotNull { i ->
             customArr.optJSONObject(i)?.let(CustomClassIdTarget::fromJson)
         }
 
-        val forgotten = p.getStringSet(KEY_FORGOTTEN_KEYS, emptySet())?.toSet() ?: emptySet()
+        val forgotten = SharedVaultBridge.getStringSet(context, PREFS_NAME, KEY_FORGOTTEN_KEYS)
 
         return AutoDownloadSettings(
-            enabled = p.getBoolean(KEY_ENABLED, false),
+            enabled = SharedVaultBridge.getBoolean(context, PREFS_NAME, KEY_ENABLED, false),
             activeSemId = activeSem,
             extraSemIds = extraSems,
-            intervalEnabled = p.getBoolean(KEY_INTERVAL_ENABLED, true),
-            intervalHours = p.getInt(KEY_INTERVAL_HOURS, 6).coerceAtLeast(1),
-            specificTimeEnabled = p.getBoolean(KEY_SPECIFIC_TIME_ENABLED, false),
+            intervalEnabled = SharedVaultBridge.getBoolean(context, PREFS_NAME, KEY_INTERVAL_ENABLED, true),
+            intervalHours = SharedVaultBridge.getInt(context, PREFS_NAME, KEY_INTERVAL_HOURS, 6).coerceAtLeast(1),
+            specificTimeEnabled = SharedVaultBridge.getBoolean(context, PREFS_NAME, KEY_SPECIFIC_TIME_ENABLED, false),
             specificTimes = specificTimes,
-            wifiOnly = p.getBoolean(KEY_WIFI_ONLY, true),
-            redownloadDeleted = p.getBoolean(KEY_REDOWNLOAD_DELETED, false),
+            wifiOnly = SharedVaultBridge.getBoolean(context, PREFS_NAME, KEY_WIFI_ONLY, true),
+            redownloadDeleted = SharedVaultBridge.getBoolean(context, PREFS_NAME, KEY_REDOWNLOAD_DELETED, false),
             courseConfigs = courseConfigs,
             customClassTargets = customTargets,
             forgottenKeys = forgotten,
             lastRun = LastRunStatus(
-                timestamp = p.getLong(KEY_LAST_RUN_TIME, 0L),
-                summary = p.getString(KEY_LAST_RUN_SUMMARY, "") ?: ""
+                timestamp = SharedVaultBridge.getLong(context, PREFS_NAME, KEY_LAST_RUN_TIME, 0L),
+                summary = SharedVaultBridge.getString(context, PREFS_NAME, KEY_LAST_RUN_SUMMARY, "") ?: ""
             )
         )
     }
@@ -280,54 +277,46 @@ object CourseAutoDownloadConfig {
         val extraSemsJson = JSONArray(settings.extraSemIds.distinct()).toString()
         val timesJson = JSONArray(settings.specificTimes.distinct()).toString()
 
-        prefs(context).edit()
-            .putBoolean(KEY_ENABLED, settings.enabled)
-            .putString(KEY_ACTIVE_SEM, settings.activeSemId)
-            .putString(KEY_EXTRA_SEMS, extraSemsJson)
-            .putBoolean(KEY_INTERVAL_ENABLED, settings.intervalEnabled)
-            .putInt(KEY_INTERVAL_HOURS, settings.intervalHours.coerceAtLeast(1))
-            .putBoolean(KEY_SPECIFIC_TIME_ENABLED, settings.specificTimeEnabled)
-            .putString(KEY_SPECIFIC_TIMES, timesJson)
-            .putBoolean(KEY_WIFI_ONLY, settings.wifiOnly)
-            .putBoolean(KEY_REDOWNLOAD_DELETED, settings.redownloadDeleted)
-            .putString(KEY_COURSE_CONFIGS, coursesJson)
-            .putString(KEY_CUSTOM_TARGETS, customJson)
-            .putStringSet(KEY_FORGOTTEN_KEYS, settings.forgottenKeys)
-            .putLong(KEY_LAST_RUN_TIME, settings.lastRun.timestamp)
-            .putString(KEY_LAST_RUN_SUMMARY, settings.lastRun.summary)
-            .apply()
+        SharedVaultBridge.putBoolean(context, PREFS_NAME, KEY_ENABLED, settings.enabled)
+        SharedVaultBridge.putString(context, PREFS_NAME, KEY_ACTIVE_SEM, settings.activeSemId)
+        SharedVaultBridge.putString(context, PREFS_NAME, KEY_EXTRA_SEMS, extraSemsJson)
+        SharedVaultBridge.putBoolean(context, PREFS_NAME, KEY_INTERVAL_ENABLED, settings.intervalEnabled)
+        SharedVaultBridge.putInt(context, PREFS_NAME, KEY_INTERVAL_HOURS, settings.intervalHours.coerceAtLeast(1))
+        SharedVaultBridge.putBoolean(context, PREFS_NAME, KEY_SPECIFIC_TIME_ENABLED, settings.specificTimeEnabled)
+        SharedVaultBridge.putString(context, PREFS_NAME, KEY_SPECIFIC_TIMES, timesJson)
+        SharedVaultBridge.putBoolean(context, PREFS_NAME, KEY_WIFI_ONLY, settings.wifiOnly)
+        SharedVaultBridge.putBoolean(context, PREFS_NAME, KEY_REDOWNLOAD_DELETED, settings.redownloadDeleted)
+        SharedVaultBridge.putString(context, PREFS_NAME, KEY_COURSE_CONFIGS, coursesJson)
+        SharedVaultBridge.putString(context, PREFS_NAME, KEY_CUSTOM_TARGETS, customJson)
+        SharedVaultBridge.putStringSet(context, PREFS_NAME, KEY_FORGOTTEN_KEYS, settings.forgottenKeys)
+        SharedVaultBridge.putLong(context, PREFS_NAME, KEY_LAST_RUN_TIME, settings.lastRun.timestamp)
+        SharedVaultBridge.putString(context, PREFS_NAME, KEY_LAST_RUN_SUMMARY, settings.lastRun.summary)
     }
 
     fun setEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
+        SharedVaultBridge.putBoolean(context, PREFS_NAME, KEY_ENABLED, enabled)
     }
 
     fun isEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_ENABLED, false)
+        SharedVaultBridge.getBoolean(context, PREFS_NAME, KEY_ENABLED, false)
 
     fun updateLastRun(context: Context, summary: String, timestamp: Long = System.currentTimeMillis()) {
-        prefs(context).edit()
-            .putLong(KEY_LAST_RUN_TIME, timestamp)
-            .putString(KEY_LAST_RUN_SUMMARY, summary)
-            .apply()
+        SharedVaultBridge.putLong(context, PREFS_NAME, KEY_LAST_RUN_TIME, timestamp)
+        SharedVaultBridge.putString(context, PREFS_NAME, KEY_LAST_RUN_SUMMARY, summary)
     }
 
     fun addForgottenKeys(context: Context, keys: Collection<String>) {
-        val current = prefs(context).getStringSet(KEY_FORGOTTEN_KEYS, emptySet())?.toMutableSet() ?: mutableSetOf()
+        val current = SharedVaultBridge.getStringSet(context, PREFS_NAME, KEY_FORGOTTEN_KEYS).toMutableSet()
         current.addAll(keys)
-        prefs(context).edit().putStringSet(KEY_FORGOTTEN_KEYS, current).apply()
+        SharedVaultBridge.putStringSet(context, PREFS_NAME, KEY_FORGOTTEN_KEYS, current)
     }
 
     fun removeForgottenKeys(context: Context, keys: Collection<String>) {
-        val current = prefs(context).getStringSet(KEY_FORGOTTEN_KEYS, emptySet())?.toMutableSet() ?: mutableSetOf()
+        val current = SharedVaultBridge.getStringSet(context, PREFS_NAME, KEY_FORGOTTEN_KEYS).toMutableSet()
         current.removeAll(keys.toSet())
-        prefs(context).edit().putStringSet(KEY_FORGOTTEN_KEYS, current).apply()
+        SharedVaultBridge.putStringSet(context, PREFS_NAME, KEY_FORGOTTEN_KEYS, current)
     }
 
-    /**
-     * Counts distinct active faculties targeting the same (courseCode, courseType)
-     * across both multi-faculty course configs and custom Class ID targets.
-     */
     fun countActiveFacultiesForCourse(
         settings: AutoDownloadSettings,
         courseCode: String,

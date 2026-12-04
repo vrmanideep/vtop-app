@@ -4,7 +4,6 @@ package com.vtop.ui.screens.main
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -101,6 +100,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import com.composables.icons.lucide.Link
 import com.composables.icons.lucide.Link2Off
 import com.composables.icons.lucide.Lucide
@@ -110,26 +112,27 @@ import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import com.vtop.BuildConfig
+import com.vtop.core.CourseReminder
+import com.vtop.core.SharedVaultBridge
 import com.vtop.models.ExamScheduleModel
 import com.vtop.models.SemesterOption
 import com.vtop.models.TimetableModel
 import com.vtop.network.VtopClient
-import com.vtop.telemetry.Telemetry
 import com.vtop.sync.CalendarInfo
 import com.vtop.sync.CalendarSync
-import com.vtop.core.CourseReminder
-import com.vtop.ui.theme.AppThemeMode
-import com.vtop.utils.AnalyticsManager
-import com.vtop.utils.UpdateInfo
-import com.vtop.utils.UpdateManager
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Locale
-import java.util.TimeZone
+import com.vtop.sync.VtopSyncWorker
+import com.vtop.telemetry.Telemetry
 import com.vtop.ui.legal.*
 import com.vtop.ui.pages.ProfilePage
 import com.vtop.ui.screens.profile.LegalDocumentScreen
 import com.vtop.ui.screens.sub.*
+import com.vtop.ui.theme.AppThemeMode
+import com.vtop.utils.AnalyticsManager
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
 
 private fun formatReminderDate(dateStr: String): String {
     return try {
@@ -197,7 +200,7 @@ fun Profile(
     onForceTimetableSync: () -> Unit,
     isForceTimetableSyncing: Boolean,
     vtopClient: VtopClient?,
-    appError: String? // Added this parameter to listen for sync errors
+    appError: String?
 ) {
     LaunchedEffect(Unit) {
         AnalyticsManager.logScreenView("Profile_Screen")
@@ -228,11 +231,9 @@ fun Profile(
     }
 
     val context = LocalContext.current
-    val sharedPrefs = remember { context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE) }
     var showCalendarSheet by remember { mutableStateOf(false) }
     var availableCalendars by remember { mutableStateOf<List<CalendarInfo>>(emptyList()) }
 
-    // Initialize GoogleSignInClient locally
     val resources = LocalResources.current
     val googleSignInClient = remember(context, resources) {
         val clientIdRes = resources.getIdentifier("default_web_client_id", "string", context.packageName)
@@ -299,20 +300,15 @@ fun Profile(
     var showCredDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
 
-
-    var isDownloadingUpdate by remember { mutableStateOf(false) }
-
-    var autoSyncInterval by remember { mutableIntStateOf(sharedPrefs.getInt("AUTO_SYNC_INTERVAL", 8)) }
-    var showGradeBellCurve by remember { mutableStateOf(sharedPrefs.getBoolean("SHOW_GRADE_BELL_CURVE", true)) }
-    var keepPortalResponsiveDuringSync by remember { mutableStateOf(sharedPrefs.getBoolean("PARALLEL_PORTAL_SESSION", false)) }
+    var autoSyncInterval by remember { mutableIntStateOf(SharedVaultBridge.getInt(context, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 8)) }
+    var showGradeBellCurve by remember { mutableStateOf(SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "SHOW_GRADE_BELL_CURVE", true)) }
+    var keepPortalResponsiveDuringSync by remember { mutableStateOf(SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "PARALLEL_PORTAL_SESSION", false)) }
     var syncDropdownExpanded by remember { mutableStateOf(false) }
     val syncOptions = mapOf(0 to "None", 1 to "1 hr", 2 to "2 hrs", 4 to "4 hrs", 8 to "8 hrs")
 
-    // Trigger the credentials dialog if an Invalid Credentials error is intercepted
     LaunchedEffect(appError) {
         if (appError != null && (appError.contains("Invalid username or password") || appError.contains("password has changed"))) {
             showCredDialog = true
-            // Optional: You could also clear the appError state via a callback here if needed
         }
     }
 
@@ -538,8 +534,7 @@ fun Profile(
                             modifier = Modifier.fillMaxWidth().clickable { isMoreExpanded = !isMoreExpanded }.padding(16.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
-                        )
-                        {
+                        ) {
                             Column {
                                 Text("More", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                                 Spacer(Modifier.height(2.dp))
@@ -558,12 +553,10 @@ fun Profile(
                                     .padding(16.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
-                            )
-                            {
+                            ) {
                                 Column(
                                     modifier = Modifier.weight(1f)
-                                )
-                                {
+                                ) {
                                     Text(
                                         "Keep Portal Responsive During Sync",
                                         fontSize = 13.sp,
@@ -584,7 +577,7 @@ fun Profile(
                                     checked = keepPortalResponsiveDuringSync,
                                     onCheckedChange = { enabled ->
                                         keepPortalResponsiveDuringSync = enabled
-                                        sharedPrefs.edit().putBoolean("PARALLEL_PORTAL_SESSION", enabled).apply()
+                                        SharedVaultBridge.putBoolean(context, "VTOP_PREFS", "PARALLEL_PORTAL_SESSION", enabled)
                                     }
                                 )
                             }
@@ -594,8 +587,7 @@ fun Profile(
                                 modifier = Modifier.fillMaxWidth().clickable { syncDropdownExpanded = true }.padding(16.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
-                            )
-                            {
+                            ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Background Auto Sync", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                     Spacer(Modifier.height(2.dp))
@@ -623,16 +615,16 @@ fun Profile(
                                                 },
                                                 onClick = {
                                                     autoSyncInterval = hours
-                                                    sharedPrefs.edit().putInt("AUTO_SYNC_INTERVAL", hours).apply()
+                                                    SharedVaultBridge.putInt(context, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", hours)
                                                     syncDropdownExpanded = false
 
-                                                    val workManager = androidx.work.WorkManager.getInstance(context)
-                                                    if (hours == 0) {
+                                                    val workManager = WorkManager.getInstance(context)
+                                                    if (hours == 0 || !SharedVaultBridge.shouldRunBackgroundTasks(context)) {
                                                         workManager.cancelUniqueWork("VTOP_BACKGROUND_SYNC")
-                                                        Toast.makeText(context, "Auto sync disabled", Toast.LENGTH_SHORT).show()
+                                                        Toast.makeText(context, if (hours == 0) "Auto sync disabled" else "Auto sync set to $label", Toast.LENGTH_SHORT).show()
                                                     } else {
-                                                        val syncRequest = androidx.work.PeriodicWorkRequestBuilder<com.vtop.sync.VtopSyncWorker>(hours.toLong(), java.util.concurrent.TimeUnit.HOURS).build()
-                                                        workManager.enqueueUniquePeriodicWork("VTOP_BACKGROUND_SYNC", androidx.work.ExistingPeriodicWorkPolicy.REPLACE, syncRequest)
+                                                        val syncRequest = PeriodicWorkRequestBuilder<VtopSyncWorker>(hours.toLong(), TimeUnit.HOURS).build()
+                                                        workManager.enqueueUniquePeriodicWork("VTOP_BACKGROUND_SYNC", ExistingPeriodicWorkPolicy.REPLACE, syncRequest)
                                                         Toast.makeText(context, "Auto sync set to $label", Toast.LENGTH_SHORT).show()
                                                     }
                                                 }
@@ -670,10 +662,10 @@ fun Profile(
                                 }
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
-
                         }
                     }
                 }
+
                 // --- PREFERENCES & APPEARANCE ACCORDION ---
                 Card(
                     shape = RoundedCornerShape(16.dp),
@@ -711,7 +703,7 @@ fun Profile(
                                 Switch(
                                     checked = showOutings,
                                     onCheckedChange = { newValue ->
-                                        sharedPrefs.edit().putBoolean("SHOW_OUTINGS", newValue).apply()
+                                        SharedVaultBridge.putBoolean(context, "VTOP_PREFS", "SHOW_OUTINGS", newValue)
                                         onShowOutingsChange(newValue)
                                     }
                                 )
@@ -733,7 +725,7 @@ fun Profile(
                                 Switch(
                                     checked = showHolidaysOnHome,
                                     onCheckedChange = { newValue ->
-                                        sharedPrefs.edit().putBoolean("SHOW_HOLIDAYS_ON_HOME", newValue).apply()
+                                        SharedVaultBridge.putBoolean(context, "VTOP_PREFS", "SHOW_HOLIDAYS_ON_HOME", newValue)
                                         onShowHolidaysOnHomeChange(newValue)
                                     }
                                 )
@@ -754,7 +746,7 @@ fun Profile(
                                 Switch(
                                     checked = mergeLabs,
                                     onCheckedChange = { newValue ->
-                                        sharedPrefs.edit().putBoolean("MERGE_LABS", newValue).apply()
+                                        SharedVaultBridge.putBoolean(context, "VTOP_PREFS", "MERGE_LABS", newValue)
                                         onMergeLabsChange(newValue)
                                     }
                                 )
@@ -775,7 +767,7 @@ fun Profile(
                                 Switch(
                                     checked = mergeMarks,
                                     onCheckedChange = { newValue ->
-                                        sharedPrefs.edit().putBoolean("MERGE_MARKS", newValue).apply()
+                                        SharedVaultBridge.putBoolean(context, "VTOP_PREFS", "MERGE_MARKS", newValue)
                                         onMergeMarksChange(newValue)
                                     }
                                 )
@@ -797,7 +789,7 @@ fun Profile(
                                     checked = showGradeBellCurve,
                                     onCheckedChange = { newValue ->
                                         showGradeBellCurve = newValue
-                                        sharedPrefs.edit().putBoolean("SHOW_GRADE_BELL_CURVE", newValue).apply()
+                                        SharedVaultBridge.putBoolean(context, "VTOP_PREFS", "SHOW_GRADE_BELL_CURVE", newValue)
                                     }
                                 )
                             }
@@ -845,7 +837,7 @@ fun Profile(
                                                 shape = CircleShape
                                             )
                                             .clickable {
-                                                sharedPrefs.edit().putBoolean("USE_DYNAMIC_COLOR", true).apply()
+                                                SharedVaultBridge.putBoolean(context, "VTOP_PREFS", "USE_DYNAMIC_COLOR", true)
                                                 onDynamicColorChange(true)
                                             },
                                         contentAlignment = Alignment.Center
@@ -872,8 +864,8 @@ fun Profile(
                                                     shape = CircleShape
                                                 )
                                                 .clickable {
-                                                    sharedPrefs.edit().putBoolean("USE_DYNAMIC_COLOR", false).apply()
-                                                    sharedPrefs.edit().putInt("CUSTOM_ACCENT", color.toArgb()).apply()
+                                                    SharedVaultBridge.putBoolean(context, "VTOP_PREFS", "USE_DYNAMIC_COLOR", false)
+                                                    SharedVaultBridge.putInt(context, "VTOP_PREFS", "CUSTOM_ACCENT", color.toArgb())
 
                                                     onDynamicColorChange(false)
                                                     onAccentChange(color)
@@ -928,7 +920,7 @@ fun Profile(
                                     checked = currentNavStyle == "STATIC",
                                     onCheckedChange = { isClassic ->
                                         val newStyle = if (isClassic) "STATIC" else "DOCK"
-                                        sharedPrefs.edit().putString("NAV_STYLE", newStyle).apply()
+                                        SharedVaultBridge.putString(context, "VTOP_PREFS", "NAV_STYLE", newStyle)
                                         onNavStyleChange(newStyle)
                                     }
                                 )
@@ -1078,17 +1070,30 @@ fun Profile(
             if (showCalendarSheet) {
                 val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 var selectedCalendarId by remember { mutableLongStateOf(availableCalendars.firstOrNull()?.id ?: -1L) }
-
-                // State to show the new clean dialog instead of the ugly dropdown
                 var showCalendarSelectionDialog by remember { mutableStateOf(false) }
 
                 var reminderMins by remember { mutableIntStateOf(30) }
                 var reminderDropdownExpanded by remember { mutableStateOf(false) }
                 val reminderOptions = mapOf(0 to "No Reminder", 10 to "10 mins before", 30 to "30 mins before", 60 to "1 hour before")
 
-                var titleTemplate by remember { mutableStateOf(sharedPrefs.getString("CALENDAR_TITLE", "{courseCode} ({slot}) - {venue}") ?: "{courseCode} ({slot}) - {venue}") }
-                var descTemplate by remember { mutableStateOf(sharedPrefs.getString("CALENDAR_DESC", "Instructor: {faculty}\nType: {courseType}\nClass ID: {classId}") ?: "Instructor: {faculty}\nType: {courseType}\nClass ID: {classId}") }
-                var locTemplate by remember { mutableStateOf(sharedPrefs.getString("CALENDAR_LOC", "{venue}") ?: "{venue}") }
+                var titleTemplate by remember {
+                    mutableStateOf(
+                        SharedVaultBridge.getString(context, "VTOP_PREFS", "CALENDAR_TITLE", "{courseCode} ({slot}) - {venue}")
+                            ?: "{courseCode} ({slot}) - {venue}"
+                    )
+                }
+                var descTemplate by remember {
+                    mutableStateOf(
+                        SharedVaultBridge.getString(context, "VTOP_PREFS", "CALENDAR_DESC", "Instructor: {faculty}\nType: {courseType}\nClass ID: {classId}")
+                            ?: "Instructor: {faculty}\nType: {courseType}\nClass ID: {classId}"
+                    )
+                }
+                var locTemplate by remember {
+                    mutableStateOf(
+                        SharedVaultBridge.getString(context, "VTOP_PREFS", "CALENDAR_LOC", "{venue}")
+                            ?: "{venue}"
+                    )
+                }
 
                 val sdf = remember { SimpleDateFormat("MMM dd, yyyy", Locale.ENGLISH) }
                 var endDate by remember { mutableStateOf(CalendarSync.getDefaultEndDate(context).let {
@@ -1193,15 +1198,27 @@ fun Profile(
                             Text("Event Template", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                             OutlinedTextField(
-                                value = titleTemplate, onValueChange = { titleTemplate = it; sharedPrefs.edit().putString("CALENDAR_TITLE", it).apply() },
+                                value = titleTemplate,
+                                onValueChange = {
+                                    titleTemplate = it
+                                    SharedVaultBridge.putString(context, "VTOP_PREFS", "CALENDAR_TITLE", it)
+                                },
                                 label = { Text("Event Title") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), singleLine = true
                             )
                             OutlinedTextField(
-                                value = descTemplate, onValueChange = { descTemplate = it; sharedPrefs.edit().putString("CALENDAR_DESC", it).apply() },
+                                value = descTemplate,
+                                onValueChange = {
+                                    descTemplate = it
+                                    SharedVaultBridge.putString(context, "VTOP_PREFS", "CALENDAR_DESC", it)
+                                },
                                 label = { Text("Event Description") }, modifier = Modifier.fillMaxWidth().height(120.dp), shape = RoundedCornerShape(12.dp)
                             )
                             OutlinedTextField(
-                                value = locTemplate, onValueChange = { locTemplate = it; sharedPrefs.edit().putString("CALENDAR_LOC", it).apply() },
+                                value = locTemplate,
+                                onValueChange = {
+                                    locTemplate = it
+                                    SharedVaultBridge.putString(context, "VTOP_PREFS", "CALENDAR_LOC", it)
+                                },
                                 label = { Text("Location") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), singleLine = true
                             )
                         }
@@ -1212,15 +1229,20 @@ fun Profile(
                                 onClick = { CalendarSync.clearSyncedEvents(context, selectedCalendarId); showCalendarSheet = false },
                                 modifier = Modifier.weight(1f).height(56.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)),
-                                shape = CircleShape // Pill shape
+                                shape = CircleShape
                             ) {
                                 Text("Clear Old", color = MaterialTheme.colorScheme.onErrorContainer, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             }
                             Button(
-                                onClick = { if (selectedCalendarId != -1L) { CalendarSync.syncToCalendar(context, timetable, examsData, mergeLabs, selectedCalendarId, reminderMins, endDate, titleTemplate, descTemplate, locTemplate) }; showCalendarSheet = false },
+                                onClick = {
+                                    if (selectedCalendarId != -1L) {
+                                        CalendarSync.syncToCalendar(context, timetable, examsData, mergeLabs, selectedCalendarId, reminderMins, endDate, titleTemplate, descTemplate, locTemplate)
+                                    }
+                                    showCalendarSheet = false
+                                },
                                 modifier = Modifier.weight(1f).height(56.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                                shape = CircleShape // Pill shape
+                                shape = CircleShape
                             ) {
                                 Text("Sync Now", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             }
@@ -1228,7 +1250,6 @@ fun Profile(
                     }
                 }
 
-                // --- The New Calendar Selection Dialog ---
                 if (showCalendarSelectionDialog) {
                     AlertDialog(
                         onDismissRequest = { showCalendarSelectionDialog = false },
@@ -1299,17 +1320,17 @@ fun Profile(
                     text = {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ThemeChip("🌑", "Dark", currentTheme == AppThemeMode.DARK, Modifier.weight(1f)) {
-                                sharedPrefs.edit().putString("APP_THEME", AppThemeMode.DARK.name).apply()
+                                SharedVaultBridge.putString(context, "VTOP_PREFS", "APP_THEME", AppThemeMode.DARK.name)
                                 onThemeChange(AppThemeMode.DARK)
                                 showThemeDialog = false
                             }
                             ThemeChip("☀️", "Light", currentTheme == AppThemeMode.LIGHT, Modifier.weight(1f)) {
-                                sharedPrefs.edit().putString("APP_THEME", AppThemeMode.LIGHT.name).apply()
+                                SharedVaultBridge.putString(context, "VTOP_PREFS", "APP_THEME", AppThemeMode.LIGHT.name)
                                 onThemeChange(AppThemeMode.LIGHT)
                                 showThemeDialog = false
                             }
                             ThemeChip("⚙️", "System", currentTheme == AppThemeMode.SYSTEM, Modifier.weight(1f)) {
-                                sharedPrefs.edit().putString("APP_THEME", AppThemeMode.SYSTEM.name).apply()
+                                SharedVaultBridge.putString(context, "VTOP_PREFS", "APP_THEME", AppThemeMode.SYSTEM.name)
                                 onThemeChange(AppThemeMode.SYSTEM)
                                 showThemeDialog = false
                             }
@@ -1326,10 +1347,8 @@ fun Profile(
                     initialColor = customAccent,
                     onDismiss = { showColorPickerDialog = false },
                     onColorSelected = { pickedColor ->
-                        sharedPrefs.edit()
-                            .putBoolean("USE_DYNAMIC_COLOR", false)
-                            .putInt("CUSTOM_ACCENT", pickedColor.toArgb())
-                            .apply()
+                        SharedVaultBridge.putBoolean(context, "VTOP_PREFS", "USE_DYNAMIC_COLOR", false)
+                        SharedVaultBridge.putInt(context, "VTOP_PREFS", "CUSTOM_ACCENT", pickedColor.toArgb())
                         onDynamicColorChange(false)
                         onAccentChange(pickedColor)
                         showColorPickerDialog = false
@@ -1362,7 +1381,6 @@ fun Profile(
             }
 
             if (showCredDialog) {
-                // Fetch directly from Vault so we always get the true saved state
                 val savedCreds = remember { com.vtop.utils.Vault.getCredentials(context) }
                 var tempReg by remember { mutableStateOf(savedCreds[0] ?: currentRegNo) }
                 var tempPass by remember { mutableStateOf(savedCreds[1] ?: currentPass) }
@@ -1391,15 +1409,9 @@ fun Profile(
                     confirmButton = {
                         Button(
                             onClick = {
-                                // 1. Force the physical save to the Vault immediately
                                 com.vtop.utils.Vault.saveCredentials(context, tempReg, tempPass)
-
-                                // 2. Trigger parent callbacks
                                 onCredentialsSave(tempReg, tempPass)
-
-                                // 3. Explicitly trigger the background sync with a fresh session
                                 onSyncClick(true)
-
                                 showCredDialog = false
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
@@ -1428,15 +1440,9 @@ fun Profile(
 
         ProfilePage.ABOUT -> {
             AboutScreen(
-                onBack = {
-                    currentPage = ProfilePage.MAIN
-                },
-                onOpenChangelog = {
-                    currentPage = ProfilePage.CHANGELOG
-                },
-                onOpenLicenses = {
-                    currentPage = ProfilePage.LICENSES
-                },
+                onBack = { currentPage = ProfilePage.MAIN },
+                onOpenChangelog = { currentPage = ProfilePage.CHANGELOG },
+                onOpenLicenses = { currentPage = ProfilePage.LICENSES },
                 onOpenLegal = { type ->
                     selectedLegalDocument = type
                     currentPage = ProfilePage.LEGAL
@@ -1444,42 +1450,23 @@ fun Profile(
             )
         }
         ProfilePage.CHANGELOG -> {
-            ChangelogScreen(
-                onBack = {
-                    currentPage = ProfilePage.ABOUT
-                }
-            )
+            ChangelogScreen(onBack = { currentPage = ProfilePage.ABOUT })
         }
-
         ProfilePage.LICENSES -> {
-            LicensesScreen(
-                onBack = {
-                    currentPage = ProfilePage.ABOUT
-                }
-            )
+            LicensesScreen(onBack = { currentPage = ProfilePage.ABOUT })
         }
         ProfilePage.LEGAL -> {
             LegalDocumentScreen(
                 type = selectedLegalDocument,
-                onBack = {
-                    currentPage = ProfilePage.ABOUT
-                }
+                onBack = { currentPage = ProfilePage.ABOUT }
             )
         }
-
         ProfilePage.TELEMETRY -> {
-            TelemetryScreen(
-                onBack = { currentPage = ProfilePage.MAIN }
-            )
+            TelemetryScreen(onBack = { currentPage = ProfilePage.MAIN })
         }
-
-
         ProfilePage.ACADEMIC_CALENDAR -> {
-            AcademicCalendarScreen(
-                onBack = { currentPage = ProfilePage.MAIN }
-            )
+            AcademicCalendarScreen(onBack = { currentPage = ProfilePage.MAIN })
         }
-
         ProfilePage.PORTAL -> {
             // Portal is handled globally as a sub-screen overlay in MainScreen.kt
         }
@@ -1590,7 +1577,6 @@ private fun CustomAccentColorPickerDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                // Live Preview Banner
                 Surface(
                     color = selectedColor,
                     shape = RoundedCornerShape(14.dp),
@@ -1617,7 +1603,6 @@ private fun CustomAccentColorPickerDialog(
                     }
                 }
 
-                // Hue Slider
                 ColorGradientSlider(
                     label = "Hue",
                     value = hue,
@@ -1631,7 +1616,6 @@ private fun CustomAccentColorPickerDialog(
                     }
                 )
 
-                // Saturation Slider
                 ColorGradientSlider(
                     label = "Saturation",
                     value = saturation,
@@ -1648,7 +1632,6 @@ private fun CustomAccentColorPickerDialog(
                     }
                 )
 
-                // Brightness Slider
                 ColorGradientSlider(
                     label = "Brightness",
                     value = brightness,
@@ -1665,7 +1648,6 @@ private fun CustomAccentColorPickerDialog(
                     }
                 )
 
-                // Hex Code Input
                 OutlinedTextField(
                     value = hexInput,
                     onValueChange = { raw ->

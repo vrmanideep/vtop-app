@@ -19,14 +19,18 @@ data class CourseReminder(
 )
 
 object ReminderManager {
+    private const val PREFS_NAME = "VTOP_Reminders"
+    private const val KEY_DATA = "data"
+
     fun loadReminders(context: Context): List<CourseReminder> {
-        val prefs = context.getSharedPreferences("VTOP_Reminders", Context.MODE_PRIVATE)
-        val jsonStr = prefs.getString("data", "[]") ?: "[]"
+        val jsonStr = SharedVaultBridge.getString(context, PREFS_NAME, KEY_DATA, "[]") ?: "[]"
         val list = mutableListOf<CourseReminder>()
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH)
         val todayCal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(
-            Calendar.MILLISECOND, 0)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
         }
 
         try {
@@ -38,14 +42,16 @@ object ReminderManager {
                 val targetCal = Calendar.getInstance().apply { time = dDate }
 
                 if (!targetCal.before(todayCal)) { // Auto-discard passed reminders
-                    list.add(CourseReminder(
-                        id = obj.optString("id", UUID.randomUUID().toString()),
-                        courseCode = obj.getString("courseCode"),
-                        classId = obj.getString("classId"),
-                        type = obj.getString("type"),
-                        date = dDateStr,
-                        syllabus = obj.optString("syllabus", "")
-                    ))
+                    list.add(
+                        CourseReminder(
+                            id = obj.optString("id", UUID.randomUUID().toString()),
+                            courseCode = obj.getString("courseCode"),
+                            classId = obj.getString("classId"),
+                            type = obj.getString("type"),
+                            date = dDateStr,
+                            syllabus = obj.optString("syllabus", "")
+                        )
+                    )
                 }
             }
             saveReminders(context, list)
@@ -57,24 +63,37 @@ object ReminderManager {
         val array = JSONArray()
         reminders.forEach { r ->
             val obj = JSONObject()
-            obj.put("id", r.id); obj.put("courseCode", r.courseCode); obj.put("classId", r.classId);
-            obj.put("type", r.type); obj.put("date", r.date); obj.put("syllabus", r.syllabus)
+            obj.put("id", r.id)
+            obj.put("courseCode", r.courseCode)
+            obj.put("classId", r.classId)
+            obj.put("type", r.type)
+            obj.put("date", r.date)
+            obj.put("syllabus", r.syllabus)
             array.put(obj)
         }
-        context.getSharedPreferences("VTOP_Reminders", Context.MODE_PRIVATE).edit().putString("data", array.toString()).apply()
+        SharedVaultBridge.putString(context, PREFS_NAME, KEY_DATA, array.toString())
     }
 
     fun getExportJsonString(context: Context): String {
         val reminders = loadReminders(context)
         val array = JSONArray()
         reminders.forEach { r ->
-            array.put(JSONObject().apply { put("id", r.id); put("courseCode", r.courseCode); put("classId", r.classId); put("type", r.type); put("date", r.date); put("syllabus", r.syllabus) })
+            array.put(
+                JSONObject().apply {
+                    put("id", r.id)
+                    put("courseCode", r.courseCode)
+                    put("classId", r.classId)
+                    put("type", r.type)
+                    put("date", r.date)
+                    put("syllabus", r.syllabus)
+                }
+            )
         }
         return array.toString()
     }
 
     fun importFromJsonString(context: Context, jsonString: String) {
         JSONArray(jsonString) // Validate format before saving
-        context.getSharedPreferences("VTOP_Reminders", Context.MODE_PRIVATE).edit().putString("data", jsonString).apply()
+        SharedVaultBridge.putString(context, PREFS_NAME, KEY_DATA, jsonString)
     }
 }

@@ -22,7 +22,18 @@ object OutpassCacheManager {
     fun getCachedPass(context: Context, id: String): File? {
         if (id.isBlank()) return null
         val file = File(getOutpassDir(context), "$id.pdf")
-        return if (file.exists() && file.length() > 10) file else null
+        if (file.exists() && file.length() > 10) return file
+        if (com.vtop.core.SharedVaultBridge.useRemoteVault(context)) {
+            try {
+                val remoteUri = android.net.Uri.parse("content://${com.vtop.core.SharedVaultBridge.AUTHORITY}/outpasses/$id.pdf")
+                context.contentResolver.openInputStream(remoteUri)?.use { input ->
+                    file.outputStream().use { output -> input.copyTo(output) }
+                }
+                if (file.exists() && file.length() > 10) return file
+                file.delete()
+            } catch (_: Exception) { }
+        }
+        return null
     }
 
     fun isPassCached(context: Context, id: String): Boolean {
@@ -96,6 +107,7 @@ object OutpassCacheManager {
         regNo: String,
         outings: List<OutingModel>
     ) {
+        if (!com.vtop.core.SharedVaultBridge.shouldRunBackgroundTasks(context)) return
         val validIds = outings.filter { isUpcomingOrToday(it) }.map { it.id }.toSet()
 
         // Prune expired passes so old PDFs don't accumulate
