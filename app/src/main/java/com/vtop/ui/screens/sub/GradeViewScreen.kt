@@ -20,13 +20,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.pullrefresh.PullRefreshIndicator
+import androidx.compose.material.pullrefresh.pullRefresh
+import androidx.compose.material.pullrefresh.rememberPullRefreshState
 import androidx.compose.material3.*
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,15 +36,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.composables.icons.lucide.Award
 import com.composables.icons.lucide.BookOpen
 import com.composables.icons.lucide.Calculator
-import com.composables.icons.lucide.CalendarDays
-import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.Lucide
 import com.vtop.core.SessionManager
 import com.vtop.logic.GradeViewParser
@@ -50,6 +49,7 @@ import com.vtop.logic.SemGradeViewItem
 import com.vtop.models.GradeHistoryItem
 import com.vtop.models.SemesterOption
 import com.vtop.network.VtopClient
+import com.vtop.ui.components.InlineSemesterPicker
 import com.vtop.ui.screens.main.GradeDetailSubView
 import com.vtop.utils.AnalyticsManager
 import com.vtop.utils.Vault
@@ -71,7 +71,7 @@ private fun gradeBadgeColor(grade: String): Color {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterialApi::class)
 @Composable
 fun GradeViewScreen(
     vtopClient: VtopClient?,
@@ -102,7 +102,6 @@ fun GradeViewScreen(
     var activeSemName by remember { mutableStateOf(defaultSem.name) }
     var isLoadingSem by remember { mutableStateOf(false) }
     var semCacheVersion by remember { mutableIntStateOf(0) }
-    var showSemesterSheet by remember { mutableStateOf(false) }
     var selectedDetailItem by remember { mutableStateOf<SemGradeViewItem?>(null) }
 
     val gradeItems = remember(activeSemId, semCacheVersion) {
@@ -152,6 +151,15 @@ fun GradeViewScreen(
         }
     }
 
+    val pullRefreshState = rememberPullRefreshState(
+        refreshing = isLoadingSem,
+        onRefresh = {
+            if (!isLoadingSem && activeSemId.isNotBlank()) {
+                fetchGradesForSem(activeSemId, forceRefresh = true)
+            }
+        }
+    )
+
     val sgpaStats = remember(gradeItems) {
         GradeViewParser.calculateSgpa(gradeItems)
     }
@@ -186,340 +194,225 @@ fun GradeViewScreen(
                     .fillMaxSize()
                     .padding(paddingValues)
             ) {
-                if (availableSemesters.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 8.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surface)
-                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
-                            .clickable { showSemesterSheet = true }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
+                InlineSemesterPicker(
+                    selectedSemId = activeSemId,
+                    selectedSemName = activeSemName,
+                    availableSemesters = availableSemesters,
+                    isLoading = isLoadingSem,
+                    onSemesterSelected = { opt ->
+                        activeSemId = opt.id
+                        activeSemName = opt.name
+                    },
+                    onRefreshClick = { fetchGradesForSem(activeSemId, forceRefresh = true) },
+                    showRefreshButton = false,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                )
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .pullRefresh(pullRefreshState)
+                ) {
+                    if (isLoadingSem && gradeItems.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                        }
+                    } else if (gradeItems.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState()),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Lucide.CalendarDays,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = activeSemName.ifBlank { activeSemId },
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Icon(
-                            imageVector = Lucide.ChevronDown,
-                            contentDescription = "Select Semester",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-
-                if (isLoadingSem && gradeItems.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                    }
-                } else if (gradeItems.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = Lucide.Award,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier.size(64.dp)
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            Text(
-                                text = "No Grades Published",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "Select another semester or tap refresh",
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                } else {
-                    val (sgpa, countedCr, totalCr) = sgpaStats
-
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(20.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(20.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column {
-                                        Text(
-                                            text = "SEMESTER GPA (SGPA)",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
-                                            letterSpacing = 1.sp
-                                        )
-                                        Spacer(Modifier.height(2.dp))
-                                        Text(
-                                            text = if (countedCr > 0.0) String.format(Locale.US, "%.2f", sgpa) else "-",
-                                            fontSize = 36.sp,
-                                            fontWeight = FontWeight.Black,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(
-                                            text = "SUMMARY",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
-                                            letterSpacing = 1.sp
-                                        )
-                                        Spacer(Modifier.height(4.dp))
-                                        val crText = if (totalCr > 0.0) {
-                                            val crFmt = if (totalCr % 1.0 == 0.0) totalCr.toInt().toString() else String.format(Locale.US, "%.1f", totalCr)
-                                            "$crFmt Credits · "
-                                        } else ""
-                                        Text(
-                                            text = "$crText${gradeItems.size} Courses",
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
-                                }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = Lucide.Award,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier.size(64.dp)
+                                )
+                                Spacer(Modifier.height(14.dp))
+                                Text(
+                                    text = "No Grades Published",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Select another semester or pull down to refresh",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
+                    } else {
+                        val (sgpa, countedCr, totalCr) = sgpaStats
 
-                        items(gradeItems, key = { "${it.courseCode}_${it.courseType}" }) { item ->
-                            val gColor = gradeBadgeColor(item.grade)
-                            val isLabOrProject = item.courseType.contains("Lab", true) || item.courseType.contains("Project", true)
-                            val crPrefix = if (item.credits > 0.0) {
-                                val crStr = if (item.credits % 1.0 == 0.0) item.credits.toInt().toString() else String.format(Locale.US, "%.1f", item.credits)
-                                " • $crStr Credits"
-                            } else ""
-                            val totalTag = if (item.grandTotal.isNotBlank() && item.grandTotal != "-") " • ${item.grandTotal}/100" else ""
-
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable(enabled = item.detailCourseId.isNotBlank()) {
-                                        selectedDetailItem = item
-                                    },
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 32.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            item {
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(20.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
                                 ) {
                                     Row(
-                                        verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .padding(end = 12.dp)
+                                            .fillMaxWidth()
+                                            .padding(20.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(40.dp)
-                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), CircleShape),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = if (isLabOrProject) Lucide.Calculator else Lucide.BookOpen,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-
-                                        Spacer(Modifier.width(12.dp))
-
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column {
                                             Text(
-                                                text = item.courseTitle.ifBlank { item.courseCode },
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.SemiBold
+                                                text = "SEMESTER GPA (SGPA)",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                                                letterSpacing = 1.sp
                                             )
                                             Spacer(Modifier.height(2.dp))
                                             Text(
-                                                text = "${item.courseCode}$crPrefix$totalTag (${item.gradingType})",
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                fontSize = 12.sp
+                                                text = if (countedCr > 0.0) String.format(Locale.US, "%.2f", sgpa) else "-",
+                                                fontSize = 36.sp,
+                                                fontWeight = FontWeight.Black,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer
                                             )
                                         }
-                                    }
-
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .background(gColor.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
-                                                .border(1.5.dp, gColor.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
-                                                .size(42.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
+                                        Column(horizontalAlignment = Alignment.End) {
                                             Text(
-                                                text = item.grade,
-                                                color = gColor,
-                                                fontSize = 18.sp,
-                                                fontWeight = FontWeight.Bold
+                                                text = "SUMMARY",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                                                letterSpacing = 1.sp
+                                            )
+                                            Spacer(Modifier.height(4.dp))
+                                            val crText = if (totalCr > 0.0) {
+                                                val crFmt = if (totalCr % 1.0 == 0.0) totalCr.toInt().toString() else String.format(Locale.US, "%.1f", totalCr)
+                                                "$crFmt Credits · "
+                                            } else ""
+                                            Text(
+                                                text = "$crText${gradeItems.size} Courses",
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer
                                             )
                                         }
-                                        if (item.detailCourseId.isNotBlank()) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                                contentDescription = "View Grade Details",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                                modifier = Modifier.size(20.dp)
-                                            )
+                                    }
+                                }
+                            }
+
+                            items(gradeItems, key = { "${it.courseCode}_${it.courseType}" }) { item ->
+                                val gColor = gradeBadgeColor(item.grade)
+                                val isLabOrProject = item.courseType.contains("Lab", true) || item.courseType.contains("Project", true)
+                                val crPrefix = if (item.credits > 0.0) {
+                                    val crStr = if (item.credits % 1.0 == 0.0) item.credits.toInt().toString() else String.format(Locale.US, "%.1f", item.credits)
+                                    " • $crStr Credits"
+                                } else ""
+                                val totalTag = if (item.grandTotal.isNotBlank() && item.grandTotal != "-") " • ${item.grandTotal}/100" else ""
+
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable(enabled = item.detailCourseId.isNotBlank()) {
+                                            selectedDetailItem = item
+                                        },
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 12.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), CircleShape),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isLabOrProject) Lucide.Calculator else Lucide.BookOpen,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+
+                                            Spacer(Modifier.width(12.dp))
+
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = item.courseTitle.ifBlank { item.courseCode },
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Spacer(Modifier.height(2.dp))
+                                                Text(
+                                                    text = "${item.courseCode}$crPrefix$totalTag (${item.gradingType})",
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    fontSize = 12.sp
+                                                )
+                                            }
+                                        }
+
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .background(gColor.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
+                                                    .border(1.5.dp, gColor.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                                                    .size(42.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = item.grade,
+                                                    color = gColor,
+                                                    fontSize = 18.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                            if (item.detailCourseId.isNotBlank()) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                    contentDescription = "View Grade Details",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                }
-            }
-        }
 
-        if (showSemesterSheet) {
-            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-            val semIdRegex = remember { Regex("(\\d{4})(\\d{2})") }
-            fun extractYear(id: String): String {
-                val m = semIdRegex.find(id)
-                return if (m != null) "${m.groupValues[1]}-${m.groupValues[2]}" else "Other"
-            }
-
-            val groupedSemesters = remember(availableSemesters) {
-                availableSemesters.groupBy { extractYear(it.id) }.toSortedMap(compareByDescending { it })
-            }
-            val yearTabs = groupedSemesters.keys.toList()
-            var selectedYearTab by remember(activeSemId, yearTabs) {
-                mutableStateOf(extractYear(activeSemId).takeIf { yearTabs.contains(it) } ?: yearTabs.firstOrNull() ?: "")
-            }
-
-            ModalBottomSheet(
-                onDismissRequest = { showSemesterSheet = false },
-                sheetState = sheetState,
-                containerColor = MaterialTheme.colorScheme.surface
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.65f)) {
-                    Text(
-                        text = "Select Semester",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Black,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 14.dp)
+                    PullRefreshIndicator(
+                        refreshing = isLoadingSem,
+                        state = pullRefreshState,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                        backgroundColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.primary
                     )
-
-                    if (yearTabs.size > 1) {
-                        ScrollableTabRow(
-                            selectedTabIndex = yearTabs.indexOf(selectedYearTab).coerceAtLeast(0),
-                            containerColor = Color.Transparent,
-                            edgePadding = 24.dp,
-                            divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)) },
-                            indicator = { tabPositions ->
-                                val idx = yearTabs.indexOf(selectedYearTab).coerceAtLeast(0)
-                                if (idx < tabPositions.size) {
-                                    TabRowDefaults.SecondaryIndicator(
-                                        modifier = Modifier.tabIndicatorOffset(tabPositions[idx]),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                        ) {
-                            yearTabs.forEach { year ->
-                                Tab(
-                                    selected = year == selectedYearTab,
-                                    onClick = { selectedYearTab = year },
-                                    text = {
-                                        Text(
-                                            text = year,
-                                            fontWeight = if (year == selectedYearTab) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (year == selectedYearTab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    val semestersInYear = groupedSemesters[selectedYearTab] ?: availableSemesters
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(vertical = 8.dp)
-                    ) {
-                        items(semestersInYear) { option: SemesterOption ->
-                            val isSelected = option.id == activeSemId
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        activeSemId = option.id
-                                        activeSemName = option.name
-                                        showSemesterSheet = false
-                                    }
-                                    .padding(horizontal = 24.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = option.name,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    fontSize = 15.sp,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = "Selected",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
