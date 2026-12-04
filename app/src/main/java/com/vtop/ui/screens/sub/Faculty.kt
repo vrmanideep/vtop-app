@@ -1,3 +1,5 @@
+@file:Suppress("SpellCheckingInspection")
+
 package com.vtop.ui.screens.sub
 
 import android.content.ClipData
@@ -19,8 +21,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
@@ -30,7 +35,9 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.pullrefresh.PullRefreshIndicator
+import androidx.compose.material.pullrefresh.pullRefresh
+import androidx.compose.material.pullrefresh.rememberPullRefreshState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -51,23 +58,23 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
 import coil.compose.AsyncImage
+import com.vtop.core.FacultyStorage
 import com.vtop.models.FacultyEntity
 import com.vtop.network.FacultyDetails
-import com.vtop.network.FacultyScraper
 import com.vtop.network.FacultyMemoryCache
+import com.vtop.network.FacultyScraper
 import com.vtop.network.VtopClient
 import com.vtop.utils.AnalyticsManager
-import com.vtop.core.FacultyStorage
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
 @Composable
 fun premiumSurfaceColor(): Color = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF141414) else Color(0xFFFFFFFF)
 
 @Composable
 fun premiumBorderColor(): Color = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.08f)
 
-// Mapped exactly to the HTML acronym requirements
 fun getShortDept(dept: String?): String {
     if (dept.isNullOrBlank()) return ""
     val d = dept.lowercase().replace("&", "and").replace(Regex("\\s+"), " ")
@@ -84,7 +91,7 @@ fun getShortDept(dept: String?): String {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterialApi::class)
 @Composable
 fun FacultyScreen(
     vtopClient: VtopClient,
@@ -97,12 +104,35 @@ fun FacultyScreen(
     var refreshing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
+    fun refreshFacultyList() {
+        if (refreshing) return
+        scope.launch {
+            refreshing = true
+            errorMessage = null
+            FacultyMemoryCache.cache.clear()
+            try {
+                val freshData = FacultyScraper.download(vtopClient)
+                FacultyStorage.saveFaculty(context, freshData)
+                facultyList = FacultyStorage.loadFaculty(context)
+            } catch (_: Exception) {
+                errorMessage = "Network error: Unable to fetch data."
+            } finally {
+                refreshing = false
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         AnalyticsManager.logScreenView("Faculty_Screen")
         facultyList = FacultyStorage.loadFaculty(context)
     }
 
     BackHandler { onBack() }
+
+    val pullRefreshState = rememberPullRefreshState(
+        refreshing = refreshing,
+        onRefresh = { refreshFacultyList() }
+    )
 
     var searchQuery by remember { mutableStateOf("") }
     var expandedId by remember { mutableStateOf<Int?>(null) }
@@ -139,30 +169,7 @@ fun FacultyScreen(
                     if (refreshing) {
                         CircularProgressIndicator(modifier = Modifier.padding(end = 16.dp).size(24.dp), strokeWidth = 2.dp)
                     } else {
-                        IconButton(onClick = {
-                            scope.launch {
-                                refreshing = true
-                                errorMessage = null
-                                android.util.Log.d("FACULTY_SYNC", "Manual refresh triggered. Clearing memory cache and initiating scrape...")
-
-                                // 1. Wipe the in-memory deep scrape cache
-                                FacultyMemoryCache.cache.clear()
-
-                                try {
-                                    val freshData = FacultyScraper.download(vtopClient)
-                                    val apiEnrichedCount = freshData.count { it.email != null || it.image != null }
-                                    android.util.Log.d("FACULTY_SYNC", "Success! HTML: ${freshData.size}. Enriched: $apiEnrichedCount.")
-
-                                    FacultyStorage.saveFaculty(context, freshData)
-                                    facultyList = FacultyStorage.loadFaculty(context)
-                                } catch (e: Exception) {
-                                    android.util.Log.e("FACULTY_SYNC", "Manual refresh failed", e)
-                                    errorMessage = "Network error: Unable to fetch data."
-                                } finally {
-                                    refreshing = false
-                                }
-                            }
-                        }) {
+                        IconButton(onClick = { refreshFacultyList() }) {
                             Icon(Icons.Default.Refresh, "Refresh")
                         }
                     }
@@ -199,34 +206,59 @@ fun FacultyScreen(
                 }
             }
 
-            if (facultyList.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Icon(Icons.Outlined.CloudOff, null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
-                        Spacer(Modifier.height(16.dp))
-                        Text(text = errorMessage ?: "No faculty data found.\nTap refresh to download offline cache.", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                        if (errorMessage != null) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .pullRefresh(pullRefreshState)
+            ) {
+                if (facultyList.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            Icon(Icons.Outlined.CloudOff, null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
                             Spacer(Modifier.height(16.dp))
-                            Button(onClick = { refreshing = true; /* Trigger same launch logic */ }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)) {
-                                Text("Retry")
+                            Text(text = errorMessage ?: "No faculty data found.\nPull down or tap refresh to download offline cache.", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                            if (errorMessage != null) {
+                                Spacer(Modifier.height(16.dp))
+                                Button(onClick = { refreshFacultyList() }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)) {
+                                    Text("Retry")
+                                }
                             }
                         }
                     }
-                }
-            } else if (filteredList.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
-                    Text("No matches found.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            } else {
-                LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                    items(filteredList, key = { it.id }) { faculty ->
-                        FacultyCard(
-                            faculty = faculty, vtopClient = vtopClient, isExpanded = expandedId == faculty.id,
-                            onClick = { expandedId = if (expandedId == faculty.id) null else faculty.id },
-                            onImageClick = { expandedFacultyImage = it }
-                        )
+                } else if (filteredList.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("No matches found.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+                        items(filteredList, key = { it.id }) { faculty ->
+                            FacultyCard(
+                                faculty = faculty, vtopClient = vtopClient, isExpanded = expandedId == faculty.id,
+                                onClick = { expandedId = if (expandedId == faculty.id) null else faculty.id },
+                                onImageClick = { expandedFacultyImage = it }
+                            )
+                        }
                     }
                 }
+
+                PullRefreshIndicator(
+                    refreshing = refreshing,
+                    state = pullRefreshState,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    backgroundColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.primary
+                )
             }
         }
     }
@@ -283,7 +315,6 @@ fun FacultyCard(faculty: FacultyEntity, vtopClient: VtopClient, isExpanded: Bool
             if (fetchedDetails == null) {
                 fetchFailed = true
             } else {
-                // Merge the deep scrape results with the API data
                 details = FacultyDetails(
                     email = faculty.email ?: fetchedDetails.email,
                     office = faculty.office ?: fetchedDetails.office,
@@ -335,8 +366,7 @@ fun FacultyCard(faculty: FacultyEntity, vtopClient: VtopClient, isExpanded: Bool
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp)
                     )
-                }
-                else {
+                } else {
                     val rawOffice = details?.office ?: "N/A"
                     val formattedOffice = rawOffice.replace(";", "-")
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
