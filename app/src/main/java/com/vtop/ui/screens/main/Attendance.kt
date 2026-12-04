@@ -50,6 +50,7 @@ import com.vtop.core.SessionManager
 import com.vtop.logic.AttendanceSyncEngine
 import com.vtop.logic.AttendanceSyncMode
 import com.vtop.models.AttendanceModel
+import com.vtop.ui.components.InlineSemesterPicker
 import com.vtop.utils.AnalyticsManager
 import com.vtop.utils.Vault
 import kotlinx.coroutines.Dispatchers
