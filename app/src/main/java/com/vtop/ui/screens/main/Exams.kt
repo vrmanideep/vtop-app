@@ -34,7 +34,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import android.widget.Toast
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -42,6 +41,7 @@ import com.vtop.core.ExamsRepository
 import com.vtop.core.SessionManager
 import com.vtop.logic.ExamScheduleParser
 import com.vtop.models.SemesterOption
+import com.vtop.ui.components.InlineSemesterPicker
 import com.vtop.utils.Vault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -54,188 +54,6 @@ private fun getSafeStartTime(exam: ExamScheduleModel): String {
     val rTime = exam.reportingTime.trim()
     if (rTime.isNotBlank() && rTime != "-") return rTime.split("-")[0].trim()
     return "TBC"
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun InlineSemesterPicker(
-    selectedSemId: String,
-    selectedSemName: String,
-    availableSemesters: List<SemesterOption>,
-    isLoading: Boolean,
-    onSemesterSelected: (SemesterOption) -> Unit,
-    onRefreshClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    if (availableSemesters.isEmpty()) return
-
-    var showSheet by remember { mutableStateOf(false) }
-
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.surface)
-                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
-                .clickable { showSheet = true }
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    imageVector = Lucide.CalendarDays,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = selectedSemName.ifBlank { selectedSemId },
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Icon(
-                imageVector = Lucide.ChevronDown,
-                contentDescription = "Select Semester",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-
-        Spacer(Modifier.width(10.dp))
-
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)),
-            modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .clickable(enabled = !isLoading) { onRefreshClick() }
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                } else {
-                    Icon(
-                        imageVector = Lucide.RefreshCw,
-                        contentDescription = "Reload Semester",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-        }
-    }
-
-    if (showSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-        val semIdRegex = remember { Regex("(\\d{4})(\\d{2})") }
-        fun extractYear(id: String): String {
-            val m = semIdRegex.find(id)
-            return if (m != null) "${m.groupValues[1]}-${m.groupValues[2]}" else "Other"
-        }
-
-        val groupedSemesters = remember(availableSemesters) {
-            availableSemesters.groupBy { extractYear(it.id) }.toSortedMap(compareByDescending { it })
-        }
-        val yearTabs = groupedSemesters.keys.toList()
-        var selectedYearTab by remember(selectedSemId, yearTabs) {
-            mutableStateOf(extractYear(selectedSemId).takeIf { yearTabs.contains(it) } ?: yearTabs.firstOrNull() ?: "")
-        }
-
-        ModalBottomSheet(
-            onDismissRequest = { showSheet = false },
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.65f)) {
-                Text(
-                    text = "Select Semester",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Black,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 14.dp)
-                )
-
-                if (yearTabs.size > 1) {
-                    ScrollableTabRow(
-                        selectedTabIndex = yearTabs.indexOf(selectedYearTab).coerceAtLeast(0),
-                        containerColor = Color.Transparent,
-                        edgePadding = 24.dp,
-                        divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)) }
-                    ) {
-                        yearTabs.forEach { year ->
-                            Tab(
-                                selected = year == selectedYearTab,
-                                onClick = { selectedYearTab = year },
-                                text = {
-                                    Text(
-                                        text = year,
-                                        fontWeight = if (year == selectedYearTab) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (year == selectedYearTab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            )
-                        }
-                    }
-                }
-
-                val semsInYear = groupedSemesters[selectedYearTab] ?: availableSemesters
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(vertical = 8.dp)
-                ) {
-                    items(semsInYear) { option ->
-                        val isSelected = option.id == selectedSemId
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onSemesterSelected(option)
-                                    showSheet = false
-                                }
-                                .padding(horizontal = 24.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = option.name,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                fontSize = 15.sp,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Lucide.Check,
-                                    contentDescription = "Selected",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
