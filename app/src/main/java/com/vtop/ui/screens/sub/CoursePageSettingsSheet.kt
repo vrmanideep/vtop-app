@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -23,6 +24,9 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.pullrefresh.PullRefreshIndicator
+import androidx.compose.material.pullrefresh.pullRefresh
+import androidx.compose.material.pullrefresh.rememberPullRefreshState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -51,7 +55,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterialApi::class)
 @Composable
 fun CoursePageSettingsSheet(
     vtopClient: VtopClient?,
@@ -69,7 +73,6 @@ fun CoursePageSettingsSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-
 
     var saveToDisk by remember { mutableStateOf(CourseFileManager.isSaveToDiskEnabled(context)) }
     var folderSizeLabel by remember { mutableStateOf("") }
@@ -116,6 +119,7 @@ fun CoursePageSettingsSheet(
     var isLoadingPicker by remember { mutableStateOf(false) }
 
     BackHandler(enabled = editingCourseConfig == null && !showDeletedFilesDialog && !showForgottenFilesView) { onDismiss() }
+
     // Custom Class ID state (Dev Options)
     var customClassIdInput by remember { mutableStateOf("") }
     var isAddingCustomClass by remember { mutableStateOf(false) }
@@ -123,6 +127,13 @@ fun CoursePageSettingsSheet(
 
     // Interval input text
     var intervalText by remember { mutableStateOf(settings.intervalHours.toString()) }
+
+    val trackedSemIds = remember(settings.activeSemId, settings.extraSemIds) {
+        (listOf(settings.activeSemId) + settings.extraSemIds).filter { it.isNotBlank() }.distinct()
+    }
+
+    val missingRegisteredFaculty = remember { mutableStateMapOf<String, Boolean>() }
+    val resolvedRegLabelByKey = remember { mutableStateMapOf<String, String>() }
 
     fun persistSettings(updated: AutoDownloadSettings) {
         val prev = settings
@@ -140,6 +151,68 @@ fun CoursePageSettingsSheet(
             onSettingsChanged(updated)
         }
     }
+
+    var isRefreshingSettings by remember { mutableStateOf(false) }
+
+    fun refreshSettingsView() {
+        if (isRefreshingSettings) return
+        scope.launch {
+            isRefreshingSettings = true
+            try {
+                settings = CourseAutoDownloadConfig.load(context)
+                intervalText = settings.intervalHours.toString()
+                saveToDisk = CourseFileManager.isSaveToDiskEnabled(context)
+                autoOpenFiles = CourseFileManager.isAutoOpenEnabled(context)
+                if (saveToDisk) {
+                    val bytes = withContext(Dispatchers.IO) {
+                        CourseFileManager.computeCourseFilesFolderSizeBytes(context)
+                    }
+                    folderSizeLabel = CourseFileManager.formatFileSize(bytes)
+                }
+                if (saveToDisk && settings.enabled && vtopClient != null) {
+                    missingRegisteredFaculty.clear()
+                    resolvedRegLabelByKey.clear()
+                    trackedSemIds.forEach { semId ->
+                        val html = withContext(Dispatchers.IO) {
+                            vtopClient.fetchCoursesForCoursePageRawHtml(semId)
+                        }
+                        val parsed: List<GroupedCourseOption> =
+                            html?.let { CoursePageParser.parseCourseOptions(it) } ?: emptyList()
+                        if (parsed.isNotEmpty()) {
+                            val existingByKey = settings.courseConfigs.associateBy { it.configKey }
+                            val mergedForSem = mutableListOf<AutoDownloadCourseConfig>()
+                            for (group in parsed) {
+                                for (opt in group.types) {
+                                    val key = "${semId}_${group.courseCode}_${opt.courseType.trim().uppercase()}"
+                                    val existing = existingByKey[key]
+                                    mergedForSem.add(
+                                        existing ?: AutoDownloadCourseConfig(
+                                            semId = semId,
+                                            courseCode = group.courseCode,
+                                            courseTitle = group.courseTitle,
+                                            courseType = opt.courseType,
+                                            defaultClassId = opt.classId,
+                                            enabled = true,
+                                            faculties = emptyList()
+                                        )
+                                    )
+                                }
+                            }
+                            val otherSemConfigs = settings.courseConfigs.filter { it.semId != semId }
+                            persistSettings(settings.copy(courseConfigs = otherSemConfigs + mergedForSem))
+                        }
+                    }
+                }
+            } finally {
+                isRefreshingSettings = false
+            }
+        }
+    }
+
+    val settingsPullRefreshState = rememberPullRefreshState(
+        refreshing = isRefreshingSettings,
+        onRefresh = { refreshSettingsView() }
+    )
 
     fun syncCoursesForSemester(semId: String) {
         if (vtopClient == null || semId.isBlank()) return
@@ -193,10 +266,6 @@ fun CoursePageSettingsSheet(
         MaterialTheme.colorScheme.surface
     }
 
-    val trackedSemIds = remember(settings.activeSemId, settings.extraSemIds) {
-        (listOf(settings.activeSemId) + settings.extraSemIds).filter { it.isNotBlank() }.distinct()
-    }
-
     val userClassIds = remember(timetable) {
         timetable?.scheduleMap?.values?.flatten()?.mapNotNull { it.classId?.trim() }?.toSet() ?: emptySet()
     }
@@ -228,9 +297,6 @@ fun CoursePageSettingsSheet(
             }
             ?: emptyMap()
     }
-
-    val missingRegisteredFaculty = remember { mutableStateMapOf<String, Boolean>() }
-    val resolvedRegLabelByKey = remember { mutableStateMapOf<String, String>() }
 
     // Check if registered faculty (by both slot and faculty name) exists on the course page
     LaunchedEffect(settings.enabled, settings.courseConfigs, vtopClient) {
@@ -578,6 +644,21 @@ fun CoursePageSettingsSheet(
         }
         val selectedCount = selectedKeys.values.count { it }
 
+        val deletedPullState = rememberPullRefreshState(
+            refreshing = isScanningDeleted,
+            onRefresh = {
+                if (!isScanningDeleted && !isRedownloadingDeleted) {
+                    isScanningDeleted = true
+                    scope.launch {
+                        deletedRecords = withContext(Dispatchers.IO) {
+                            com.vtop.sync.CourseAutoDownloadEngine.findDeletedRecords(context)
+                        }
+                        isScanningDeleted = false
+                    }
+                }
+            }
+        )
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -621,211 +702,223 @@ fun CoursePageSettingsSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
 
-            when {
-                isScanningDeleted -> {
-                    Box(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .pullRefresh(deletedPullState)
+            ) {
+                when {
+                    isScanningDeleted && deletedRecords.isEmpty() -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
                         ) {
-                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                            Text("Scanning disk for missing files...", fontSize = 13.sp)
-                        }
-                    }
-                }
-                isRedownloadingDeleted -> {
-                    Box(
-                        modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
-                            Text(
-                                text = redownloadProgress.ifBlank { "Re-downloading..." },
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-                deletedRecords.isEmpty() -> {
-                    Box(
-                        modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "All previously downloaded files are present on disk.",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                else -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(
-                            onClick = {
-                                val selectAll = selectedCount < deletedRecords.size
-                                deletedRecords.forEach { selectedKeys[it.key] = selectAll }
-                            },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = if (selectedCount < deletedRecords.size) "Select All" else "Deselect All",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Text(
-                            text = "$selectedCount selected",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    val groupedDeletedBySem = remember(deletedRecords, settings.courseConfigs, defaultRegInfoByClassId) {
-                        deletedRecords
-                            .map { rec ->
-                                val cfgMatch = settings.courseConfigs.firstOrNull { cfg ->
-                                    cfg.defaultClassId.equals(rec.classId, ignoreCase = true) ||
-                                            cfg.faculties.any { it.classId.equals(rec.classId, ignoreCase = true) }
-                                }
-                                val facMatch = cfgMatch?.faculties?.firstOrNull {
-                                    it.classId.equals(rec.classId, ignoreCase = true)
-                                }
-                                val (regSlot, regFac) = defaultRegInfoByClassId[rec.classId.trim()] ?: ("" to "")
-                                val semId = rec.semSubId.ifBlank { cfgMatch?.semId ?: "" }
-                                val slot = facMatch?.slot?.ifBlank { regSlot } ?: regSlot
-                                val fac = facMatch?.facultyName?.ifBlank { regFac } ?: regFac
-                                Triple(rec, semId, slot to fac)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                                Text("Scanning disk for missing files...", fontSize = 13.sp)
                             }
-                            .sortedWith(
-                                compareByDescending<Triple<DownloadedFileRecord, String, Pair<String, String>>> { it.second }
-                                    .thenBy { it.first.courseCode.uppercase() }
-                                    .thenBy { if (formatSettingsTypeLabel(it.first.courseType) == "Theory") 0 else 1 }
-                                    .thenBy { it.first.courseType.uppercase() }
-                                    .thenBy { it.third.first.uppercase() }
-                                    .thenBy { it.third.second.uppercase() }
-                                    .thenBy { it.first.fileName.lowercase() }
-                            )
-                            .groupBy { it.second.ifBlank { "Other" } }
+                        }
                     }
-
-                    LazyColumn(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        groupedDeletedBySem.forEach { (semId, semEntries) ->
-                            val semName = semesters.find { it.id == semId }?.name ?: semId
-                            item(key = "del_sem_$semId") {
+                    isRedownloadingDeleted -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize().padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
                                 Text(
-                                    text = semName.uppercase(),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    letterSpacing = 0.8.sp,
-                                    modifier = Modifier.padding(top = 4.dp)
+                                    text = redownloadProgress.ifBlank { "Re-downloading..." },
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                    deletedRecords.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "All previously downloaded files are present on disk.",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    else -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        val selectAll = selectedCount < deletedRecords.size
+                                        deletedRecords.forEach { selectedKeys[it.key] = selectAll }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = if (selectedCount < deletedRecords.size) "Select All" else "Deselect All",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    text = "$selectedCount selected",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
 
-                            val byCourse = semEntries.groupBy { it.first.courseCode.ifBlank { "Other" } }
-                            byCourse.forEach { (courseCode, courseEntries) ->
-                                val courseTitle = courseEntries.firstOrNull { it.first.courseTitle.isNotBlank() }?.first?.courseTitle ?: ""
-                                item(key = "del_course_${semId}_$courseCode") {
-                                    Card(
-                                        colors = CardDefaults.cardColors(containerColor = containerBg),
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(14.dp),
-                                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            Column {
-                                                Text(
-                                                    text = courseCode,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Black,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                                if (courseTitle.isNotBlank()) {
-                                                    Text(
-                                                        text = courseTitle,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                            }
+                            val groupedDeletedBySem = remember(deletedRecords, settings.courseConfigs, defaultRegInfoByClassId) {
+                                deletedRecords
+                                    .map { rec ->
+                                        val cfgMatch = settings.courseConfigs.firstOrNull { cfg ->
+                                            cfg.defaultClassId.equals(rec.classId, ignoreCase = true) ||
+                                                    cfg.faculties.any { it.classId.equals(rec.classId, ignoreCase = true) }
+                                        }
+                                        val facMatch = cfgMatch?.faculties?.firstOrNull {
+                                            it.classId.equals(rec.classId, ignoreCase = true)
+                                        }
+                                        val (regSlot, regFac) = defaultRegInfoByClassId[rec.classId.trim()] ?: ("" to "")
+                                        val semId = rec.semSubId.ifBlank { cfgMatch?.semId ?: "" }
+                                        val slot = facMatch?.slot?.ifBlank { regSlot } ?: regSlot
+                                        val fac = facMatch?.facultyName?.ifBlank { regFac } ?: regFac
+                                        Triple(rec, semId, slot to fac)
+                                    }
+                                    .sortedWith(
+                                        compareByDescending<Triple<DownloadedFileRecord, String, Pair<String, String>>> { it.second }
+                                            .thenBy { it.first.courseCode.uppercase() }
+                                            .thenBy { if (formatSettingsTypeLabel(it.first.courseType) == "Theory") 0 else 1 }
+                                            .thenBy { it.first.courseType.uppercase() }
+                                            .thenBy { it.third.first.uppercase() }
+                                            .thenBy { it.third.second.uppercase() }
+                                            .thenBy { it.first.fileName.lowercase() }
+                                    )
+                                    .groupBy { it.second.ifBlank { "Other" } }
+                            }
 
-                                            val byType = courseEntries.groupBy { formatSettingsTypeLabel(it.first.courseType) }
-                                            byType.forEach { (typeLabel, typeEntries) ->
-                                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
-                                                Text(
-                                                    text = typeLabel.uppercase(),
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Black,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    letterSpacing = 0.8.sp
-                                                )
+                            LazyColumn(
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                groupedDeletedBySem.forEach { (semId, semEntries) ->
+                                    val semName = semesters.find { it.id == semId }?.name ?: semId
+                                    item(key = "del_sem_$semId") {
+                                        Text(
+                                            text = semName.uppercase(),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            letterSpacing = 0.8.sp,
+                                            modifier = Modifier.padding(top = 4.dp)
+                                        )
+                                    }
 
-                                                val bySlotFac = typeEntries.groupBy { it.third }
-                                                bySlotFac.forEach { (slotFac, facEntries) ->
-                                                    val (slot, faculty) = slotFac
-                                                    val slotFacHeader = listOf(slot, faculty)
-                                                        .filter { it.isNotBlank() }
-                                                        .joinToString(" · ")
-
-                                                    if (slotFacHeader.isNotBlank()) {
+                                    val byCourse = semEntries.groupBy { it.first.courseCode.ifBlank { "Other" } }
+                                    byCourse.forEach { (courseCode, courseEntries) ->
+                                        val courseTitle = courseEntries.firstOrNull { it.first.courseTitle.isNotBlank() }?.first?.courseTitle ?: ""
+                                        item(key = "del_course_${semId}_$courseCode") {
+                                            Card(
+                                                colors = CardDefaults.cardColors(containerColor = containerBg),
+                                                shape = RoundedCornerShape(12.dp),
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(14.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    Column {
                                                         Text(
-                                                            text = slotFacHeader,
-                                                            fontSize = 11.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = MaterialTheme.colorScheme.onSurface
+                                                            text = courseCode,
+                                                            fontSize = 13.sp,
+                                                            fontWeight = FontWeight.Black,
+                                                            color = MaterialTheme.colorScheme.primary
                                                         )
+                                                        if (courseTitle.isNotBlank()) {
+                                                            Text(
+                                                                text = courseTitle,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = MaterialTheme.colorScheme.onSurface,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
                                                     }
 
-                                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                        facEntries.forEach { (rec, _, _) ->
-                                                            val checked = selectedKeys[rec.key] == true
-                                                            Row(
-                                                                modifier = Modifier
-                                                                    .fillMaxWidth()
-                                                                    .clip(RoundedCornerShape(8.dp))
-                                                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-                                                                    .clickable { selectedKeys[rec.key] = !checked }
-                                                                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                                                                verticalAlignment = Alignment.CenterVertically
-                                                            ) {
-                                                                Checkbox(
-                                                                    checked = checked,
-                                                                    onCheckedChange = { selectedKeys[rec.key] = it }
-                                                                )
-                                                                Spacer(Modifier.width(4.dp))
+                                                    val byType = courseEntries.groupBy { formatSettingsTypeLabel(it.first.courseType) }
+                                                    byType.forEach { (typeLabel, typeEntries) ->
+                                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+                                                        Text(
+                                                            text = typeLabel.uppercase(),
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Black,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            letterSpacing = 0.8.sp
+                                                        )
+
+                                                        val bySlotFac = typeEntries.groupBy { it.third }
+                                                        bySlotFac.forEach { (slotFac, facEntries) ->
+                                                            val (slot, faculty) = slotFac
+                                                            val slotFacHeader = listOf(slot, faculty)
+                                                                .filter { it.isNotBlank() }
+                                                                .joinToString(" · ")
+
+                                                            if (slotFacHeader.isNotBlank()) {
                                                                 Text(
-                                                                    text = rec.fileName,
-                                                                    fontSize = 12.sp,
-                                                                    fontWeight = FontWeight.SemiBold,
-                                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                                    modifier = Modifier.weight(1f)
+                                                                    text = slotFacHeader,
+                                                                    fontSize = 11.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = MaterialTheme.colorScheme.onSurface
                                                                 )
+                                                            }
+
+                                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                                facEntries.forEach { (rec, _, _) ->
+                                                                    val checked = selectedKeys[rec.key] == true
+                                                                    Row(
+                                                                        modifier = Modifier
+                                                                            .fillMaxWidth()
+                                                                            .clip(RoundedCornerShape(8.dp))
+                                                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                                                                            .clickable { selectedKeys[rec.key] = !checked }
+                                                                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                                                                        verticalAlignment = Alignment.CenterVertically
+                                                                    ) {
+                                                                        Checkbox(
+                                                                            checked = checked,
+                                                                            onCheckedChange = { selectedKeys[rec.key] = it }
+                                                                        )
+                                                                        Spacer(Modifier.width(4.dp))
+                                                                        Text(
+                                                                            text = rec.fileName,
+                                                                            fontSize = 12.sp,
+                                                                            fontWeight = FontWeight.SemiBold,
+                                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                                            modifier = Modifier.weight(1f)
+                                                                        )
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -835,92 +928,100 @@ fun CoursePageSettingsSheet(
                                     }
                                 }
                             }
-                        }
-                    }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            enabled = selectedCount > 0,
-                            onClick = {
-                                val toForgetRecords = deletedRecords.filter { selectedKeys[it.key] == true }
-                                val toForgetKeys = toForgetRecords.map { it.key }
-                                val metaToSave = toForgetRecords.map { rec ->
-                                    val cfgMatch = settings.courseConfigs.firstOrNull { cfg ->
-                                        cfg.defaultClassId.equals(rec.classId, ignoreCase = true) ||
-                                                cfg.faculties.any { it.classId.equals(rec.classId, ignoreCase = true) }
-                                    }
-                                    val facMatch = cfgMatch?.faculties?.firstOrNull {
-                                        it.classId.equals(rec.classId, ignoreCase = true)
-                                    }
-                                    val (regSlot, regFac) = defaultRegInfoByClassId[rec.classId.trim()] ?: ("" to "")
-                                    ForgottenFileMeta(
-                                        key = rec.key,
-                                        semId = rec.semSubId.ifBlank { cfgMatch?.semId ?: "" },
-                                        courseCode = rec.courseCode.ifBlank { cfgMatch?.courseCode ?: "Unknown" },
-                                        courseTitle = rec.courseTitle.ifBlank { cfgMatch?.courseTitle ?: "" },
-                                        courseType = rec.courseType.ifBlank { cfgMatch?.courseType ?: "" },
-                                        slot = facMatch?.slot?.ifBlank { regSlot } ?: regSlot.ifBlank { "Unknown Slot" },
-                                        facultyName = facMatch?.facultyName?.ifBlank { regFac } ?: regFac.ifBlank { "Registered Faculty" },
-                                        lectureLabel = extractMaterialLabel(rec.key, rec.isSyllabus, rec.fileName),
-                                        fileName = rec.fileName
-                                    )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    enabled = selectedCount > 0,
+                                    onClick = {
+                                        val toForgetRecords = deletedRecords.filter { selectedKeys[it.key] == true }
+                                        val toForgetKeys = toForgetRecords.map { it.key }
+                                        val metaToSave = toForgetRecords.map { rec ->
+                                            val cfgMatch = settings.courseConfigs.firstOrNull { cfg ->
+                                                cfg.defaultClassId.equals(rec.classId, ignoreCase = true) ||
+                                                        cfg.faculties.any { it.classId.equals(rec.classId, ignoreCase = true) }
+                                            }
+                                            val facMatch = cfgMatch?.faculties?.firstOrNull {
+                                                it.classId.equals(rec.classId, ignoreCase = true)
+                                            }
+                                            val (regSlot, regFac) = defaultRegInfoByClassId[rec.classId.trim()] ?: ("" to "")
+                                            ForgottenFileMeta(
+                                                key = rec.key,
+                                                semId = rec.semSubId.ifBlank { cfgMatch?.semId ?: "" },
+                                                courseCode = rec.courseCode.ifBlank { cfgMatch?.courseCode ?: "Unknown" },
+                                                courseTitle = rec.courseTitle.ifBlank { cfgMatch?.courseTitle ?: "" },
+                                                courseType = rec.courseType.ifBlank { cfgMatch?.courseType ?: "" },
+                                                slot = facMatch?.slot?.ifBlank { regSlot } ?: regSlot.ifBlank { "Unknown Slot" },
+                                                facultyName = facMatch?.facultyName?.ifBlank { regFac } ?: regFac.ifBlank { "Registered Faculty" },
+                                                lectureLabel = extractMaterialLabel(rec.key, rec.isSyllabus, rec.fileName),
+                                                fileName = rec.fileName
+                                            )
+                                        }
+                                        CourseAutoDownloadConfig.saveForgottenMeta(context, metaToSave)
+                                        CourseAutoDownloadConfig.addForgottenKeys(context, toForgetKeys)
+                                        toForgetKeys.forEach { CourseFileManager.removeDownloadRecord(context, it) }
+                                        persistSettings(settings.copy(forgottenKeys = settings.forgottenKeys + toForgetKeys))
+                                        deletedRecords = deletedRecords.filter { it.key !in toForgetKeys }
+                                        Toast.makeText(context, "Forgot ${toForgetKeys.size} file${if (toForgetKeys.size == 1) "" else "s"}", Toast.LENGTH_SHORT).show()
+                                        if (deletedRecords.isEmpty()) showDeletedFilesDialog = false
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("Forget", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
                                 }
-                                CourseAutoDownloadConfig.saveForgottenMeta(context, metaToSave)
-                                CourseAutoDownloadConfig.addForgottenKeys(context, toForgetKeys)
-                                toForgetKeys.forEach { CourseFileManager.removeDownloadRecord(context, it) }
-                                persistSettings(settings.copy(forgottenKeys = settings.forgottenKeys + toForgetKeys))
-                                deletedRecords = deletedRecords.filter { it.key !in toForgetKeys }
-                                Toast.makeText(context, "Forgot ${toForgetKeys.size} file${if (toForgetKeys.size == 1) "" else "s"}", Toast.LENGTH_SHORT).show()
-                                if (deletedRecords.isEmpty()) showDeletedFilesDialog = false
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Forget", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
-                        }
-                        Button(
-                            enabled = selectedCount > 0,
-                            onClick = {
-                                if (vtopClient == null) {
-                                    Toast.makeText(context, "Session expired. Sync first.", Toast.LENGTH_SHORT).show()
-                                    return@Button
+                                Button(
+                                    enabled = selectedCount > 0,
+                                    onClick = {
+                                        if (vtopClient == null) {
+                                            Toast.makeText(context, "Session expired. Sync first.", Toast.LENGTH_SHORT).show()
+                                            return@Button
+                                        }
+                                        val targets = deletedRecords.filter { selectedKeys[it.key] == true }
+                                        scope.launch {
+                                            isRedownloadingDeleted = true
+                                            val (ok, fail) = com.vtop.sync.CourseAutoDownloadEngine.redownloadSelectedRecords(
+                                                context = context,
+                                                client = vtopClient,
+                                                records = targets,
+                                                onProgress = { redownloadProgress = it }
+                                            )
+                                            isRedownloadingDeleted = false
+                                            redownloadProgress = ""
+                                            Toast.makeText(
+                                                context,
+                                                if (fail == 0) "Re-downloaded $ok file${if (ok == 1) "" else "s"}"
+                                                else "Re-downloaded $ok · $fail failed",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            deletedRecords = withContext(Dispatchers.IO) {
+                                                com.vtop.sync.CourseAutoDownloadEngine.findDeletedRecords(context)
+                                            }
+                                            if (deletedRecords.isEmpty()) showDeletedFilesDialog = false
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("Re-download ($selectedCount)", fontWeight = FontWeight.Bold)
                                 }
-                                val targets = deletedRecords.filter { selectedKeys[it.key] == true }
-                                scope.launch {
-                                    isRedownloadingDeleted = true
-                                    val (ok, fail) = com.vtop.sync.CourseAutoDownloadEngine.redownloadSelectedRecords(
-                                        context = context,
-                                        client = vtopClient,
-                                        records = targets,
-                                        onProgress = { redownloadProgress = it }
-                                    )
-                                    isRedownloadingDeleted = false
-                                    redownloadProgress = ""
-                                    Toast.makeText(
-                                        context,
-                                        if (fail == 0) "Re-downloaded $ok file${if (ok == 1) "" else "s"}"
-                                        else "Re-downloaded $ok · $fail failed",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    deletedRecords = withContext(Dispatchers.IO) {
-                                        com.vtop.sync.CourseAutoDownloadEngine.findDeletedRecords(context)
-                                    }
-                                    if (deletedRecords.isEmpty()) showDeletedFilesDialog = false
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Re-download ($selectedCount)", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
+
+                PullRefreshIndicator(
+                    refreshing = isScanningDeleted,
+                    state = deletedPullState,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    backgroundColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.primary
+                )
             }
         }
         return
@@ -934,7 +1035,6 @@ fun CoursePageSettingsSheet(
             CourseAutoDownloadConfig.loadForgottenMeta(context)
         }
 
-        // Resolve metadata for every forgotten key (with fallback for legacy keys)
         val resolvedItems = remember(settings.forgottenKeys, savedMeta, settings.courseConfigs, defaultRegInfoByClassId) {
             settings.forgottenKeys.map { key ->
                 savedMeta[key] ?: buildFallbackForgottenMeta(
@@ -945,7 +1045,6 @@ fun CoursePageSettingsSheet(
             }
         }
 
-        // Sort: Semester (newest first) -> Course -> Course Type (Theory before Lab) -> Slot -> Faculty -> Date/Lecture
         val groupedBySemester = remember(resolvedItems) {
             resolvedItems
                 .sortedWith(
@@ -1169,6 +1268,7 @@ fun CoursePageSettingsSheet(
         return
     }
 
+    // --- MAIN SETTINGS SCREEN ---
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1198,796 +1298,803 @@ fun CoursePageSettingsSheet(
             )
         }
 
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .weight(1f)
+                .fillMaxWidth()
+                .pullRefresh(settingsPullRefreshState)
         ) {
-            // --- 1. SAVE TO DISK CARD ---
-            Card(
-                colors = CardDefaults.cardColors(containerColor = containerBg),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
-                modifier = Modifier.fillMaxWidth()
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 36.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Column {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Save downloaded course files to disk",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = if (saveToDisk) "Saved to Downloads/vtop_course_files" else "Saved to temporary cache (auto-clears)",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = saveToDisk,
-                            onCheckedChange = { enabled ->
-                                if (!enabled && settings.enabled) {
-                                    showDisableDiskWarning = true
-                                } else {
-                                    saveToDisk = enabled
-                                    CourseFileManager.setSaveToDiskEnabled(context, enabled)
-                                }
-                            }
-                        )
-                    }
-
-                    if (saveToDisk) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+                // --- 1. SAVE TO DISK CARD ---
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = containerBg),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { CourseFileManager.openDownloadsFolder(context) }
                                 .padding(16.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Open course files folder",
+                                    text = "Save downloaded course files to disk",
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = if (folderSizeLabel.isNotBlank()) {
-                                        "Downloads/vtop_course_files · $folderSizeLabel"
-                                    } else {
-                                        "Downloads/vtop_course_files"
-                                    },
+                                    text = if (saveToDisk) "Saved to Downloads/vtop_course_files" else "Saved to temporary cache (auto-clears)",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Text(
-                                text = "Open",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Auto-open files on download",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "Automatically open files once download finishes",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = autoOpenFiles,
-                            onCheckedChange = { enabled ->
-                                autoOpenFiles = enabled
-                                CourseFileManager.setAutoOpenEnabled(context, enabled)
-                            }
-                        )
-                    }
-                }
-            }
-
-            // --- 2. AUTO-DOWNLOAD CARD ---
-            Card(
-                colors = CardDefaults.cardColors(containerColor = containerBg),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize()
-                    .alpha(if (saveToDisk) 1f else 0.5f)
-            ) {
-                Column {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                if (!saveToDisk) {
-                                    Toast.makeText(context, "Turn on \"Save downloaded course files to disk\" first", Toast.LENGTH_SHORT).show()
-                                } else if (settings.enabled) {
-                                    isAutoDownloadExpanded = !isAutoDownloadExpanded
+                            Switch(
+                                checked = saveToDisk,
+                                onCheckedChange = { enabled ->
+                                    if (!enabled && settings.enabled) {
+                                        showDisableDiskWarning = true
+                                    } else {
+                                        saveToDisk = enabled
+                                        CourseFileManager.setSaveToDiskEnabled(context, enabled)
+                                    }
                                 }
-                            }
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Auto-download course files",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = if (!saveToDisk) "Requires saving files to disk"
-                                else "Automatically download new materials from selected faculties",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Switch(
-                            checked = settings.enabled && saveToDisk,
-                            onCheckedChange = { enabled ->
-                                if (!saveToDisk) {
-                                    Toast.makeText(context, "Turn on \"Save downloaded course files to disk\" first", Toast.LENGTH_SHORT).show()
-                                    return@Switch
-                                }
-                                persistSettings(settings.copy(enabled = enabled))
-                                isAutoDownloadExpanded = enabled
-                            }
-                        )
-                    }
 
-                    if (saveToDisk && settings.enabled && isAutoDownloadExpanded) {
+                        if (saveToDisk) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { CourseFileManager.openDownloadsFolder(context) }
+                                    .padding(16.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Open course files folder",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = if (folderSizeLabel.isNotBlank()) {
+                                            "Downloads/vtop_course_files · $folderSizeLabel"
+                                        } else {
+                                            "Downloads/vtop_course_files"
+                                        },
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = "Open",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
-
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // --- SEMESTER DROPDOWN ---
-                            val activeSemName = semesters.find { it.id == settings.activeSemId }?.name
-                                ?: currentSem.name.ifBlank { settings.activeSemId }
-
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "SEMESTER",
+                                    text = "Auto-open files on download",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "Automatically open files once download finishes",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = autoOpenFiles,
+                                onCheckedChange = { enabled ->
+                                    autoOpenFiles = enabled
+                                    CourseFileManager.setAutoOpenEnabled(context, enabled)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // --- 2. AUTO-DOWNLOAD CARD ---
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = containerBg),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize()
+                        .alpha(if (saveToDisk) 1f else 0.5f)
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (!saveToDisk) {
+                                        Toast.makeText(context, "Turn on \"Save downloaded course files to disk\" first", Toast.LENGTH_SHORT).show()
+                                    } else if (settings.enabled) {
+                                        isAutoDownloadExpanded = !isAutoDownloadExpanded
+                                    }
+                                }
+                                .padding(16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto-download course files",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = if (!saveToDisk) "Requires saving files to disk"
+                                    else "Automatically download new materials from selected faculties",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = settings.enabled && saveToDisk,
+                                onCheckedChange = { enabled ->
+                                    if (!saveToDisk) {
+                                        Toast.makeText(context, "Turn on \"Save downloaded course files to disk\" first", Toast.LENGTH_SHORT).show()
+                                        return@Switch
+                                    }
+                                    persistSettings(settings.copy(enabled = enabled))
+                                    isAutoDownloadExpanded = enabled
+                                }
+                            )
+                        }
+
+                        if (saveToDisk && settings.enabled && isAutoDownloadExpanded) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                // --- SEMESTER DROPDOWN ---
+                                val activeSemName = semesters.find { it.id == settings.activeSemId }?.name
+                                    ?: currentSem.name.ifBlank { settings.activeSemId }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "SEMESTER",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        letterSpacing = 1.sp
+                                    )
+                                    Box {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                                .clickable { semDropdownExpanded = true }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = activeSemName,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                        DropdownMenu(
+                                            expanded = semDropdownExpanded,
+                                            onDismissRequest = { semDropdownExpanded = false },
+                                            modifier = Modifier.heightIn(max = 280.dp)
+                                        ) {
+                                            semesters.forEach { sem ->
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            sem.name,
+                                                            fontWeight = if (sem.id == settings.activeSemId) FontWeight.Bold else FontWeight.Normal,
+                                                            color = if (sem.id == settings.activeSemId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        semDropdownExpanded = false
+                                                        val cleanedExtras = settings.extraSemIds.filter { it != sem.id }
+                                                        persistSettings(settings.copy(activeSemId = sem.id, extraSemIds = cleanedExtras))
+                                                        syncCoursesForSemester(sem.id)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // --- SCHEDULE (INTERVAL + SPECIFIC TIMES) ---
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
+                                Text(
+                                    text = "SCHEDULE",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Black,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     letterSpacing = 1.sp
                                 )
-                                Box {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                                            .clickable { semDropdownExpanded = true }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = activeSemName,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                    }
-                                    DropdownMenu(
-                                        expanded = semDropdownExpanded,
-                                        onDismissRequest = { semDropdownExpanded = false },
-                                        modifier = Modifier.heightIn(max = 280.dp)
-                                    ) {
-                                        semesters.forEach { sem ->
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        sem.name,
-                                                        fontWeight = if (sem.id == settings.activeSemId) FontWeight.Bold else FontWeight.Normal,
-                                                        color = if (sem.id == settings.activeSemId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                                    )
-                                                },
-                                                onClick = {
-                                                    semDropdownExpanded = false
-                                                    val cleanedExtras = settings.extraSemIds.filter { it != sem.id }
-                                                    persistSettings(settings.copy(activeSemId = sem.id, extraSemIds = cleanedExtras))
-                                                    syncCoursesForSemester(sem.id)
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
 
-                            // --- SCHEDULE (INTERVAL + SPECIFIC TIMES) ---
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
-                            Text(
-                                text = "SCHEDULE",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Black,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                letterSpacing = 1.sp
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Every", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
-                                    OutlinedTextField(
-                                        value = intervalText,
-                                        onValueChange = { raw ->
-                                            val digits = raw.filter { it.isDigit() }.take(3)
-                                            intervalText = digits
-                                            digits.toIntOrNull()?.takeIf { it >= 1 }?.let { hrs ->
-                                                persistSettings(settings.copy(intervalHours = hrs))
-                                            }
-                                        },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        modifier = Modifier.width(68.dp),
-                                        shape = RoundedCornerShape(8.dp)
-                                    )
-                                    Text("hrs", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
-                                }
-                                Switch(
-                                    checked = settings.intervalEnabled,
-                                    onCheckedChange = { persistSettings(settings.copy(intervalEnabled = it)) }
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("At specific times", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                                    Text("Runs daily at chosen times", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Switch(
-                                    checked = settings.specificTimeEnabled,
-                                    onCheckedChange = { persistSettings(settings.copy(specificTimeEnabled = it)) }
-                                )
-                            }
-
-                            if (settings.specificTimeEnabled) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    settings.specificTimes.forEach { timeStr ->
-                                        InputChip(
-                                            selected = true,
-                                            onClick = {
-                                                persistSettings(settings.copy(specificTimes = settings.specificTimes - timeStr))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Every", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+                                        OutlinedTextField(
+                                            value = intervalText,
+                                            onValueChange = { raw ->
+                                                val digits = raw.filter { it.isDigit() }.take(3)
+                                                intervalText = digits
+                                                digits.toIntOrNull()?.takeIf { it >= 1 }?.let { hrs ->
+                                                    persistSettings(settings.copy(intervalHours = hrs))
+                                                }
                                             },
-                                            label = { Text(format24To12(timeStr), fontSize = 12.sp, fontWeight = FontWeight.Bold) },
-                                            trailingIcon = {
-                                                Icon(Icons.Default.Close, contentDescription = "Remove time", modifier = Modifier.size(14.dp))
-                                            }
+                                            singleLine = true,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            modifier = Modifier.width(68.dp),
+                                            shape = RoundedCornerShape(8.dp)
                                         )
+                                        Text("hrs", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
                                     }
-                                    AssistChip(
-                                        onClick = { showTimePickerDialog = true },
-                                        label = { Text("Add time", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
-                                        leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                                    Switch(
+                                        checked = settings.intervalEnabled,
+                                        onCheckedChange = { persistSettings(settings.copy(intervalEnabled = it)) }
                                     )
                                 }
-                            }
 
-                            // --- OPTIONS (WI-FI ONLY & RE-DOWNLOAD DELETED) ---
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Wi-Fi only", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                                    Text("Pause scheduled downloads on mobile data", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Switch(
-                                    checked = settings.wifiOnly,
-                                    onCheckedChange = { persistSettings(settings.copy(wifiOnly = it)) }
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Re-download deleted files", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                                    Text("Re-fetch missing files during auto-download", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Switch(
-                                    checked = settings.redownloadDeleted,
-                                    onCheckedChange = { persistSettings(settings.copy(redownloadDeleted = it)) }
-                                )
-                            }
-
-                            if (settings.forgottenKeys.isNotEmpty()) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                                        .clickable { showForgottenFilesView = true }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Forgotten files (${settings.forgottenKeys.size})",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = "Ignored by auto-download · Tap to restore",
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        Text("At specific times", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                                        Text("Runs daily at chosen times", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    Text(
-                                        text = "Manage",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
+                                    Switch(
+                                        checked = settings.specificTimeEnabled,
+                                        onCheckedChange = { persistSettings(settings.copy(specificTimeEnabled = it)) }
                                     )
                                 }
-                            }
 
-                            // --- ACTION BUTTONS (FULL WIDTH, NO TRUNCATION) ---
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (isRunningAutoDownload) {
-                                    OutlinedButton(
-                                        onClick = onCancelRun,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Text("Cancel", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
-                                    }
-                                } else {
-                                    Button(
-                                        onClick = onRunNow,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Text("Run Now", fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        showDeletedFilesDialog = true
-                                        isScanningDeleted = true
-                                        scope.launch {
-                                            deletedRecords = withContext(Dispatchers.IO) {
-                                                com.vtop.sync.CourseAutoDownloadEngine.findDeletedRecords(context)
-                                            }
-                                            isScanningDeleted = false
-                                        }
-                                        onCheckDeletedFiles()
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Text("Re-download Deleted Files Right Now", fontWeight = FontWeight.Bold)
-                                }
-                            }
-
-                            // Live progress or Last run status
-                            if (isRunningAutoDownload && runProgressText.isNotBlank()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                    Text(runProgressText, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                                }
-                            } else if (settings.lastRun.timestamp > 0L) {
-                                val timeFormatted = remember(settings.lastRun.timestamp) {
-                                    SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH).format(Date(settings.lastRun.timestamp))
-                                }
-                                Text(
-                                    text = "Last run: $timeFormatted · ${settings.lastRun.summary.ifBlank { "Completed" }}",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            // --- COURSES LIST (ACTIVE + EXTRA SEMESTERS) ---
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "COURSES",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    letterSpacing = 1.sp
-                                )
-                                if (isLoadingCourses) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                }
-                            }
-
-                            trackedSemIds.forEach { semId ->
-                                val isExtra = semId != settings.activeSemId
-                                val semName = semesters.find { it.id == semId }?.name ?: semId
-                                val semCourses = settings.courseConfigs.filter { it.semId == semId }
-
-                                if (isExtra) {
+                                if (settings.specificTimeEnabled) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(top = 6.dp),
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        settings.specificTimes.forEach { timeStr ->
+                                            InputChip(
+                                                selected = true,
+                                                onClick = {
+                                                    persistSettings(settings.copy(specificTimes = settings.specificTimes - timeStr))
+                                                },
+                                                label = { Text(format24To12(timeStr), fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                                                trailingIcon = {
+                                                    Icon(Icons.Default.Close, contentDescription = "Remove time", modifier = Modifier.size(14.dp))
+                                                }
+                                            )
+                                        }
+                                        AssistChip(
+                                            onClick = { showTimePickerDialog = true },
+                                            label = { Text("Add time", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                                            leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                                        )
+                                    }
+                                }
+
+                                // --- OPTIONS (WI-FI ONLY & RE-DOWNLOAD DELETED) ---
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Wi-Fi only", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                                        Text("Pause scheduled downloads on mobile data", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Switch(
+                                        checked = settings.wifiOnly,
+                                        onCheckedChange = { persistSettings(settings.copy(wifiOnly = it)) }
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Re-download deleted files", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                                        Text("Re-fetch missing files during auto-download", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Switch(
+                                        checked = settings.redownloadDeleted,
+                                        onCheckedChange = { persistSettings(settings.copy(redownloadDeleted = it)) }
+                                    )
+                                }
+
+                                if (settings.forgottenKeys.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                            .clickable { showForgottenFilesView = true }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Forgotten files (${settings.forgottenKeys.size})",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "Ignored by auto-download · Tap to restore",
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                         Text(
-                                            text = semName,
+                                            text = "Manage",
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.weight(1f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            color = MaterialTheme.colorScheme.primary
                                         )
-                                        IconButton(
-                                            onClick = {
-                                                persistSettings(
-                                                    settings.copy(
-                                                        extraSemIds = settings.extraSemIds - semId,
-                                                        courseConfigs = settings.courseConfigs.filter { it.semId != semId }
-                                                    )
-                                                )
-                                            },
-                                            modifier = Modifier.size(28.dp)
+                                    }
+                                }
+
+                                // --- ACTION BUTTONS (FULL WIDTH, NO TRUNCATION) ---
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (isRunningAutoDownload) {
+                                        OutlinedButton(
+                                            onClick = onCancelRun,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
                                         ) {
-                                            Icon(Icons.Default.DeleteOutline, contentDescription = "Remove semester", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                            Text("Cancel", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = onRunNow,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text("Run Now", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            showDeletedFilesDialog = true
+                                            isScanningDeleted = true
+                                            scope.launch {
+                                                deletedRecords = withContext(Dispatchers.IO) {
+                                                    com.vtop.sync.CourseAutoDownloadEngine.findDeletedRecords(context)
+                                                }
+                                                isScanningDeleted = false
+                                            }
+                                            onCheckDeletedFiles()
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Re-download Deleted Files Right Now", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+
+                                // Live progress or Last run status
+                                if (isRunningAutoDownload && runProgressText.isNotBlank()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                        Text(runProgressText, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                                    }
+                                } else if (settings.lastRun.timestamp > 0L) {
+                                    val timeFormatted = remember(settings.lastRun.timestamp) {
+                                        SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH).format(Date(settings.lastRun.timestamp))
+                                    }
+                                    Text(
+                                        text = "Last run: $timeFormatted · ${settings.lastRun.summary.ifBlank { "Completed" }}",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                // --- COURSES LIST (ACTIVE + EXTRA SEMESTERS) ---
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "COURSES",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        letterSpacing = 1.sp
+                                    )
+                                    if (isLoadingCourses) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    }
+                                }
+
+                                trackedSemIds.forEach { semId ->
+                                    val isExtra = semId != settings.activeSemId
+                                    val semName = semesters.find { it.id == semId }?.name ?: semId
+                                    val semCourses = settings.courseConfigs.filter { it.semId == semId }
+
+                                    if (isExtra) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 6.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = semName,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            IconButton(
+                                                onClick = {
+                                                    persistSettings(
+                                                        settings.copy(
+                                                            extraSemIds = settings.extraSemIds - semId,
+                                                            courseConfigs = settings.courseConfigs.filter { it.semId != semId }
+                                                        )
+                                                    )
+                                                },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(Icons.Default.DeleteOutline, contentDescription = "Remove semester", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
+
+                                    if (semCourses.isEmpty() && !isLoadingCourses) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("No courses loaded for this semester.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            TextButton(onClick = { syncCoursesForSemester(semId) }) {
+                                                Text("Load", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    } else {
+                                        val groupedSemCourses = semCourses.groupBy { it.courseCode }
+                                        groupedSemCourses.forEach { (courseCode, components) ->
+                                            val courseTitle = components.firstOrNull()?.courseTitle ?: ""
+                                            Card(
+                                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Column {
+                                                        Text(
+                                                            text = courseCode,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Black,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                        if (courseTitle.isNotBlank()) {
+                                                            Text(
+                                                                text = courseTitle,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = MaterialTheme.colorScheme.onSurface,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+
+                                                    components.forEachIndexed { idx, cfg ->
+                                                        if (idx > 0) {
+                                                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+                                                        }
+                                                        val regInfo = defaultRegInfoByClassId[cfg.defaultClassId.trim()]
+                                                        val regLabel = regInfo?.let { (slot, fac) ->
+                                                            listOf(slot, fac).filter { it.isNotBlank() }.joinToString(" - ")
+                                                        }?.takeIf { it.isNotBlank() }
+                                                            ?: resolvedRegLabelByKey[cfg.configKey]
+                                                        val isRegMissing = cfg.faculties.isEmpty() && missingRegisteredFaculty[cfg.configKey] == true
+
+                                                        val facSummary = when {
+                                                            cfg.faculties.isNotEmpty() ->
+                                                                cfg.faculties.joinToString("\n") { "${it.slot} - ${it.facultyName}" }
+                                                            isRegMissing ->
+                                                                "Please change the faculty — your registered faculty did not update the course page."
+                                                            else ->
+                                                                regLabel ?: "Default registered faculty"
+                                                        }
+
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = formatSettingsTypeLabel(cfg.courseType),
+                                                                    fontSize = 11.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = MaterialTheme.colorScheme.onSurface
+                                                                )
+                                                                Spacer(Modifier.height(2.dp))
+                                                                Row(
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                                ) {
+                                                                    Text(
+                                                                        text = facSummary,
+                                                                        fontSize = 11.sp,
+                                                                        color = if (isRegMissing) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                        lineHeight = 15.sp,
+                                                                        modifier = Modifier.weight(1f, fill = false)
+                                                                    )
+                                                                    IconButton(
+                                                                        onClick = {
+                                                                            if (vtopClient == null) {
+                                                                                Toast.makeText(context, "Session expired. Sync first.", Toast.LENGTH_SHORT).show()
+                                                                                return@IconButton
+                                                                            }
+                                                                            editingCourseConfig = cfg
+                                                                            scope.launch {
+                                                                                isLoadingPicker = true
+                                                                                val html = withContext(Dispatchers.IO) {
+                                                                                    vtopClient.fetchSlotSectionsRawHtml(cfg.semId, cfg.defaultClassId)
+                                                                                }
+                                                                                pickerSections = html?.let { CoursePageParser.parseSlotSections(it) } ?: emptyList()
+                                                                                isLoadingPicker = false
+                                                                            }
+                                                                        },
+                                                                        modifier = Modifier.size(26.dp)
+                                                                    ) {
+                                                                        Icon(
+                                                                            Icons.Default.Edit,
+                                                                            contentDescription = "Edit faculty",
+                                                                            tint = MaterialTheme.colorScheme.primary,
+                                                                            modifier = Modifier.size(15.dp)
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
+                                                            Spacer(Modifier.width(8.dp))
+                                                            Switch(
+                                                                checked = cfg.enabled,
+                                                                onCheckedChange = { checked ->
+                                                                    val updated = settings.courseConfigs.map {
+                                                                        if (it.configKey == cfg.configKey) it.copy(enabled = checked) else it
+                                                                    }
+                                                                    persistSettings(settings.copy(courseConfigs = updated))
+                                                                }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
 
-                                if (semCourses.isEmpty() && !isLoadingCourses) {
+                                // --- + ADD ANOTHER SEMESTER ---
+                                OutlinedButton(
+                                    onClick = { showAddSemDialog = true },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Add another semester", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+
+                                // --- SPECIFIC CLASS ID (DEV OPTIONS ONLY) ---
+                                if (isDevOptionsEnabled) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
+                                    Text(
+                                        text = "Wanna download from a specific Class ID?",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("No courses loaded for this semester.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        TextButton(onClick = { syncCoursesForSemester(semId) }) {
-                                            Text("Load", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        OutlinedTextField(
+                                            value = customClassIdInput,
+                                            onValueChange = {
+                                                customClassIdInput = it
+                                                customClassError = null
+                                            },
+                                            label = { Text("Class ID (e.g. AP2026272000416)", fontSize = 11.sp) },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        Button(
+                                            enabled = !isAddingCustomClass && customClassIdInput.isNotBlank(),
+                                            onClick = {
+                                                val trimmed = customClassIdInput.trim()
+                                                val semId = CoursePageParser.extractSemIdFromClassId(trimmed)
+                                                if (semId == null) {
+                                                    customClassError = "Invalid Class ID format."
+                                                    return@Button
+                                                }
+                                                if (vtopClient == null) {
+                                                    Toast.makeText(context, "Session expired. Sync first.", Toast.LENGTH_SHORT).show()
+                                                    return@Button
+                                                }
+                                                scope.launch {
+                                                    isAddingCustomClass = true
+                                                    customClassError = null
+                                                    val slotHtml = withContext(Dispatchers.IO) {
+                                                        vtopClient.fetchSlotSectionsRawHtml(semId, trimmed)
+                                                    }
+                                                    val parsedSlots = slotHtml?.let { CoursePageParser.parseSlotSections(it) } ?: emptyList()
+                                                    val matchedSec = parsedSlots.firstOrNull { it.classId.equals(trimmed, ignoreCase = true) }
+                                                    if (matchedSec == null) {
+                                                        customClassError = "The respective faculty did not update the course page. Please check VTOP."
+                                                    } else {
+                                                        val detailHtml = withContext(Dispatchers.IO) {
+                                                            vtopClient.fetchCourseDetailRawHtml(semId, matchedSec.erpId, matchedSec.classId)
+                                                        }
+                                                        val detail = detailHtml?.let { CoursePageParser.parseCourseDetail(it) }
+                                                        val newTarget = CustomClassIdTarget(
+                                                            semId = semId,
+                                                            classId = matchedSec.classId,
+                                                            erpId = matchedSec.erpId,
+                                                            facultyName = matchedSec.facultyName,
+                                                            slot = matchedSec.slot,
+                                                            courseCode = detail?.courseCode ?: matchedSec.courseCode,
+                                                            courseTitle = detail?.courseTitle ?: "",
+                                                            courseType = detail?.courseType ?: "",
+                                                            enabled = true
+                                                        )
+                                                        val deduped = settings.customClassTargets.filter { it.targetKey != newTarget.targetKey } + newTarget
+                                                        persistSettings(settings.copy(customClassTargets = deduped))
+                                                        customClassIdInput = ""
+                                                    }
+                                                    isAddingCustomClass = false
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            if (isAddingCustomClass) {
+                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                            } else {
+                                                Text("Add", fontWeight = FontWeight.Bold)
+                                            }
                                         }
                                     }
-                                } else {
-                                    val groupedSemCourses = semCourses.groupBy { it.courseCode }
-                                    groupedSemCourses.forEach { (courseCode, components) ->
-                                        val courseTitle = components.firstOrNull()?.courseTitle ?: ""
+
+                                    if (customClassError != null) {
+                                        Text(
+                                            text = customClassError!!,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+
+                                    settings.customClassTargets.forEach { target ->
                                         Card(
                                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
                                             shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Column(
+                                            Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Column {
+                                                Column(modifier = Modifier.weight(1f)) {
                                                     Text(
-                                                        text = courseCode,
+                                                        text = "${target.courseCode} · ${target.slot}",
                                                         fontSize = 12.sp,
                                                         fontWeight = FontWeight.Black,
                                                         color = MaterialTheme.colorScheme.primary
                                                     )
-                                                    if (courseTitle.isNotBlank()) {
-                                                        Text(
-                                                            text = courseTitle,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            color = MaterialTheme.colorScheme.onSurface,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
+                                                    Text(
+                                                        text = "${target.facultyName} (${target.classId})",
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
                                                 }
-
-                                                components.forEachIndexed { idx, cfg ->
-                                                    if (idx > 0) {
-                                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
-                                                    }
-                                                    val regInfo = defaultRegInfoByClassId[cfg.defaultClassId.trim()]
-                                                    val regLabel = regInfo?.let { (slot, fac) ->
-                                                        listOf(slot, fac).filter { it.isNotBlank() }.joinToString(" - ")
-                                                    }?.takeIf { it.isNotBlank() }
-                                                        ?: resolvedRegLabelByKey[cfg.configKey]
-                                                    val isRegMissing = cfg.faculties.isEmpty() && missingRegisteredFaculty[cfg.configKey] == true
-
-                                                    val facSummary = when {
-                                                        cfg.faculties.isNotEmpty() ->
-                                                            cfg.faculties.joinToString("\n") { "${it.slot} - ${it.facultyName}" }
-                                                        isRegMissing ->
-                                                            "Please change the faculty — your registered faculty did not update the course page."
-                                                        else ->
-                                                            regLabel ?: "Default registered faculty"
-                                                    }
-
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Column(modifier = Modifier.weight(1f)) {
-                                                            Text(
-                                                                text = formatSettingsTypeLabel(cfg.courseType),
-                                                                fontSize = 11.sp,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = MaterialTheme.colorScheme.onSurface
-                                                            )
-                                                            Spacer(Modifier.height(2.dp))
-                                                            Row(
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                            ) {
-                                                                Text(
-                                                                    text = facSummary,
-                                                                    fontSize = 11.sp,
-                                                                    color = if (isRegMissing) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                    lineHeight = 15.sp,
-                                                                    modifier = Modifier.weight(1f, fill = false)
-                                                                )
-                                                                IconButton(
-                                                                    onClick = {
-                                                                        if (vtopClient == null) {
-                                                                            Toast.makeText(context, "Session expired. Sync first.", Toast.LENGTH_SHORT).show()
-                                                                            return@IconButton
-                                                                        }
-                                                                        editingCourseConfig = cfg
-                                                                        scope.launch {
-                                                                            isLoadingPicker = true
-                                                                            val html = withContext(Dispatchers.IO) {
-                                                                                vtopClient.fetchSlotSectionsRawHtml(cfg.semId, cfg.defaultClassId)
-                                                                            }
-                                                                            pickerSections = html?.let { CoursePageParser.parseSlotSections(it) } ?: emptyList()
-                                                                            isLoadingPicker = false
-                                                                        }
-                                                                    },
-                                                                    modifier = Modifier.size(26.dp)
-                                                                ) {
-                                                                    Icon(
-                                                                        Icons.Default.Edit,
-                                                                        contentDescription = "Edit faculty",
-                                                                        tint = MaterialTheme.colorScheme.primary,
-                                                                        modifier = Modifier.size(15.dp)
-                                                                    )
-                                                                }
-                                                            }
+                                                IconButton(
+                                                    onClick = {
+                                                        persistSettings(
+                                                            settings.copy(customClassTargets = settings.customClassTargets.filter { it.targetKey != target.targetKey })
+                                                        )
+                                                    },
+                                                    modifier = Modifier.size(32.dp)
+                                                ) {
+                                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Remove Class ID", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                                }
+                                                Switch(
+                                                    checked = target.enabled,
+                                                    onCheckedChange = { checked ->
+                                                        val updated = settings.customClassTargets.map {
+                                                            if (it.targetKey == target.targetKey) it.copy(enabled = checked) else it
                                                         }
-                                                        Spacer(Modifier.width(8.dp))
-                                                        Switch(
-                                                            checked = cfg.enabled,
-                                                            onCheckedChange = { checked ->
-                                                                val updated = settings.courseConfigs.map {
-                                                                    if (it.configKey == cfg.configKey) it.copy(enabled = checked) else it
-                                                                }
-                                                                persistSettings(settings.copy(courseConfigs = updated))
-                                                            }
-                                                        )
+                                                        persistSettings(settings.copy(customClassTargets = updated))
                                                     }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // --- + ADD ANOTHER SEMESTER ---
-                            OutlinedButton(
-                                onClick = { showAddSemDialog = true },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Add another semester", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            }
-
-                            // --- SPECIFIC CLASS ID (DEV OPTIONS ONLY) ---
-                            if (isDevOptionsEnabled) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
-                                Text(
-                                    text = "Wanna download from a specific Class ID?",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedTextField(
-                                        value = customClassIdInput,
-                                        onValueChange = {
-                                            customClassIdInput = it
-                                            customClassError = null
-                                        },
-                                        label = { Text("Class ID (e.g. AP2026272000416)", fontSize = 11.sp) },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    Button(
-                                        enabled = !isAddingCustomClass && customClassIdInput.isNotBlank(),
-                                        onClick = {
-                                            val trimmed = customClassIdInput.trim()
-                                            val semId = CoursePageParser.extractSemIdFromClassId(trimmed)
-                                            if (semId == null) {
-                                                customClassError = "Invalid Class ID format."
-                                                return@Button
-                                            }
-                                            if (vtopClient == null) {
-                                                Toast.makeText(context, "Session expired. Sync first.", Toast.LENGTH_SHORT).show()
-                                                return@Button
-                                            }
-                                            scope.launch {
-                                                isAddingCustomClass = true
-                                                customClassError = null
-                                                val slotHtml = withContext(Dispatchers.IO) {
-                                                    vtopClient.fetchSlotSectionsRawHtml(semId, trimmed)
-                                                }
-                                                val parsedSlots = slotHtml?.let { CoursePageParser.parseSlotSections(it) } ?: emptyList()
-                                                val matchedSec = parsedSlots.firstOrNull { it.classId.equals(trimmed, ignoreCase = true) }
-                                                if (matchedSec == null) {
-                                                    customClassError = "The respective faculty did not update the course page. Please check VTOP."
-                                                } else {
-                                                    val detailHtml = withContext(Dispatchers.IO) {
-                                                        vtopClient.fetchCourseDetailRawHtml(semId, matchedSec.erpId, matchedSec.classId)
-                                                    }
-                                                    val detail = detailHtml?.let { CoursePageParser.parseCourseDetail(it) }
-                                                    val newTarget = CustomClassIdTarget(
-                                                        semId = semId,
-                                                        classId = matchedSec.classId,
-                                                        erpId = matchedSec.erpId,
-                                                        facultyName = matchedSec.facultyName,
-                                                        slot = matchedSec.slot,
-                                                        courseCode = detail?.courseCode ?: matchedSec.courseCode,
-                                                        courseTitle = detail?.courseTitle ?: "",
-                                                        courseType = detail?.courseType ?: "",
-                                                        enabled = true
-                                                    )
-                                                    val deduped = settings.customClassTargets.filter { it.targetKey != newTarget.targetKey } + newTarget
-                                                    persistSettings(settings.copy(customClassTargets = deduped))
-                                                    customClassIdInput = ""
-                                                }
-                                                isAddingCustomClass = false
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        if (isAddingCustomClass) {
-                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                                        } else {
-                                            Text("Add", fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                }
-
-                                if (customClassError != null) {
-                                    Text(
-                                        text = customClassError!!,
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.error
-                                    )
-                                }
-
-                                settings.customClassTargets.forEach { target ->
-                                    Card(
-                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "${target.courseCode} · ${target.slot}",
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Black,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                                Text(
-                                                    text = "${target.facultyName} (${target.classId})",
-                                                    fontSize = 11.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
-                                            IconButton(
-                                                onClick = {
-                                                    persistSettings(
-                                                        settings.copy(customClassTargets = settings.customClassTargets.filter { it.targetKey != target.targetKey })
-                                                    )
-                                                },
-                                                modifier = Modifier.size(32.dp)
-                                            ) {
-                                                Icon(Icons.Default.DeleteOutline, contentDescription = "Remove Class ID", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                                            }
-                                            Switch(
-                                                checked = target.enabled,
-                                                onCheckedChange = { checked ->
-                                                    val updated = settings.customClassTargets.map {
-                                                        if (it.targetKey == target.targetKey) it.copy(enabled = checked) else it
-                                                    }
-                                                    persistSettings(settings.copy(customClassTargets = updated))
-                                                }
-                                            )
                                         }
                                     }
                                 }
@@ -1996,6 +2103,14 @@ fun CoursePageSettingsSheet(
                     }
                 }
             }
+
+            PullRefreshIndicator(
+                refreshing = isRefreshingSettings,
+                state = settingsPullRefreshState,
+                modifier = Modifier.align(Alignment.TopCenter),
+                backgroundColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.primary
+            )
         }
     }
 
@@ -2120,7 +2235,6 @@ private fun extractMaterialLabel(key: String, isSyllabus: Boolean = false, fileN
     if (isSyllabus || key.startsWith("courseSyllabusDownload/", ignoreCase = true)) {
         return "Syllabus"
     }
-    // If we have the saved filename, extract real lecture number if present (e.g. "01_..." or "Lec01_...")
     if (fileName.isNotBlank()) {
         val lecMatch = Regex("^(?:Lec[_\\s-]?)?(\\d{1,3})[_\\s-]").find(fileName.trim())
         if (lecMatch != null) {
@@ -2128,7 +2242,6 @@ private fun extractMaterialLabel(key: String, isSyllabus: Boolean = false, fileN
             if (num != null) return "Lecture $num"
         }
     }
-    // Fallback from VTOP URL: downloadPdf/{sem}/{classId}/{typeId}/{date}
     val parts = key.split("/")
     if (parts.size >= 4 && parts[0].equals("downloadPdf", ignoreCase = true)) {
         val typeId = parts[3].trim()
@@ -2147,7 +2260,6 @@ private fun extractMaterialLabel(key: String, isSyllabus: Boolean = false, fileN
 
 private fun extractMaterialSortKey(key: String, label: String): String {
     if (label.equals("Syllabus", ignoreCase = true)) return "0000-00-00"
-    // Sort chronologically by dd-MM-yyyy date in the key if present
     val dateMatch = Regex("(\\d{2})-(\\d{2})-(\\d{4})").find(key)
     if (dateMatch != null) {
         val (dd, mm, yyyy) = dateMatch.destructured

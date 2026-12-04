@@ -12,9 +12,13 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.ClickableText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -24,6 +28,9 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.pullrefresh.PullRefreshIndicator
+import androidx.compose.material.pullrefresh.pullRefresh
+import androidx.compose.material.pullrefresh.rememberPullRefreshState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -33,14 +40,13 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.foundation.text.ClickableText
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,6 +57,7 @@ import com.composables.icons.lucide.Lucide
 import com.vtop.logic.CoursePageParser
 import com.vtop.models.*
 import com.vtop.network.VtopClient
+import com.vtop.ui.components.InlineSemesterPicker
 import com.vtop.utils.CourseFileManager
 import com.vtop.utils.NotificationHelper
 import com.vtop.utils.Vault
@@ -61,7 +68,7 @@ import java.io.File
 
 private enum class CoursePageStep { COURSES, SECTIONS, DETAIL }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterialApi::class)
 @Composable
 fun CoursePageScreen(
     vtopClient: VtopClient?,
@@ -74,6 +81,7 @@ fun CoursePageScreen(
 
     var step by remember { mutableStateOf(CoursePageStep.COURSES) }
     var isLoading by remember { mutableStateOf(false) }
+    var isRefreshing by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     // Local semester state (never touches global Vault semester)
@@ -82,11 +90,11 @@ fun CoursePageScreen(
         val saved = Vault.getSelectedSemester(context)
         mutableStateOf(SemesterOption(saved[0] ?: "", saved[1] ?: "Select Semester"))
     }
-    var semDropdownExpanded by remember { mutableStateOf(false) }
 
     var groupedCourses by remember { mutableStateOf<List<GroupedCourseOption>>(emptyList()) }
     var sections by remember { mutableStateOf<List<CourseSection>>(emptyList()) }
     var activeTargetClassId by remember { mutableStateOf("") }
+    var activeDetailErpId by remember { mutableStateOf("") }
     var courseDetail by remember { mutableStateOf<CourseDetailData?>(null) }
 
     // Direct lookup inputs
@@ -123,29 +131,31 @@ fun CoursePageScreen(
         timetable?.scheduleMap?.values?.flatten()?.mapNotNull { it.classId?.trim() }?.toSet() ?: emptySet()
     }
 
-    fun loadCoursesForSem(semId: String) {
+    fun loadCoursesForSem(semId: String, fromPtr: Boolean = false) {
         if (vtopClient == null || semId.isBlank()) return
         scope.launch {
-            isLoading = true
+            if (fromPtr) isRefreshing = true else isLoading = true
             errorMsg = null
             val html = withContext(Dispatchers.IO) { vtopClient.fetchCoursesForCoursePageRawHtml(semId) }
             if (html != null) {
                 groupedCourses = CoursePageParser.parseCourseOptions(html)
             } else {
                 errorMsg = "Session expired or failed to load courses."
+                if (fromPtr) Toast.makeText(context, errorMsg, Toast.LENGTH_SHORT).show()
             }
             isLoading = false
+            isRefreshing = false
         }
     }
 
-    fun loadSections(semId: String, classId: String) {
+    fun loadSections(semId: String, classId: String, fromPtr: Boolean = false) {
         if (vtopClient == null) {
             Toast.makeText(context, "Session expired. Sync first.", Toast.LENGTH_SHORT).show()
             return
         }
         focusManager.clearFocus()
         scope.launch {
-            isLoading = true
+            if (fromPtr) isRefreshing = true else isLoading = true
             errorMsg = null
             activeTargetClassId = classId.trim()
             val html = withContext(Dispatchers.IO) { vtopClient.fetchSlotSectionsRawHtml(semId, classId.trim()) }
@@ -157,29 +167,90 @@ fun CoursePageScreen(
                 Toast.makeText(context, "No faculty/sections found for $classId", Toast.LENGTH_SHORT).show()
             }
             isLoading = false
+            isRefreshing = false
         }
     }
 
-    fun loadDetail(semId: String, erpId: String, classId: String) {
+    fun loadDetail(semId: String, erpId: String, classId: String, fromPtr: Boolean = false) {
         if (vtopClient == null) {
             Toast.makeText(context, "Session expired. Sync first.", Toast.LENGTH_SHORT).show()
             return
         }
         focusManager.clearFocus()
         scope.launch {
-            isLoading = true
+            if (fromPtr) isRefreshing = true else isLoading = true
             errorMsg = null
-            val html = withContext(Dispatchers.IO) { vtopClient.fetchCourseDetailRawHtml(semId, erpId.trim(), classId.trim()) }
+            val cleanErpId = erpId.trim()
+            val cleanClassId = classId.trim()
+            val html = withContext(Dispatchers.IO) { vtopClient.fetchCourseDetailRawHtml(semId, cleanErpId, cleanClassId) }
             val parsed = html?.let { CoursePageParser.parseCourseDetail(it) }
             if (parsed != null) {
+                activeDetailErpId = cleanErpId
                 courseDetail = parsed
+                refreshDownloadTick++
                 step = CoursePageStep.DETAIL
             } else {
                 Toast.makeText(context, "Failed to load course details.", Toast.LENGTH_SHORT).show()
             }
             isLoading = false
+            isRefreshing = false
         }
     }
+
+    fun refreshCurrentView() {
+        if (isLoading || isRefreshing) return
+        if (vtopClient == null) {
+            Toast.makeText(context, "Session expired. Sync first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        when (step) {
+            CoursePageStep.COURSES -> {
+                if (semesters.isEmpty()) {
+                    scope.launch {
+                        isRefreshing = true
+                        val semHtml = withContext(Dispatchers.IO) { vtopClient.fetchCoursePageSemestersRawHtml() }
+                        if (semHtml != null) {
+                            semesters = CoursePageParser.parseSemesters(semHtml)
+                            val match = semesters.find { it.id == selectedSem.id } ?: semesters.firstOrNull()
+                            if (match != null) {
+                                selectedSem = match
+                                loadCoursesForSem(match.id, fromPtr = true)
+                                return@launch
+                            }
+                        }
+                        if (selectedSem.id.isNotBlank()) {
+                            loadCoursesForSem(selectedSem.id, fromPtr = true)
+                        } else {
+                            isRefreshing = false
+                            Toast.makeText(context, "Could not load semesters.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } else {
+                    loadCoursesForSem(selectedSem.id, fromPtr = true)
+                }
+            }
+            CoursePageStep.SECTIONS -> {
+                if (activeTargetClassId.isNotBlank()) {
+                    val semId = CoursePageParser.extractSemIdFromClassId(activeTargetClassId) ?: selectedSem.id
+                    loadSections(semId, activeTargetClassId, fromPtr = true)
+                }
+            }
+            CoursePageStep.DETAIL -> {
+                val detail = courseDetail ?: return
+                val resolvedErpId = activeDetailErpId.ifBlank {
+                    detail.facultyName.substringBefore(" - ").trim()
+                }
+                if (resolvedErpId.isNotBlank()) {
+                    loadDetail(detail.semSubId, resolvedErpId, detail.classId, fromPtr = true)
+                }
+            }
+        }
+    }
+
+    val pullRefreshState = rememberPullRefreshState(
+        refreshing = isRefreshing,
+        onRefresh = { refreshCurrentView() }
+    )
 
     fun handleMaterialClick(
         detail: CourseDetailData,
@@ -391,11 +462,11 @@ fun CoursePageScreen(
             onDismiss = {
                 showSettingsSheet = false
                 saveToDiskEnabled = CourseFileManager.isSaveToDiskEnabled(context)
+                refreshDownloadTick++
             }
         )
         return
     }
-
 
     Column(
         modifier = Modifier
@@ -441,623 +512,354 @@ fun CoursePageScreen(
             }
         }
 
-        if (isLoading) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-            }
-            return@Column
-        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pullRefresh(pullRefreshState)
+        ) {
+            when {
+                isLoading -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                errorMsg != null && step == CoursePageStep.COURSES && groupedCourses.isEmpty() && semesters.isEmpty() -> {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(errorMsg!!, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                    }
+                }
+                step == CoursePageStep.COURSES -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // Reusable Inline Semester Picker
+                        item(key = "sem_picker") {
+                            InlineSemesterPicker(
+                                selectedSemId = selectedSem.id,
+                                selectedSemName = selectedSem.name,
+                                availableSemesters = semesters,
+                                isLoading = isLoading || isRefreshing,
+                                onSemesterSelected = { sem ->
+                                    focusManager.clearFocus()
+                                    selectedSem = sem
+                                    loadCoursesForSem(sem.id)
+                                },
+                                onRefreshClick = { loadCoursesForSem(selectedSem.id, fromPtr = true) }
+                            )
+                        }
 
-        if (errorMsg != null && step == CoursePageStep.COURSES && groupedCourses.isEmpty() && semesters.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                Text(errorMsg!!, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
-            }
-            return@Column
-        }
-
-        when (step) {
-            CoursePageStep.COURSES -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // Local Semester Dropdown
-                    item(key = "sem_dropdown") {
-                        Box {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                                    .clickable {
-                                        focusManager.clearFocus()
-                                        semDropdownExpanded = true
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = selectedSem.name,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                            }
-                            DropdownMenu(
-                                expanded = semDropdownExpanded,
-                                onDismissRequest = { semDropdownExpanded = false },
-                                modifier = Modifier.heightIn(max = 320.dp)
-                            ) {
-                                semesters.forEach { sem ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                sem.name,
-                                                fontWeight = if (sem.id == selectedSem.id) FontWeight.Bold else FontWeight.Normal,
-                                                color = if (sem.id == selectedSem.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                            )
-                                        },
-                                        onClick = {
-                                            semDropdownExpanded = false
-                                            selectedSem = sem
-                                            loadCoursesForSem(sem.id)
+                        // Empty courses fallback with Retry
+                        if (groupedCourses.isEmpty()) {
+                            item(key = "empty_courses") {
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = errorMsg ?: "No courses loaded for this semester.",
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = { loadCoursesForSem(selectedSem.id) }) {
+                                            Text("Retry", fontWeight = FontWeight.Bold)
                                         }
-                                    )
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    // Empty courses fallback with Retry
-                    if (groupedCourses.isEmpty()) {
-                        item(key = "empty_courses") {
+                        // Grouped Course Cards
+                        items(groupedCourses, key = { it.courseCode }) { group ->
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                                 shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = errorMsg ?: "No courses loaded for this semester.",
-                                        fontSize = 13.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    TextButton(onClick = { loadCoursesForSem(selectedSem.id) }) {
-                                        Text("Retry", fontWeight = FontWeight.Bold)
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Column {
+                                        Text(group.courseCode, fontSize = 12.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.primary)
+                                        Text(group.courseTitle, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        group.types.forEach { opt ->
+                                            AssistChip(
+                                                onClick = { loadSections(selectedSem.id, opt.classId) },
+                                                label = { Text(formatCourseTypeLabel(opt.courseType), fontWeight = FontWeight.Bold, fontSize = 12.sp) },
+                                                trailingIcon = {
+                                                    Icon(
+                                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    // Grouped Course Cards
-                    items(groupedCourses, key = { it.courseCode }) { group ->
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Column {
-                                    Text(group.courseCode, fontSize = 12.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.primary)
-                                    Text(group.courseTitle, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    group.types.forEach { opt ->
-                                        AssistChip(
-                                            onClick = { loadSections(selectedSem.id, opt.classId) },
-                                            label = { Text(formatCourseTypeLabel(opt.courseType), fontWeight = FontWeight.Bold, fontSize = 12.sp) },
-                                            trailingIcon = {
-                                                Icon(
-                                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (isDevOptionsEnabled) {
-                        // --- OR: Direct Class ID Lookup ---
-                        item(key = "direct_class_lookup") {
-                            OrDivider()
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Text(
-                                        "Lookup Faculty by Class ID",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    OutlinedTextField(
-                                        value = directClassId,
-                                        onValueChange = { directClassId = it },
-                                        label = { Text("Class ID (e.g. AP2026272000416)") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    Button(
-                                        onClick = {
-                                            val semId = CoursePageParser.extractSemIdFromClassId(
-                                                directClassId
-                                            )
-                                            if (semId == null) {
-                                                Toast.makeText(
-                                                    context,
-                                                    "Invalid Class ID",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            } else {
-                                                loadSections(semId, directClassId)
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) { Text("Fetch Faculty List", fontWeight = FontWeight.Bold) }
-                                }
-                            }
-                        }
-
-                        // --- OR: Direct Class ID + Faculty ID Lookup ---
-                        item(key = "direct_detail_lookup") {
-                            OrDivider()
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Text(
-                                        "Direct Course Page Lookup",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    OutlinedTextField(
-                                        value = directClassId2,
-                                        onValueChange = { directClassId2 = it },
-                                        label = { Text("Class ID") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    OutlinedTextField(
-                                        value = directFacultyId,
-                                        onValueChange = { directFacultyId = it },
-                                        label = { Text("Faculty ID / ERP ID (e.g. 70640)") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    Button(
-                                        onClick = {
-                                            val semId = CoursePageParser.extractSemIdFromClassId(
-                                                directClassId2
-                                            )
-                                            if (semId == null || directFacultyId.isBlank()) {
-                                                Toast.makeText(
-                                                    context,
-                                                    "Enter valid Class ID and Faculty ID",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            } else {
-                                                sections = emptyList()
-                                                loadDetail(semId, directFacultyId, directClassId2)
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) { Text("Open Course Page", fontWeight = FontWeight.Bold) }
-                                }
-                            }
-                            Spacer(Modifier.height(32.dp))
-                        }
-                    }
-                }
-            }
-
-            CoursePageStep.SECTIONS -> {
-                val filteredSections = remember(sections, sectionSearchQuery) {
-                    val q = sectionSearchQuery.trim()
-                    if (q.isEmpty()) sections
-                    else sections.filter {
-                        it.facultyName.contains(q, ignoreCase = true) ||
-                                it.slot.contains(q, ignoreCase = true) ||
-                                it.erpId.contains(q, ignoreCase = true)
-                    }
-                }
-                val groupedBySlot = remember(filteredSections) { filteredSections.groupBy { it.slot } }
-                val userSlot = remember(sections, userClassIds, activeTargetClassId) {
-                    sections.firstOrNull { it.classId == activeTargetClassId || userClassIds.contains(it.classId) }?.slot
-                }
-                val expandedSlots = remember(userSlot) {
-                    mutableStateMapOf<String, Boolean>().apply { if (userSlot != null) put(userSlot, true) }
-                }
-                val isSearching = sectionSearchQuery.isNotBlank()
-
-                val sectionsListState = rememberLazyListState()
-                LaunchedEffect(userSlot, groupedBySlot) {
-                    if (userSlot != null && sectionSearchQuery.isBlank()) {
-                        val targetIndex = groupedBySlot.keys.indexOf(userSlot)
-                        if (targetIndex >= 0) {
-                            sectionsListState.animateScrollToItem(targetIndex)
-                        }
-                    }
-                }
-
-                Column(modifier = Modifier.fillMaxSize()) {
-                    OutlinedTextField(
-                        value = sectionSearchQuery,
-                        onValueChange = { sectionSearchQuery = it },
-                        placeholder = { Text("Enter Faculty Name, Slot...") },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        trailingIcon = {
-                            if (isSearching) {
-                                IconButton(onClick = { sectionSearchQuery = "" }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Clear")
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 6.dp)
-                    )
-
-                    LazyColumn(
-                        state = sectionsListState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        groupedBySlot.forEach { (slot, slotSections) ->
-                            val isExpanded = isSearching || expandedSlots[slot] == true
-                            item(key = "slot_$slot") {
+                        if (isDevOptionsEnabled) {
+                            // --- OR: Direct Class ID Lookup ---
+                            item(key = "direct_class_lookup") {
+                                OrDivider()
                                 Card(
                                     colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
                                     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                                     shape = RoundedCornerShape(14.dp),
                                     border = BorderStroke(
                                         1.dp,
-                                        if (slot == userSlot) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
                                     ),
-                                    modifier = Modifier.fillMaxWidth().animateContentSize()
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Column {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    focusManager.clearFocus()
-                                                    expandedSlots[slot] = !isExpanded
-                                                }
-                                                .padding(16.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Text(slot, fontSize = 15.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
-                                                Text("(${slotSections.size})", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            }
-                                            Icon(
-                                                if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-
-                                        if (isExpanded) {
-                                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
-                                            slotSections.forEachIndexed { idx, sec ->
-                                                val isUserFaculty = sec.classId == activeTargetClassId || userClassIds.contains(sec.classId)
-                                                val semId = CoursePageParser.extractSemIdFromClassId(sec.classId) ?: selectedSem.id
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .background(
-                                                            if (isUserFaculty) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                                            else cardContainerColor()
-                                                        )
-                                                        .clickable { loadDetail(semId, sec.erpId, sec.classId) }
-                                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            sec.facultyName,
-                                                            fontSize = 14.sp,
-                                                            fontWeight = if (isUserFaculty) FontWeight.Black else FontWeight.SemiBold,
-                                                            color = if (isUserFaculty) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                                        )
-                                                        Text("${sec.erpId} · ${sec.classId}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                    }
-                                                }
-                                                if (idx < slotSections.lastIndex) {
-                                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            CoursePageStep.DETAIL -> {
-                val detail = courseDetail ?: return@Column
-                val lecturesWithMats = remember(detail) {
-                    detail.lectures.filter { it.materials.isNotEmpty() || it.topic.isNotBlank() }
-                }
-
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // Metadata Card
-                    item(key = "meta_card") {
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                            ),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(detail.courseTitle, fontSize = 16.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
-                                Text("${detail.courseType} · ${detail.slot}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                                Text(detail.facultyName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    detail.syllabusPath?.let { path ->
-                                        MaterialActionChip(
-                                            item = CourseMaterialItem("Syllabus", path, "Syllabus.pdf"),
-                                            downloadingKeys = downloadingKeys,
-                                            downloadedKeys = downloadedKeys,
-                                            onClick = { handleMaterialClick(detail, it, isSyllabus = true) }
-                                        )
-                                    }
-                                    MaterialActionChip(
-                                        item = CourseMaterialItem("Course Plan", "course_plan_${detail.classId}", "CoursePlan.xlsx", isCoursePlan = true),
-                                        downloadingKeys = downloadingKeys,
-                                        downloadedKeys = downloadedKeys,
-                                        onClick = { handleMaterialClick(detail, it) }
-                                    )
-                                    detail.allMaterialsPath?.let { path ->
-                                        MaterialActionChip(
-                                            item = CourseMaterialItem("Download All", path, "${detail.courseCode}_AllMaterials.zip", isZip = true),
-                                            downloadingKeys = downloadingKeys,
-                                            downloadedKeys = downloadedKeys,
-                                            onClick = { handleMaterialClick(detail, it) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // General Materials
-                    if (detail.generalMaterials.isNotEmpty()) {
-                        item(key = "gen_header") {
-                            Text("GENERAL MATERIALS", fontSize = 11.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
-                        }
-                        itemsIndexed(detail.generalMaterials, key = { index, mat -> "gen_${index}_${mat.label}" }) { index, mat ->
-                            MaterialRowCard(
-                                item = mat,
-                                downloadingKeys = downloadingKeys,
-                                downloadedKeys = downloadedKeys,
-                                onClick = {
-                                    handleMaterialClick(
-                                        detail = detail,
-                                        item = mat,
-                                        slNo = (index + 1).toString(),
-                                        topic = mat.label,
-                                        isGeneral = true
-                                    )
-                                }
-                            )
-                        }
-                    }
-
-                    // Lectures with Materials
-                    // Lectures with Materials / Empty State
-                    if (lecturesWithMats.isEmpty()) {
-                        item(key = "lec_empty") {
-                            val vtopLinkText = buildAnnotatedString {
-                                append("The faculty did not update the course page. If you think this is a bug, you can verify with the ")
-                                pushStringAnnotation(tag = "URL", annotation = "https://vtop.vitap.ac.in")
-                                withStyle(
-                                    SpanStyle(
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold,
-                                        textDecoration = TextDecoration.Underline
-                                    )
-                                ) {
-                                    append("VTOP")
-                                }
-                                pop()
-                                append(".")
-                            }
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                @Suppress("DEPRECATION")
-                                ClickableText(
-                                    text = vtopLinkText,
-                                    style = TextStyle(
-                                        fontSize = 13.sp,
-                                        fontStyle = FontStyle.Italic,
-                                        color = MaterialTheme.colorScheme.error,
-                                        lineHeight = 19.sp
-                                    ),
-                                    modifier = Modifier.padding(16.dp),
-                                    onClick = { offset ->
-                                        vtopLinkText.getStringAnnotations(tag = "URL", start = offset, end = offset)
-                                            .firstOrNull()?.let { annotation ->
-                                                try {
-                                                    context.startActivity(Intent(Intent.ACTION_VIEW, annotation.item.toUri()))
-                                                } catch (_: Exception) {
-                                                    Toast.makeText(context, "Unable to open VTOP", Toast.LENGTH_SHORT).show()
-                                                }
-                                            }
-                                    }
-                                )
-                            }
-                        }
-                    } else {
-                        item(key = "lec_header") {
-                            Text("LECTURES", fontSize = 11.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
-                        }
-                        itemsIndexed(lecturesWithMats, key = { index, lec -> "lec_${index}_${lec.slNo}" }) { _, lec ->
-                            val hasMaterials = lec.materials.isNotEmpty()
-                            Card(
-                                colors = CardDefaults.cardColors(
-                                    containerColor = if (hasMaterials) {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f)
-                                    } else {
-                                        cardContainerColor()
-                                    }
-                                ),
-                                elevation = CardDefaults.cardElevation(defaultElevation = if (hasMaterials) 3.dp else 2.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (hasMaterials) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                        Text("#${lec.slNo} · ${lec.date} (${lec.day})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                    if (lec.topic.isNotBlank()) {
-                                        Text(lec.topic, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
-                                    } else {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
                                         Text(
-                                            text = "! No Description Provided by the faculty",
-                                            fontSize = 12.sp,
-                                            fontStyle = FontStyle.Italic,
-                                            color = MaterialTheme.colorScheme.error
+                                            "Lookup Faculty by Class ID",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
+                                        OutlinedTextField(
+                                            value = directClassId,
+                                            onValueChange = { directClassId = it },
+                                            label = { Text("Class ID (e.g. AP2026272000416)") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        Button(
+                                            onClick = {
+                                                val semId = CoursePageParser.extractSemIdFromClassId(
+                                                    directClassId
+                                                )
+                                                if (semId == null) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Invalid Class ID",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                } else {
+                                                    loadSections(semId, directClassId)
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) { Text("Fetch Faculty List", fontWeight = FontWeight.Bold) }
                                     }
-                                    if (lec.materials.isNotEmpty()) {
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
-                                        lec.materials.forEachIndexed { idx, mat ->
-                                            val matKey = mat.relativePath.ifBlank { mat.label }
-                                            val isDownloading = downloadingKeys.contains(matKey)
-                                            val isDownloaded = !mat.isWebLink && downloadedKeys.contains(matKey)
+                                }
+                            }
 
+                            // --- OR: Direct Class ID + Faculty ID Lookup ---
+                            item(key = "direct_detail_lookup") {
+                                OrDivider()
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            "Direct Course Page Lookup",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        OutlinedTextField(
+                                            value = directClassId2,
+                                            onValueChange = { directClassId2 = it },
+                                            label = { Text("Class ID") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        OutlinedTextField(
+                                            value = directFacultyId,
+                                            onValueChange = { directFacultyId = it },
+                                            label = { Text("Faculty ID / ERP ID (e.g. 70640)") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        Button(
+                                            onClick = {
+                                                val semId = CoursePageParser.extractSemIdFromClassId(
+                                                    directClassId2
+                                                )
+                                                if (semId == null || directFacultyId.isBlank()) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Enter valid Class ID and Faculty ID",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                } else {
+                                                    sections = emptyList()
+                                                    loadDetail(semId, directFacultyId, directClassId2)
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) { Text("Open Course Page", fontWeight = FontWeight.Bold) }
+                                    }
+                                }
+                                Spacer(Modifier.height(32.dp))
+                            }
+                        }
+                    }
+                }
+
+                step == CoursePageStep.SECTIONS -> {
+                    val filteredSections = remember(sections, sectionSearchQuery) {
+                        val q = sectionSearchQuery.trim()
+                        if (q.isEmpty()) sections
+                        else sections.filter {
+                            it.facultyName.contains(q, ignoreCase = true) ||
+                                    it.slot.contains(q, ignoreCase = true) ||
+                                    it.erpId.contains(q, ignoreCase = true)
+                        }
+                    }
+                    val groupedBySlot = remember(filteredSections) { filteredSections.groupBy { it.slot } }
+                    val userSlot = remember(sections, userClassIds, activeTargetClassId) {
+                        sections.firstOrNull { it.classId == activeTargetClassId || userClassIds.contains(it.classId) }?.slot
+                    }
+                    val expandedSlots = remember(userSlot) {
+                        mutableStateMapOf<String, Boolean>().apply { if (userSlot != null) put(userSlot, true) }
+                    }
+                    val isSearching = sectionSearchQuery.isNotBlank()
+
+                    val sectionsListState = rememberLazyListState()
+                    LaunchedEffect(userSlot, groupedBySlot) {
+                        if (userSlot != null && sectionSearchQuery.isBlank()) {
+                            val targetIndex = groupedBySlot.keys.indexOf(userSlot)
+                            if (targetIndex >= 0) {
+                                sectionsListState.animateScrollToItem(targetIndex)
+                            }
+                        }
+                    }
+
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        OutlinedTextField(
+                            value = sectionSearchQuery,
+                            onValueChange = { sectionSearchQuery = it },
+                            placeholder = { Text("Enter Faculty Name, Slot...") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (isSearching) {
+                                    IconButton(onClick = { sectionSearchQuery = "" }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Clear")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 6.dp)
+                        )
+
+                        LazyColumn(
+                            state = sectionsListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            groupedBySlot.forEach { (slot, slotSections) ->
+                                val isExpanded = isSearching || expandedSlots[slot] == true
+                                item(key = "slot_$slot") {
+                                    Card(
+                                        colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
+                                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (slot == userSlot) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+                                        ),
+                                        modifier = Modifier.fillMaxWidth().animateContentSize()
+                                    ) {
+                                        Column {
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(8.dp))
                                                     .clickable {
-                                                        handleMaterialClick(
-                                                            detail = detail,
-                                                            item = mat,
-                                                            slNo = lec.slNo,
-                                                            date = lec.date,
-                                                            topic = lec.topic,
-                                                            isLecture = true
-                                                        )
+                                                        focusManager.clearFocus()
+                                                        expandedSlots[slot] = !isExpanded
                                                     }
-                                                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                                                    .padding(16.dp),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = mat.label,
-                                                        fontSize = 13.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
-                                                    if (mat.isWebLink) {
-                                                        Text(
-                                                            text = mat.relativePath,
-                                                            fontSize = 11.sp,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Text(slot, fontSize = 15.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
+                                                    Text("(${slotSections.size})", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                Icon(
+                                                    if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+
+                                            if (isExpanded) {
+                                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                                                slotSections.forEachIndexed { idx, sec ->
+                                                    val isUserFaculty = sec.classId == activeTargetClassId || userClassIds.contains(sec.classId)
+                                                    val semId = CoursePageParser.extractSemIdFromClassId(sec.classId) ?: selectedSem.id
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .background(
+                                                                if (isUserFaculty) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                                                else cardContainerColor()
+                                                            )
+                                                            .clickable { loadDetail(semId, sec.erpId, sec.classId) }
+                                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                sec.facultyName,
+                                                                fontSize = 14.sp,
+                                                                fontWeight = if (isUserFaculty) FontWeight.Black else FontWeight.SemiBold,
+                                                                color = if (isUserFaculty) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                            )
+                                                            Text("${sec.erpId} · ${sec.classId}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        }
+                                                    }
+                                                    if (idx < slotSections.lastIndex) {
+                                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
                                                     }
                                                 }
-                                                Spacer(Modifier.width(12.dp))
-                                                when {
-                                                    mat.isWebLink -> Icon(
-                                                        Lucide.ExternalLink,
-                                                        contentDescription = "Open web link",
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                    isDownloading -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                                    isDownloaded -> Icon(
-                                                        Icons.Default.CheckCircle,
-                                                        contentDescription = "Downloaded",
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                    else -> Icon(
-                                                        Lucide.ArrowDownToLine,
-                                                        contentDescription = "Download",
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                }
-                                            }
-                                            if (idx < lec.materials.lastIndex) {
-                                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
                                             }
                                         }
                                     }
@@ -1065,9 +867,262 @@ fun CoursePageScreen(
                             }
                         }
                     }
-                    item(key = "bottom_spacer") { Spacer(Modifier.height(32.dp)) }
+                }
+
+                step == CoursePageStep.DETAIL -> {
+                    val detail = courseDetail
+                    if (detail != null) {
+                        val lecturesWithMats = remember(detail) {
+                            detail.lectures.filter { it.materials.isNotEmpty() || it.topic.isNotBlank() }
+                        }
+
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            // Metadata Card
+                            item(key = "meta_card") {
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                                    ),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(detail.courseTitle, fontSize = 16.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
+                                        Text("${detail.courseType} · ${detail.slot}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                        Text(detail.facultyName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            detail.syllabusPath?.let { path ->
+                                                MaterialActionChip(
+                                                    item = CourseMaterialItem("Syllabus", path, "Syllabus.pdf"),
+                                                    downloadingKeys = downloadingKeys,
+                                                    downloadedKeys = downloadedKeys,
+                                                    onClick = { handleMaterialClick(detail, it, isSyllabus = true) }
+                                                )
+                                            }
+                                            MaterialActionChip(
+                                                item = CourseMaterialItem("Course Plan", "course_plan_${detail.classId}", "CoursePlan.xlsx", isCoursePlan = true),
+                                                downloadingKeys = downloadingKeys,
+                                                downloadedKeys = downloadedKeys,
+                                                onClick = { handleMaterialClick(detail, it) }
+                                            )
+                                            detail.allMaterialsPath?.let { path ->
+                                                MaterialActionChip(
+                                                    item = CourseMaterialItem("Download All", path, "${detail.courseCode}_AllMaterials.zip", isZip = true),
+                                                    downloadingKeys = downloadingKeys,
+                                                    downloadedKeys = downloadedKeys,
+                                                    onClick = { handleMaterialClick(detail, it) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // General Materials
+                            if (detail.generalMaterials.isNotEmpty()) {
+                                item(key = "gen_header") {
+                                    Text("GENERAL MATERIALS", fontSize = 11.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
+                                }
+                                itemsIndexed(detail.generalMaterials, key = { index, mat -> "gen_${index}_${mat.label}" }) { index, mat ->
+                                    MaterialRowCard(
+                                        item = mat,
+                                        downloadingKeys = downloadingKeys,
+                                        downloadedKeys = downloadedKeys,
+                                        onClick = {
+                                            handleMaterialClick(
+                                                detail = detail,
+                                                item = mat,
+                                                slNo = (index + 1).toString(),
+                                                topic = mat.label,
+                                                isGeneral = true
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+
+                            // Lectures with Materials / Empty State
+                            if (lecturesWithMats.isEmpty()) {
+                                item(key = "lec_empty") {
+                                    val vtopLinkText = buildAnnotatedString {
+                                        append("The faculty did not update the course page. If you think this is a bug, you can verify with the ")
+                                        pushStringAnnotation(tag = "URL", annotation = "https://vtop.vitap.ac.in")
+                                        withStyle(
+                                            SpanStyle(
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Bold,
+                                                textDecoration = TextDecoration.Underline
+                                            )
+                                        ) {
+                                            append("VTOP")
+                                        }
+                                        pop()
+                                        append(".")
+                                    }
+                                    Card(
+                                        colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
+                                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        @Suppress("DEPRECATION")
+                                        ClickableText(
+                                            text = vtopLinkText,
+                                            style = TextStyle(
+                                                fontSize = 13.sp,
+                                                fontStyle = FontStyle.Italic,
+                                                color = MaterialTheme.colorScheme.error,
+                                                lineHeight = 19.sp
+                                            ),
+                                            modifier = Modifier.padding(16.dp),
+                                            onClick = { offset ->
+                                                vtopLinkText.getStringAnnotations(tag = "URL", start = offset, end = offset)
+                                                    .firstOrNull()?.let { annotation ->
+                                                        try {
+                                                            context.startActivity(Intent(Intent.ACTION_VIEW, annotation.item.toUri()))
+                                                        } catch (_: Exception) {
+                                                            Toast.makeText(context, "Unable to open VTOP", Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    }
+                                            }
+                                        )
+                                    }
+                                }
+                            } else {
+                                item(key = "lec_header") {
+                                    Text("LECTURES", fontSize = 11.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
+                                }
+                                itemsIndexed(lecturesWithMats, key = { index, lec -> "lec_${index}_${lec.slNo}" }) { _, lec ->
+                                    val hasMaterials = lec.materials.isNotEmpty()
+                                    Card(
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = if (hasMaterials) {
+                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f)
+                                            } else {
+                                                cardContainerColor()
+                                            }
+                                        ),
+                                        elevation = CardDefaults.cardElevation(defaultElevation = if (hasMaterials) 3.dp else 2.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (hasMaterials) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                                Text("#${lec.slNo} · ${lec.date} (${lec.day})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                            }
+                                            if (lec.topic.isNotBlank()) {
+                                                Text(lec.topic, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+                                            } else {
+                                                Text(
+                                                    text = "! No Description Provided by the faculty",
+                                                    fontSize = 12.sp,
+                                                    fontStyle = FontStyle.Italic,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            }
+                                            if (lec.materials.isNotEmpty()) {
+                                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+                                                lec.materials.forEachIndexed { idx, mat ->
+                                                    val matKey = mat.relativePath.ifBlank { mat.label }
+                                                    val isDownloading = downloadingKeys.contains(matKey)
+                                                    val isDownloaded = !mat.isWebLink && downloadedKeys.contains(matKey)
+
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .clickable {
+                                                                handleMaterialClick(
+                                                                    detail = detail,
+                                                                    item = mat,
+                                                                    slNo = lec.slNo,
+                                                                    date = lec.date,
+                                                                    topic = lec.topic,
+                                                                    isLecture = true
+                                                                )
+                                                            }
+                                                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = mat.label,
+                                                                fontSize = 13.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = MaterialTheme.colorScheme.primary
+                                                            )
+                                                            if (mat.isWebLink) {
+                                                                Text(
+                                                                    text = mat.relativePath,
+                                                                    fontSize = 11.sp,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
+                                                        }
+                                                        Spacer(Modifier.width(12.dp))
+                                                        when {
+                                                            mat.isWebLink -> Icon(
+                                                                Lucide.ExternalLink,
+                                                                contentDescription = "Open web link",
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                            isDownloading -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                            isDownloaded -> Icon(
+                                                                Icons.Default.CheckCircle,
+                                                                contentDescription = "Downloaded",
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                            else -> Icon(
+                                                                Lucide.ArrowDownToLine,
+                                                                contentDescription = "Download",
+                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    if (idx < lec.materials.lastIndex) {
+                                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            item(key = "bottom_spacer") { Spacer(Modifier.height(32.dp)) }
+                        }
+                    }
                 }
             }
+
+            PullRefreshIndicator(
+                refreshing = isRefreshing,
+                state = pullRefreshState,
+                modifier = Modifier.align(Alignment.TopCenter),
+                backgroundColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.primary
+            )
         }
     }
 }
