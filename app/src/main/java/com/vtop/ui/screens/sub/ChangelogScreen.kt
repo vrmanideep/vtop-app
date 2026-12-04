@@ -35,6 +35,22 @@ data class ReleaseLog(
 
 val releaseHistory = listOf(
     ReleaseLog(
+        version = "Version 1.2.5",
+        tag = "v1.2.5",
+        date = "4 Dec 2026",
+        features = listOf(
+            "Added a reusable inline semester picker with per-semester caching and on-demand loading across Attendance, Exams, Marks, Course Page, Grade View, and Semester Timetables.",
+            "Added a Semester Timetables view under More with schedule and registered-course tabs plus PNG timetable export for any selected semester.",
+            "Added a Grade View screen under More displaying semester SGPA, course grade badges, and detailed grade breakdowns with class bell curves.",
+            "Added pull-to-refresh support across Course Page, Course Page Settings, Grade View, Faculty, and Semester Timetables scoped to the active semester."
+        ),
+        fixes = listOf(
+            "Fixed attendance cache invalidation when class IDs or timetable attendance start dates change during add/drop, and bypassed stale cache entries on full attendance syncs.",
+            "Prevented resource leaks, filename collisions, and missing root elements during timetable and HTML exports.",
+            "Wired the retry action on empty faculty states and kept semester-scoped views on the currently selected semester during refreshes."
+        )
+    ),
+    ReleaseLog(
         version = "Version 1.2.4",
         tag = "v1.2.4",
         date = "30 Nov 2026",
