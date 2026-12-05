@@ -9,139 +9,163 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import org.jsoup.Jsoup
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.regex.Pattern
 
 object GmailOtpExtractor {
-
     private const val TAG = "GMAIL_EXTRACTOR"
+    private const val SENDER = "noreply.sdc@vitap.ac.in"
+    private const val MIN_OTP_LEN = 2
+    private const val MAX_OTP_LEN = 30
 
-    suspend fun getLatestVtopOtp(context: Context, emailAddress: String, otpRequestedTime: Long): String? = withContext(Dispatchers.IO) {
+    private val CONTEXTUAL_OTP_PATTERN = Pattern.compile(
+        "(?is)(?:your\\s+one[- ]time\\s+password|\\botp(?:\\s+code)?\\b|one[- ]time\\s+password|verification\\s+code|security\\s+code)" +
+                "[^A-Za-z0-9!@#$%^&*()_+\\-=\\[\\]{};:'\"\\\\|,.<>/?~`]{0,40}" +
+                "([A-Za-z0-9!@#$%^&*()_+\\-=\\[\\]{};:'\"\\\\|,.<>/?~`]{$MIN_OTP_LEN,$MAX_OTP_LEN})"
+    )
+
+    suspend fun getLatestVtopOtp(
+        context: Context,
+        emailAddress: String,
+        otpRequestedTime: Long,
+        expectedLength: Int? = null
+    ): String? = withContext(Dispatchers.IO) {
+        if (expectedLength != null && expectedLength !in MIN_OTP_LEN..MAX_OTP_LEN) {
+            Log.e(TAG, "Unsupported OTP length: $expectedLength")
+            return@withContext null
+        }
+
         try {
             val account = Account(emailAddress, "com.google")
             val scope = "oauth2:https://www.googleapis.com/auth/gmail.readonly"
             val accessToken = GoogleAuthUtil.getToken(context, account, scope)
 
-            // We only care about emails received slightly before or after VTOP requested it.
-            // 5-second buffer accounts for minor clock drift between the device and Google's servers.
-            val validTimestampThreshold = otpRequestedTime - 5_000
-            Log.d(TAG, "OTP Requested Time: $otpRequestedTime | Acceptable Threshold: > $validTimestampThreshold")
+            val afterSeconds = ((otpRequestedTime - 10_000L).coerceAtLeast(0L)) / 1000L
+            val query = "from:$SENDER after:$afterSeconds"
+            val searchUrl = URL(
+                "https://gmail.googleapis.com/gmail/v1/users/me/messages?q=" +
+                        URLEncoder.encode(query, "UTF-8") + "&maxResults=10"
+            )
 
-            // Increased to 10 attempts, 3 seconds apart (30 seconds total max wait)
             for (attempt in 1..10) {
-                Log.d(TAG, "Attempt $attempt to fetch new OTP...")
+                Log.d(TAG, "Gmail OTP search attempt $attempt; range=$MIN_OTP_LEN..$MAX_OTP_LEN")
+                val searchJson = getJson(searchUrl, accessToken)
+                val messages = searchJson?.optJSONArray("messages")
 
-                val searchUrl = URL("https://gmail.googleapis.com/gmail/v1/users/me/messages?q=from:noreply.sdc@vitap.ac.in subject:OTP&maxResults=1")
-                val searchConn = searchUrl.openConnection() as HttpURLConnection
-                searchConn.setRequestProperty("Authorization", "Bearer $accessToken")
-                searchConn.requestMethod = "GET"
+                if (messages != null && messages.length() > 0) {
+                    val candidates = mutableListOf<Pair<Long, String>>()
 
-                if (searchConn.responseCode == 200) {
-                    val searchReader = BufferedReader(InputStreamReader(searchConn.inputStream))
-                    val searchResponse = searchReader.readText()
-                    searchReader.close()
+                    for (i in 0 until messages.length()) {
+                        val id = messages.optJSONObject(i)?.optString("id").orEmpty()
+                        if (id.isBlank()) continue
 
-                    val searchJson = JSONObject(searchResponse)
+                        val messageUrl = URL(
+                            "https://gmail.googleapis.com/gmail/v1/users/me/messages/" +
+                                    URLEncoder.encode(id, "UTF-8") + "?format=full"
+                        )
+                        val message = getJson(messageUrl, accessToken) ?: continue
+                        val internalDate = message.optString("internalDate", "0").toLongOrNull() ?: 0L
+                        if (internalDate < otpRequestedTime - 10_000L) continue
 
-                    if (searchJson.has("messages")) {
-                        val messagesArray = searchJson.getJSONArray("messages")
-                        if (messagesArray.length() > 0) {
-                            val messageId = messagesArray.getJSONObject(0).getString("id")
-
-                            val msgUrl = URL("https://gmail.googleapis.com/gmail/v1/users/me/messages/$messageId?format=full")
-                            val msgConn = msgUrl.openConnection() as HttpURLConnection
-                            msgConn.setRequestProperty("Authorization", "Bearer $accessToken")
-                            msgConn.requestMethod = "GET"
-
-                            if (msgConn.responseCode == 200) {
-                                val msgReader = BufferedReader(InputStreamReader(msgConn.inputStream))
-                                val msgResponse = msgReader.readText()
-                                msgReader.close()
-
-                                val msgJson = JSONObject(msgResponse)
-
-                                // Grab the exact millisecond timestamp the email arrived at Google
-                                val internalDateStr = msgJson.optString("internalDate", "0")
-                                val internalDate = internalDateStr.toLongOrNull() ?: 0L
-
-                                Log.d(TAG, "Found email with internalDate: $internalDate")
-
-                                // TIMESTMAP VALIDATION CHECK
-                                if (internalDate < validTimestampThreshold) {
-                                    Log.d(TAG, "Email rejected: Too old (Diff: ${validTimestampThreshold - internalDate}ms). Waiting for new arrival...")
-                                } else {
-                                    Log.d(TAG, "Email accepted: Timestamp is valid!")
-                                    val payload = msgJson.getJSONObject("payload")
-                                    val base64Body = extractBodySafely(payload)
-
-                                    if (base64Body != null) {
-                                        val decodedBytes = Base64.decode(base64Body, Base64.URL_SAFE)
-                                        val emailText = String(decodedBytes, Charsets.UTF_8)
-
-                                        val pattern = Pattern.compile("\\b\\d{6}\\b")
-                                        val matcher = pattern.matcher(emailText)
-
-                                        if (matcher.find()) {
-                                            val otp = matcher.group(0)
-                                            Log.d(TAG, "Successfully extracted fresh OTP: $otp")
-                                            return@withContext otp
-                                        } else {
-                                            Log.e(TAG, "Regex failed to find a 6-digit OTP in the email body.")
-                                        }
-                                    } else {
-                                        Log.e(TAG, "Failed to safely extract base64 body from email payload.")
-                                    }
-                                }
-                            } else {
-                                Log.e(TAG, "Failed to fetch message details. HTTP Code: ${msgConn.responseCode}")
-                            }
-                        } else {
-                            Log.d(TAG, "Search query returned 0 messages.")
+                        val payload = message.optJSONObject("payload") ?: continue
+                        val textParts = mutableListOf<String>()
+                        collectTextParts(payload, textParts)
+                        if (textParts.isEmpty()) {
+                            Log.w(TAG, "Fresh matching email has no readable text parts")
+                            continue
                         }
-                    } else {
-                        Log.d(TAG, "JSON response does not contain 'messages' array.")
+
+                        val combinedRaw = textParts.joinToString("\n")
+                        val otp = extractOtpFromHtmlOrText(combinedRaw)
+                        if (otp != null) candidates += internalDate to otp
                     }
+
+                    val newest = candidates.maxByOrNull { it.first }
+                    if (newest != null) {
+                        Log.i(TAG, "Extracted VTOP OTP: ${newest.second}")
+                        return@withContext newest.second
+                    }
+                    Log.d(TAG, "Found recent matching emails, but none contained a labelled OTP in range $MIN_OTP_LEN..$MAX_OTP_LEN")
                 } else {
-                    Log.e(TAG, "Failed to search inbox. HTTP Code: ${searchConn.responseCode}")
+                    Log.d(TAG, "No recent matching VTOP OTP email found yet")
                 }
 
-                // Wait 3 seconds before next attempt
-                if (attempt < 10) delay(3000)
+                if (attempt < 10) delay(2_000L)
             }
 
-            Log.w(TAG, "Failed to find a fresh OTP after 30 seconds.")
-            return@withContext null
-
+            Log.w(TAG, "No fresh labelled VTOP OTP found after 20 seconds")
+            null
         } catch (e: Exception) {
-            Log.e(TAG, "Critical error during Gmail OTP extraction", e)
-            return@withContext null
+            Log.e(TAG, "Gmail OTP extraction failed", e)
+            null
         }
     }
 
-    private fun extractBodySafely(payload: JSONObject): String? {
-        if (payload.has("body") && payload.getJSONObject("body").has("data")) {
-            return payload.getJSONObject("body").getString("data")
+    private fun getJson(url: URL, accessToken: String): JSONObject? {
+        val connection = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 15_000
+            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("Accept", "application/json")
         }
 
-        if (payload.has("parts")) {
-            val parts = payload.getJSONArray("parts")
-            for (i in 0 until parts.length()) {
-                val part = parts.getJSONObject(i)
-                val mimeType = part.optString("mimeType", "")
+        return try {
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val response = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                Log.e(TAG, "Gmail API returned HTTP $code")
+                null
+            } else {
+                JSONObject(response)
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
 
-                if (mimeType == "text/plain" || mimeType == "text/html") {
-                    if (part.has("body") && part.getJSONObject("body").has("data")) {
-                        return part.getJSONObject("body").getString("data")
-                    }
-                }
+    private fun collectTextParts(part: JSONObject, output: MutableList<String>) {
+        val mimeType = part.optString("mimeType", "").lowercase()
+        val body = part.optJSONObject("body")
+        val encoded = body?.optString("data").orEmpty()
 
-                if (part.has("parts")) {
-                    val nestedBody = extractBodySafely(part)
-                    if (nestedBody != null) return nestedBody
-                }
+        if (encoded.isNotBlank() && (mimeType == "text/plain" || mimeType == "text/html")) {
+            try {
+                val decoded = Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP)
+                output += String(decoded, Charsets.UTF_8)
+            } catch (_: IllegalArgumentException) {
+                Log.w(TAG, "Could not decode a Gmail text part")
+            }
+        }
+
+        val parts = part.optJSONArray("parts") ?: return
+        for (i in 0 until parts.length()) {
+            parts.optJSONObject(i)?.let { collectTextParts(it, output) }
+        }
+    }
+
+    private fun extractOtpFromHtmlOrText(rawContent: String): String? {
+        val doc = Jsoup.parse(rawContent)
+
+        // Primary path for VTOP's OTP card: monospace span inside the dashed OTP box
+        val otpSpanText = doc.selectFirst("div[style*=dashed] span, span[style*=monospace]")
+            ?.text()
+            ?.trim()
+            .orEmpty()
+        if (otpSpanText.length in MIN_OTP_LEN..MAX_OTP_LEN && !otpSpanText.any { it.isWhitespace() }) {
+            return otpSpanText
+        }
+
+        val plainText = doc.text()
+        val matcher = CONTEXTUAL_OTP_PATTERN.matcher(plainText)
+        if (matcher.find()) {
+            val candidate = matcher.group(1)?.trim()
+            if (!candidate.isNullOrBlank() && candidate.length in MIN_OTP_LEN..MAX_OTP_LEN) {
+                return candidate
             }
         }
         return null
