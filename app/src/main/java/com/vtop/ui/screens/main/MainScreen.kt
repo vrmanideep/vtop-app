@@ -94,7 +94,12 @@ fun MainScreen(
     initialShortcutAction: String? = null,
     onSyncClick: (String, Boolean) -> Unit,
     onLogoutClick: Runnable,
-    outingHandler: OutingActionHandler
+    outingHandler: OutingActionHandler,
+    onOpenAdminTimetables: () -> Unit = { navController.navigate("admin_timetables") },
+    onOpenProctorDetails: () -> Unit = { navController.navigate("proctor_details") },
+    onOpenAdminMarks: () -> Unit = { navController.navigate("admin_marks") },
+    onOpenAdminGrades: () -> Unit = { navController.navigate("admin_grades") },
+    onOpenAdminGradeHistory: () -> Unit = { navController.navigate("admin_grade_history") }
 ) {
     HomepagePermissionHandler()
 
@@ -219,8 +224,11 @@ fun MainScreen(
                             },
                             onOpenCoursePage = { navController.navigate("course_page") },
                             onOpenGradeView = { navController.navigate("grade_view") },
-                            onOpenAdminTimetables = { navController.navigate("admin_timetables") },
-                            onOpenProctorDetails = { navController.navigate("proctor_details") },
+                            onOpenAdminTimetables = onOpenAdminTimetables,
+                            onOpenProctorDetails = onOpenProctorDetails,
+                            onOpenAdminMarks = onOpenAdminMarks,
+                            onOpenAdminGrades = onOpenAdminGrades,
+                            onOpenAdminGradeHistory = onOpenAdminGradeHistory,
                             onOpenSemesterTimetable = { navController.navigate("semester_timetable") }
                         )
                     }

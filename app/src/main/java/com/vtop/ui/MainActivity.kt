@@ -43,8 +43,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import androidx.core.content.edit
 import androidx.core.view.WindowCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -64,6 +64,7 @@ import com.vtop.ui.screens.sub.*
 import com.vtop.ui.theme.*
 import com.vtop.utils.*
 import com.vtop.config.CapabilitiesProvider
+import com.vtop.logic.OutingParser
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -76,7 +77,7 @@ import java.util.Calendar
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private lateinit var sharedPrefs: SharedPreferences
     private val isDataLoaded = mutableStateOf(false)
     private val updateTriggerFlow = MutableStateFlow(false)
@@ -291,8 +292,7 @@ class MainActivity : ComponentActivity() {
                                         outingHandler = object : OutingActionHandler {
                                             override fun onFetchGeneralFormData(callback: FetchCallback) {
                                                 val regNo = Vault.getRegNo(this@MainActivity).takeIf { it.isNotBlank() } ?: (Vault.getCredentials(this@MainActivity)[0] ?: "Unknown")
-                                                val dummyData = mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-")
-                                                callback.onResult(dummyData)
+                                                callback.onResult(mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-"))
                                             }
 
                                             override fun onFetchWeekendFormData(callback: FetchCallback) {
@@ -346,14 +346,50 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
 
-                                            override fun onViewPass(id: String, isWeekend: Boolean, onReady: (File?) -> Unit) {
-                                                // 1. Offline-first: serve immediately from persistent outpass cache if present
+                                            override fun onFetchVacationFormData(callback: FetchCallback) {
+                                                val regNo = Vault.getRegNo(this@MainActivity).takeIf { it.isNotBlank() } ?: (Vault.getCredentials(this@MainActivity)[0] ?: "Unknown")
+                                                val client = SessionManager.getSyncClient()
+                                                if (client == null) {
+                                                    callback.onResult(mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-", "maxAllowed" to "21"))
+                                                    return
+                                                }
+
+                                                lifecycleScope.launch(Dispatchers.IO) {
+                                                    try {
+                                                        client.authorizedId = regNo
+                                                        val html = client.fetchVacationOutingRawHtml(regNo, null)
+                                                        val parsed = OutingParser.parseVacationFormData(html)
+                                                        withContext(Dispatchers.Main) {
+                                                            if (parsed?.get("error") != null) {
+                                                                callback.onResult(parsed)
+                                                            } else {
+                                                                callback.onResult(
+                                                                    parsed ?: mapOf(
+                                                                        "name" to "Student",
+                                                                        "regNo" to regNo,
+                                                                        "appNo" to "N/A",
+                                                                        "gender" to "N/A",
+                                                                        "block" to "-",
+                                                                        "room" to "-",
+                                                                        "maxAllowed" to "21"
+                                                                    )
+                                                                )
+                                                            }
+                                                        }
+                                                    } catch (_: Exception) {
+                                                        withContext(Dispatchers.Main) {
+                                                            callback.onResult(mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-", "maxAllowed" to "21"))
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            override fun onViewPass(id: String, type: String, onReady: (File?) -> Unit) {
                                                 OutpassCacheManager.getCachedPass(this@MainActivity, id)?.let { cachedFile ->
                                                     onReady(cachedFile)
                                                     return
                                                 }
 
-                                                // 2. Fallback to live VTOP fetch only if status is strictly approved
                                                 lifecycleScope.launch(Dispatchers.IO) {
                                                     try {
                                                         val outing = Vault.getOutings(this@MainActivity).find { it.id == id }
@@ -374,7 +410,7 @@ class MainActivity : ComponentActivity() {
                                                             OutpassCacheManager.downloadAndSaveIfEligible(this@MainActivity, client, regNo, outing)
                                                         } else {
                                                             val fallback = File(filesDir, "outpasses/$id.pdf").apply { parentFile?.mkdirs() }
-                                                            if (client.downloadAndCacheOutpass(id, isWeekend, regNo, fallback)) fallback else null
+                                                            if (client.downloadAndCacheOutpass(id, type, regNo, fallback)) fallback else null
                                                         }
 
                                                         if (targetFile != null && targetFile.exists()) {
@@ -446,7 +482,7 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
 
-                                            override fun onDelete(id: String, isWeekend: Boolean) {
+                                            override fun onVacationSubmit(place: String, purpose: String, fromDate: String, toDate: String, fromTime: String, toTime: String, callback: FetchCallback) {
                                                 lifecycleScope.launch(Dispatchers.IO) {
                                                     try {
                                                         val regNo = Vault.getRegNo(this@MainActivity)
@@ -454,7 +490,33 @@ class MainActivity : ComponentActivity() {
                                                             ?: throw Exception("Session expired. Please pull down to sync again.")
 
                                                         client.authorizedId = regNo
-                                                        val success = client.deleteOuting(id, isWeekend)
+                                                        val responseMsg = client.submitVacationOuting(place, purpose, fromDate, toDate, fromTime, toTime)
+
+                                                        withContext(Dispatchers.Main) {
+                                                            if (responseMsg == "SUCCESS") {
+                                                                callback.onResult(mapOf("success" to "Vacation Request Submitted!"))
+                                                                lifecycleScope.launch { SyncManager.performSync(this@MainActivity) }
+                                                            } else if (responseMsg.startsWith("ERROR:")) {
+                                                                callback.onResult(mapOf("error" to responseMsg.substringAfter("ERROR:")))
+                                                            } else {
+                                                                callback.onResult(mapOf("error" to "Submission Failed from VTOP"))
+                                                            }
+                                                        }
+                                                    } catch (e: Exception) {
+                                                        withContext(Dispatchers.Main) { callback.onResult(mapOf("error" to (e.message ?: "Unknown Error"))) }
+                                                    }
+                                                }
+                                            }
+
+                                            override fun onDelete(id: String, type: String) {
+                                                lifecycleScope.launch(Dispatchers.IO) {
+                                                    try {
+                                                        val regNo = Vault.getRegNo(this@MainActivity)
+                                                        val client = SessionManager.getSyncClient()
+                                                            ?: throw Exception("Session expired. Please pull down to sync again.")
+
+                                                        client.authorizedId = regNo
+                                                        val success = client.deleteOuting(id, type)
 
                                                         withContext(Dispatchers.Main) {
                                                             if (success) {
@@ -524,6 +586,24 @@ class MainActivity : ComponentActivity() {
                                 }
                                 composable("proctor_details") {
                                     CapabilitiesProvider.ProctorDetailsScreenHost(
+                                        vtopClient = SessionManager.getSyncClient(),
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+                                composable("admin_marks") {
+                                    CapabilitiesProvider.AdminMarksScreenHost(
+                                        vtopClient = SessionManager.getSyncClient(),
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+                                composable("admin_grades") {
+                                    CapabilitiesProvider.AdminGradesScreenHost(
+                                        vtopClient = SessionManager.getSyncClient(),
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+                                composable("admin_grade_history") {
+                                    CapabilitiesProvider.AdminGradeHistoryScreenHost(
                                         vtopClient = SessionManager.getSyncClient(),
                                         onBack = { navController.popBackStack() }
                                     )

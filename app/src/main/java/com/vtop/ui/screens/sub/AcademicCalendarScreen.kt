@@ -502,10 +502,25 @@ fun CategoryFilters(options: List<String>, selectedOption: String, onOptionSelec
 
 @Composable
 fun NextEventDashboard(nextExam: TimelineEvent?, nextHoliday: TimelineEvent?, today: LocalDate) {
-    // Modifier.height(IntrinsicSize.Max) forces both cards to match the height of the taller one
+    val context = LocalContext.current
     Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (nextExam != null) CountdownCard(Modifier.weight(1f).fillMaxHeight(), nextExam, today, Color(0xFF8B5CF6))
-        if (nextHoliday != null) CountdownCard(Modifier.weight(1f).fillMaxHeight(), nextHoliday, today, Color(0xFF4ADE80))
+        if (nextExam != null) {
+            CountdownCard(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable {
+                        com.vtop.config.CapabilitiesProvider.onAcademicCalendarExamsCardTapped(context)
+                    },
+                event = nextExam,
+                today = today,
+                accentColor = Color(0xFF8B5CF6)
+            )
+        }
+        if (nextHoliday != null) {
+            CountdownCard(Modifier.weight(1f).fillMaxHeight(), nextHoliday, today, Color(0xFF4ADE80))
+        }
     }
 }
 

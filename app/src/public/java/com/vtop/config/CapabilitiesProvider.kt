@@ -9,7 +9,10 @@ object CapabilitiesProvider : PrivilegedCapabilities {
     @Composable
     override fun MoreScreenExtraEntries(
         onOpenAdminTimetables: () -> Unit,
-        onOpenProctorDetails: () -> Unit
+        onOpenProctorDetails: () -> Unit,
+        onOpenAdminMarks: () -> Unit,
+        onOpenAdminGrades: () -> Unit,
+        onOpenAdminGradeHistory: () -> Unit
     ) {
         // No-op in public APK
     }

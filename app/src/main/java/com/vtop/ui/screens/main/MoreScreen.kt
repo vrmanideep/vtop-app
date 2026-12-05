@@ -31,7 +31,10 @@ fun MoreScreen(
     onOpenGradeView: () -> Unit,
     onOpenSemesterTimetable: () -> Unit,
     onOpenAdminTimetables: () -> Unit = {},
-    onOpenProctorDetails: () -> Unit = {}
+    onOpenProctorDetails: () -> Unit = {},
+    onOpenAdminMarks: () -> Unit = {},
+    onOpenAdminGrades: () -> Unit = {},
+    onOpenAdminGradeHistory: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -66,7 +69,10 @@ fun MoreScreen(
         )
         CapabilitiesProvider.MoreScreenExtraEntries(
             onOpenAdminTimetables = onOpenAdminTimetables,
-            onOpenProctorDetails = onOpenProctorDetails
+            onOpenProctorDetails = onOpenProctorDetails,
+            onOpenAdminMarks = onOpenAdminMarks,
+            onOpenAdminGrades = onOpenAdminGrades,
+            onOpenAdminGradeHistory = onOpenAdminGradeHistory
         )
     }
 }
