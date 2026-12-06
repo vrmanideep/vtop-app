@@ -641,6 +641,24 @@ class MainActivity : FragmentActivity() {
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
+                                composable("biometric_log") {
+                                    BiometricLogScreen(
+                                        vtopClient = SessionManager.getSyncClient(),
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+                                composable("admin_syllabus") {
+                                    CapabilitiesProvider.AdminCourseSyllabusScreenHost(
+                                        vtopClient = SessionManager.getSyncClient(),
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+                                composable("admin_curriculum") {
+                                    CapabilitiesProvider.AdminCurriculumScreenHost(
+                                        vtopClient = SessionManager.getSyncClient(),
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
                             }
                         } else {
                             VtopSplashScreen()

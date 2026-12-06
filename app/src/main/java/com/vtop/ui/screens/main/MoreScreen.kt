@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.Award
 import com.composables.icons.lucide.BookOpen
 import com.composables.icons.lucide.CalendarDays
+import com.composables.icons.lucide.Fingerprint
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Users
 import com.vtop.config.CapabilitiesProvider
@@ -30,11 +31,14 @@ fun MoreScreen(
     onOpenCoursePage: () -> Unit,
     onOpenGradeView: () -> Unit,
     onOpenSemesterTimetable: () -> Unit,
+    onOpenBiometricLog: () -> Unit,
     onOpenAdminTimetables: () -> Unit = {},
     onOpenProctorDetails: () -> Unit = {},
     onOpenAdminMarks: () -> Unit = {},
     onOpenAdminGrades: () -> Unit = {},
-    onOpenAdminGradeHistory: () -> Unit = {}
+    onOpenAdminGradeHistory: () -> Unit = {},
+    onOpenAdminSyllabus: () -> Unit = {},
+    onOpenAdminCurriculum: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -67,12 +71,20 @@ fun MoreScreen(
             icon = Lucide.CalendarDays,
             onClick = onOpenSemesterTimetable
         )
+        MoreFeatureCard(
+            title = "Biometric Log",
+            subtitle = "View daily hostel & campus biometric punches",
+            icon = Lucide.Fingerprint,
+            onClick = onOpenBiometricLog
+        )
         CapabilitiesProvider.MoreScreenExtraEntries(
             onOpenAdminTimetables = onOpenAdminTimetables,
             onOpenProctorDetails = onOpenProctorDetails,
             onOpenAdminMarks = onOpenAdminMarks,
             onOpenAdminGrades = onOpenAdminGrades,
-            onOpenAdminGradeHistory = onOpenAdminGradeHistory
+            onOpenAdminGradeHistory = onOpenAdminGradeHistory,
+            onOpenAdminSyllabus = onOpenAdminSyllabus,
+            onOpenAdminCurriculum = onOpenAdminCurriculum
         )
     }
 }

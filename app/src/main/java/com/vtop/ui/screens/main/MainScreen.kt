@@ -99,7 +99,10 @@ fun MainScreen(
     onOpenProctorDetails: () -> Unit = { navController.navigate("proctor_details") },
     onOpenAdminMarks: () -> Unit = { navController.navigate("admin_marks") },
     onOpenAdminGrades: () -> Unit = { navController.navigate("admin_grades") },
-    onOpenAdminGradeHistory: () -> Unit = { navController.navigate("admin_grade_history") }
+    onOpenAdminGradeHistory: () -> Unit = { navController.navigate("admin_grade_history") },
+    onOpenBiometricLog: () -> Unit = { navController.navigate("biometric_log") },
+    onOpenAdminSyllabus: () -> Unit = { navController.navigate("admin_syllabus") },
+    onOpenAdminCurriculum: () -> Unit = { navController.navigate("admin_curriculum") }
 ) {
     HomepagePermissionHandler()
 
@@ -229,7 +232,10 @@ fun MainScreen(
                             onOpenAdminMarks = onOpenAdminMarks,
                             onOpenAdminGrades = onOpenAdminGrades,
                             onOpenAdminGradeHistory = onOpenAdminGradeHistory,
-                            onOpenSemesterTimetable = { navController.navigate("semester_timetable") }
+                            onOpenSemesterTimetable = { navController.navigate("semester_timetable") },
+                            onOpenBiometricLog = onOpenBiometricLog,
+                            onOpenAdminSyllabus = onOpenAdminSyllabus,
+                            onOpenAdminCurriculum = onOpenAdminCurriculum
                         )
                     }
                     "PROFILE" -> {

@@ -711,6 +711,17 @@ public class VtopClient {
         return executeWafFetch("/processViewStudentAttendance", body, "/academics/common/StudentAttendance");
     }
 
+    public String fetchBiometricLogRawHtml(String dateDdMmYyyy) {
+        activateMenu("/academics/biometriclogdisplay");
+        RequestBody body = new FormBody.Builder()
+                .add("_csrf", csrfToken)
+                .add("fromDate", dateDdMmYyyy)
+                .add("authorizedID", authorizedId)
+                .add("x", getGmtTimestamp())
+                .build();
+        return executeWafFetch("/getStudBioHistory", body, "/content?");
+    }
+
     public String fetchMarksRawHtml(String semId, StatusListener listener) {
         activateMenu("/examinations/StudentMarkView");
         RequestBody body = new MultipartBody.Builder()

@@ -12,7 +12,9 @@ object CapabilitiesProvider : PrivilegedCapabilities {
         onOpenProctorDetails: () -> Unit,
         onOpenAdminMarks: () -> Unit,
         onOpenAdminGrades: () -> Unit,
-        onOpenAdminGradeHistory: () -> Unit
+        onOpenAdminGradeHistory: () -> Unit,
+        onOpenAdminSyllabus: () -> Unit,
+        onOpenAdminCurriculum: () -> Unit
     ) {
         // No-op in public APK
     }

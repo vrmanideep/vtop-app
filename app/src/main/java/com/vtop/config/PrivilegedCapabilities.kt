@@ -16,7 +16,9 @@ interface PrivilegedCapabilities {
         onOpenProctorDetails: () -> Unit,
         onOpenAdminMarks: () -> Unit = {},
         onOpenAdminGrades: () -> Unit = {},
-        onOpenAdminGradeHistory: () -> Unit = {}
+        onOpenAdminGradeHistory: () -> Unit = {},
+        onOpenAdminSyllabus: () -> Unit = {},
+        onOpenAdminCurriculum: () -> Unit = {}
     )
 
     @Composable
@@ -37,6 +39,16 @@ interface PrivilegedCapabilities {
 
     @Composable
     fun AdminGradeHistoryScreenHost(vtopClient: VtopClient?, onBack: () -> Unit) {
+        onBack()
+    }
+
+    @Composable
+    fun AdminCourseSyllabusScreenHost(vtopClient: VtopClient?, onBack: () -> Unit) {
+        onBack()
+    }
+
+    @Composable
+    fun AdminCurriculumScreenHost(vtopClient: VtopClient?, onBack: () -> Unit) {
         onBack()
     }
 }
