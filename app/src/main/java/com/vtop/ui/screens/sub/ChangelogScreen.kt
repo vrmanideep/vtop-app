@@ -35,6 +35,19 @@ data class ReleaseLog(
 
 val releaseHistory = listOf(
     ReleaseLog(
+        version = "Version 1.2.6",
+        tag = "v1.2.6",
+        date = "06 Dec 2026",
+        features = listOf(
+            "Added a Biometric Log viewer for checking daily hostel and campus biometric punch records by date.",
+            "Split VtopOutingsTab into General, Vacation, and Weekend tabs with a 3-option FAB menu, added full Vacation request submission and deletion support, and linked overlapping date conflicts directly to the existing outing card.",
+            "Added automatic 2–30 character (including symbol) OTP extraction from VTOP Gmail messages and updated OtpForm to a paste-friendly text field with 2–30 character validation."
+        ),
+        fixes = listOf(
+            "Activated StudentLeaveSelection before fetching or submitting General and Vacation forms, surfaced VTOP SweetAlert success and error messages on outing submission and cancellation, persisted the last sync timestamp on foreground sync completion, and removed duplicate exam seating notifications."
+        )
+    ),
+    ReleaseLog(
         version = "Version 1.2.5",
         tag = "v1.2.5",
         date = "4 Dec 2026",
