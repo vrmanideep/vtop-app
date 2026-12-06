@@ -99,7 +99,33 @@ class LoginActivity : ComponentActivity() {
                                             loginSuccess = client.autoLogin(this@LoginActivity, object : VtopClient.LoginListener {
                                                 override fun onStatusUpdate(message: String) { Log.d("VTOP_LOGIN", message) }
                                                 override fun onOtpRequired(resolver: VtopClient.OtpResolver) {
-                                                    lifecycleScope.launch(Dispatchers.Main) { AppState.currentOtpResolver.value = resolver }
+                                                    lifecycleScope.launch(Dispatchers.IO) {
+                                                        val otpRequestedTime = System.currentTimeMillis()
+                                                        val savedEmail = Vault.getGoogleEmail(this@LoginActivity)
+
+                                                        if (savedEmail.isNotBlank()) {
+                                                            var extractedOtp: String? = null
+                                                            for (i in 1..6) {
+                                                                delay(3.seconds)
+                                                                extractedOtp = com.vtop.logic.GmailOtpExtractor.getLatestVtopOtp(
+                                                                    context = this@LoginActivity,
+                                                                    emailAddress = savedEmail,
+                                                                    otpRequestedTime = otpRequestedTime,
+                                                                    expectedLength = resolver.expectedLength
+                                                                )
+                                                                if (extractedOtp != null) break
+                                                            }
+
+                                                            if (extractedOtp != null) {
+                                                                resolver.submit(extractedOtp)
+                                                                return@launch
+                                                            }
+                                                        }
+
+                                                        withContext(Dispatchers.Main) {
+                                                            AppState.currentOtpResolver.value = resolver
+                                                        }
+                                                    }
                                                 }
                                             })
                                         }

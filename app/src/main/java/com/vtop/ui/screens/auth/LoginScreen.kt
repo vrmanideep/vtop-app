@@ -131,6 +131,7 @@ fun LoginScreen(savedReg: String?, savedPass: String?, callback: AuthActionCallb
                 )
             } else {
                 OtpForm(
+                    otpLength = otpResolver.expectedLength,
                     onVerify = { otp ->
                         otpResolver.submit(otp)
                         AppState.currentOtpResolver.value = null
