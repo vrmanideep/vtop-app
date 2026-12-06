@@ -96,7 +96,12 @@ class VtopSyncWorker(
                                     var extractedOtp: String? = null
                                     for (attempt in 1..6) {
                                         delay(3.seconds)
-                                        extractedOtp = GmailOtpExtractor.getLatestVtopOtp(context, savedEmail, otpRequestedTime)
+                                        extractedOtp = GmailOtpExtractor.getLatestVtopOtp(
+                                            context = context,
+                                            emailAddress = savedEmail,
+                                            otpRequestedTime = otpRequestedTime,
+                                            expectedLength = resolver.expectedLength
+                                        )
                                         if (extractedOtp != null) break
                                     }
 
@@ -200,22 +205,6 @@ class VtopSyncWorker(
                     }
                     ExamsRepository.update(context, newExams)
 
-                    newlySeatedExams.forEach { exam ->
-                        val dateTimeString = "${exam.examDate} ${exam.reportingTime.clean().ifBlank { "09:00 AM" }}"
-                        val examStartTimeMillis = try {
-                            SimpleDateFormat("dd-MMM-yyyy hh:mm a", Locale.ENGLISH).parse(dateTimeString)?.time ?: System.currentTimeMillis()
-                        } catch (_: Exception) { System.currentTimeMillis() }
-
-                        NotificationHelper.showExamSeatNotification(
-                            context = context,
-                            title = "Exam Seating Allotment",
-                            message = "${exam.venue} | Seat ${exam.seatLocation} (${exam.seatNumber}) | ${exam.courseCode} ${exam.examType}",
-                            examStartTimeMillis = examStartTimeMillis
-                        )
-                        delay(1.seconds)
-                    }
-                    ExamsRepository.update(context, newExams)
-
                     // --- LOCAL BACKGROUND CALENDAR SYNC ---
                     val savedCalId = com.vtop.core.SharedVaultBridge.getLong(context, "VTOP_PREFS", "CALENDAR_ID", -1L)
 
@@ -265,7 +254,10 @@ class VtopSyncWorker(
             val oldOutings: List<OutingModel> = Vault.getOutings(context) ?: emptyList()
             val genHtml = client.fetchGeneralOutingRawHtml(authorizedId, null) ?: ""
             val weekHtml = client.fetchWeekendOutingRawHtml(authorizedId, null) ?: ""
-            val newOutings = OutingParser.parseGeneral(genHtml) + OutingParser.parseWeekend(weekHtml)
+            val vacHtml = client.fetchVacationOutingRawHtml(authorizedId, null) ?: ""
+            val newOutings = OutingParser.parseGeneral(genHtml) +
+                    OutingParser.parseWeekend(weekHtml) +
+                    OutingParser.parseVacation(vacHtml)
 
             if (newOutings.isNotEmpty()) {
                 OutpassCacheManager.autoCacheUpcomingApproved(context, client, authorizedId, newOutings)

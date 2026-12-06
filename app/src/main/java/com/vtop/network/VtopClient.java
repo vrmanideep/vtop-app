@@ -778,35 +778,66 @@ public class VtopClient {
     }
 
     public String fetchLeaveSelectionRawHtml(String regNo, StatusListener listener) {
-        return postSimpleWithAuth("/hostel/StudentLeaveSelection", regNo);
+        return postMenuWithAuth("/hostel/StudentLeaveSelection", regNo);
     }
 
     public String fetchGeneralOutingRawHtml(String regNo, StatusListener listener) {
-        return postSimpleWithAuth("/hostel/StudentGeneralOuting", regNo);
+        postMenuWithAuth("/hostel/StudentLeaveSelection", regNo);
+        return postSubPageWithAuth("/hostel/StudentGeneralOuting", regNo);
     }
 
     public String fetchWeekendOutingRawHtml(String regNo, StatusListener listener) {
-        return postSimpleWithAuth("/hostel/StudentWeekendOuting", regNo);
+        return postMenuWithAuth("/hostel/StudentWeekendOuting", regNo);
     }
 
     public String fetchVacationOutingRawHtml(String regNo, StatusListener listener) {
-        return postSimpleWithAuth("/hostel/StudentVacationRequest", regNo);
+        postMenuWithAuth("/hostel/StudentLeaveSelection", regNo);
+        return postSubPageWithAuth("/hostel/StudentVacationRequest", regNo);
     }
 
-    private String postSimpleWithAuth(String endpoint, String authId) {
+    private String postMenuWithAuth(String endpoint, String authId) {
         long start = SystemClock.elapsedRealtime();
         try {
             RequestBody body = new FormBody.Builder()
                     .add("_csrf", csrfToken)
                     .add("verifyMenu", "true")
                     .add("authorizedID", authId)
-                    .add("nocache", "@(" + System.currentTimeMillis() + ")")
+                    .add("nocache", "@(new Date().getTime())")
                     .build();
             Request req = new Request.Builder()
                     .url(BASE_URL + endpoint)
                     .post(body)
                     .header("X-Requested-With", "XMLHttpRequest")
                     .header("Referer", BASE_URL + "/content?")
+                    .header("Origin", "https://vtop.vitap.ac.in")
+                    .build();
+            try (Response res = client.newCall(req).execute()) {
+                String html = res.body() != null ? res.body().string() : null;
+                long elapsed = SystemClock.elapsedRealtime() - start;
+                Log.d(TAG, "[ENDPOINT] POST /vtop" + endpoint + " -> HTTP " + res.code() + " | duration=" + elapsed + "ms | len=" + (html != null ? html.length() : 0));
+                return html;
+            }
+        } catch (Exception e) {
+            long elapsed = SystemClock.elapsedRealtime() - start;
+            Log.e(TAG, "[ENDPOINT] POST /vtop" + endpoint + " FAILED after " + elapsed + "ms", e);
+            return null;
+        }
+    }
+
+    private String postSubPageWithAuth(String endpoint, String authId) {
+        long start = SystemClock.elapsedRealtime();
+        try {
+            RequestBody body = new FormBody.Builder()
+                    .add("authorizedID", authId)
+                    .add("_csrf", csrfToken)
+                    .add("x", getGmtTimestamp())
+                    .build();
+            Request req = new Request.Builder()
+                    .url(BASE_URL + endpoint)
+                    .post(body)
+                    .header("X-Requested-With", "XMLHttpRequest")
+                    .header("Referer", BASE_URL + "/content?")
+                    .header("Origin", "https://vtop.vitap.ac.in")
                     .build();
             try (Response res = client.newCall(req).execute()) {
                 String html = res.body() != null ? res.body().string() : null;
@@ -840,6 +871,7 @@ public class VtopClient {
             String toTime
     ) {
         try {
+            postMenuWithAuth("/hostel/StudentLeaveSelection", authorizedId);
             RequestBody applyBody = new FormBody.Builder()
                     .add("authorizedID", authorizedId)
                     .add("_csrf", csrfToken)
@@ -1019,7 +1051,7 @@ public class VtopClient {
         return downloadAndCacheOutpass(bookingId, isWeekend ? "WEEKEND" : "GENERAL", regNo, outputFile);
     }
 
-    public boolean deleteOuting(String id, String outingType) {
+    public String deleteOuting(String id, String outingType) {
         try {
             boolean isWeekend = "WEEKEND".equalsIgnoreCase(outingType);
             boolean isVacation = "VACATION".equalsIgnoreCase(outingType);
@@ -1044,10 +1076,24 @@ public class VtopClient {
             }
 
             String res = executeWafFetch(endpoint, formBuilder.build(), "/content?");
-            return res != null;
+            if (res != null) {
+                Document resDoc = Jsoup.parse(res);
+
+                Element jsonBom = resDoc.selectFirst("input#jsonBom");
+                if (jsonBom != null && !jsonBom.attr("value").isEmpty() && !"null".equalsIgnoreCase(jsonBom.attr("value"))) {
+                    return "ERROR:" + jsonBom.attr("value");
+                }
+
+                Element successFlag = resDoc.selectFirst("input#success");
+                if (successFlag != null && !successFlag.attr("value").isEmpty() && !"null".equalsIgnoreCase(successFlag.attr("value"))) {
+                    return "SUCCESS:" + successFlag.attr("value");
+                }
+                return "SUCCESS:Leave Cancelled!";
+            }
+            return "ERROR:Session expired or unable to cancel request.";
         } catch (Exception e) {
             Log.e(TAG, "deleteOuting exception", e);
-            return false;
+            return "ERROR:" + e.getMessage();
         }
     }
 

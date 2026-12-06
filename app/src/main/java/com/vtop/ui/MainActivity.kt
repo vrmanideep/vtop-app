@@ -82,6 +82,23 @@ class MainActivity : FragmentActivity() {
     private val isDataLoaded = mutableStateOf(false)
     private val updateTriggerFlow = MutableStateFlow(false)
 
+    private fun refreshAllOutingsSync(client: VtopClient, regNo: String) {
+        try {
+            val oldOutings = Vault.getOutings(this@MainActivity) ?: emptyList()
+            val genHtml = client.fetchGeneralOutingRawHtml(regNo, null) ?: ""
+            val weekHtml = client.fetchWeekendOutingRawHtml(regNo, null) ?: ""
+            val vacHtml = client.fetchVacationOutingRawHtml(regNo, null) ?: ""
+            val allOutings = OutingParser.parseGeneral(genHtml) +
+                    OutingParser.parseWeekend(weekHtml) +
+                    OutingParser.parseVacation(vacHtml)
+            if (allOutings.isNotEmpty()) {
+                OutpassCacheManager.autoCacheUpcomingApproved(this@MainActivity, client, regNo, allOutings)
+                OutpassCacheManager.notifyStatusChanges(this@MainActivity, oldOutings, allOutings)
+                OutingsRepository.update(this@MainActivity, allOutings)
+            }
+        } catch (_: Exception) { }
+    }
+
     override fun onResume() {
         super.onResume()
         AppState.isAppInForeground = true
@@ -292,7 +309,18 @@ class MainActivity : FragmentActivity() {
                                         outingHandler = object : OutingActionHandler {
                                             override fun onFetchGeneralFormData(callback: FetchCallback) {
                                                 val regNo = Vault.getRegNo(this@MainActivity).takeIf { it.isNotBlank() } ?: (Vault.getCredentials(this@MainActivity)[0] ?: "Unknown")
-                                                callback.onResult(mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-"))
+                                                val client = SessionManager.getSyncClient()
+                                                if (client == null) {
+                                                    callback.onResult(mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-"))
+                                                    return
+                                                }
+                                                lifecycleScope.launch(Dispatchers.IO) {
+                                                    client.authorizedId = regNo
+                                                    refreshAllOutingsSync(client, regNo)
+                                                    withContext(Dispatchers.Main) {
+                                                        callback.onResult(mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-"))
+                                                    }
+                                                }
                                             }
 
                                             override fun onFetchWeekendFormData(callback: FetchCallback) {
@@ -313,6 +341,7 @@ class MainActivity : FragmentActivity() {
                                                 lifecycleScope.launch(Dispatchers.IO) {
                                                     try {
                                                         client.authorizedId = regNo
+                                                        refreshAllOutingsSync(client, regNo)
                                                         val html = client.fetchWeekendOutingRawHtml(regNo, null)
                                                         if (!html.isNullOrBlank()) {
                                                             val doc = Jsoup.parse(html)
@@ -357,6 +386,7 @@ class MainActivity : FragmentActivity() {
                                                 lifecycleScope.launch(Dispatchers.IO) {
                                                     try {
                                                         client.authorizedId = regNo
+                                                        refreshAllOutingsSync(client, regNo)
                                                         val html = client.fetchVacationOutingRawHtml(regNo, null)
                                                         val parsed = OutingParser.parseVacationFormData(html)
                                                         withContext(Dispatchers.Main) {
@@ -507,7 +537,6 @@ class MainActivity : FragmentActivity() {
                                                     }
                                                 }
                                             }
-
                                             override fun onDelete(id: String, type: String) {
                                                 lifecycleScope.launch(Dispatchers.IO) {
                                                     try {
@@ -516,18 +545,22 @@ class MainActivity : FragmentActivity() {
                                                             ?: throw Exception("Session expired. Please pull down to sync again.")
 
                                                         client.authorizedId = regNo
-                                                        val success = client.deleteOuting(id, type)
+                                                        val resultMsg = client.deleteOuting(id, type)
 
                                                         withContext(Dispatchers.Main) {
-                                                            if (success) {
-                                                                Toast.makeText(this@MainActivity, "Leave Cancelled!", Toast.LENGTH_SHORT).show()
+                                                            if (resultMsg.startsWith("SUCCESS")) {
+                                                                val msg = resultMsg.substringAfter(":", "Leave Cancelled!").ifBlank { "Leave Cancelled!" }
+                                                                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
                                                                 lifecycleScope.launch { SyncManager.performSync(this@MainActivity) }
                                                             } else {
-                                                                Toast.makeText(this@MainActivity, "Failed to cancel request.", Toast.LENGTH_SHORT).show()
+                                                                val err = resultMsg.substringAfter(":", "Failed to cancel request.")
+                                                                Toast.makeText(this@MainActivity, err, Toast.LENGTH_LONG).show()
                                                             }
                                                         }
                                                     } catch (e: Exception) {
-                                                        withContext(Dispatchers.Main) { Toast.makeText(this@MainActivity, "Error: ${e.message}", Toast.LENGTH_SHORT).show() }
+                                                        withContext(Dispatchers.Main) {
+                                                            Toast.makeText(this@MainActivity, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
                                                 }
                                             }

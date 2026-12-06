@@ -17,8 +17,15 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -30,6 +37,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -38,6 +46,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -53,13 +62,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -103,6 +112,55 @@ private fun formatDate(dateStr: String?, yearFormat: Boolean = false): String {
         if (date != null) SimpleDateFormat(outFmt, Locale.ENGLISH).format(date) else cleanDate
     } catch (_: Exception) {
         cleanDate
+    }
+}
+
+private fun parseOutingDateMillis(dateStr: String?): Long? {
+    if (dateStr.isNullOrBlank()) return null
+    val cleanDate = dateStr.trim().substringBefore(" ")
+    return try {
+        val inFmt = if (cleanDate.contains("-") && cleanDate.split("-")[0].length == 4) "yyyy-MM-dd" else "dd-MMM-yyyy"
+        SimpleDateFormat(inFmt, Locale.ENGLISH).parse(cleanDate)?.time
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun findOverlappingOuting(
+    outings: List<OutingModel>,
+    reqStartMillis: Long,
+    reqEndMillis: Long
+): OutingModel? {
+    val normReqStart = Calendar.getInstance().apply {
+        timeInMillis = reqStartMillis
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val normReqEnd = Calendar.getInstance().apply {
+        timeInMillis = reqEndMillis
+        set(Calendar.HOUR_OF_DAY, 23)
+        set(Calendar.MINUTE, 59)
+        set(Calendar.SECOND, 59)
+        set(Calendar.MILLISECOND, 999)
+    }.timeInMillis
+
+    return outings.firstOrNull { item ->
+        val st = item.status.uppercase(Locale.ENGLISH)
+        if (st.contains("REJECT") || st.contains("CANCEL") || st.contains("DECLINE")) return@firstOrNull false
+
+        val oStart = parseOutingDateMillis(item.fromDate) ?: return@firstOrNull false
+        val oEndRaw = parseOutingDateMillis(if (item.type.equals("WEEKEND", true)) item.fromDate else item.toDate) ?: oStart
+        val oEnd = Calendar.getInstance().apply {
+            timeInMillis = oEndRaw
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
+        }.timeInMillis
+
+        normReqStart <= oEnd && normReqEnd >= oStart
     }
 }
 
@@ -218,7 +276,14 @@ private fun savePdfToDownloads(context: Context, sourceFile: File, fileName: Str
 }
 
 @Composable
-fun VtopAlert(title: String, message: String, isSuccess: Boolean, onDismiss: () -> Unit) {
+fun VtopAlert(
+    title: String,
+    message: String,
+    isSuccess: Boolean,
+    actionLabel: String? = null,
+    onActionClick: (() -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -234,7 +299,19 @@ fun VtopAlert(title: String, message: String, isSuccess: Boolean, onDismiss: () 
         },
         text = { Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant) },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("OK", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (actionLabel != null && onActionClick != null) {
+                    TextButton(onClick = {
+                        onDismiss()
+                        onActionClick()
+                    }) {
+                        Text(actionLabel, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("OK", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                }
+            }
         },
         containerColor = MaterialTheme.colorScheme.surface
     )
@@ -246,23 +323,94 @@ fun VtopAlert(title: String, message: String, isSuccess: Boolean, onDismiss: () 
 fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler) {
     LaunchedEffect(Unit) { AnalyticsManager.logScreenView("Outings_Screen") }
     val context = LocalContext.current
-    val pagerState = rememberPagerState(pageCount = { 2 })
+    val pagerState = rememberPagerState(pageCount = { 3 })
     val coroutineScope = rememberCoroutineScope()
 
+    var showFabMenu by remember { mutableStateOf(false) }
     var showWizardType by remember { mutableStateOf<String?>(null) }
-    var isFetchingForm by remember { mutableStateOf(false) }
+    var maxAllowedDays by remember { mutableIntStateOf(15) }
+    var fetchingOption by remember { mutableStateOf<String?>(null) }
 
     var viewingPdfFile by remember { mutableStateOf<File?>(null) }
     var fetchingPdfIds by remember { mutableStateOf(setOf<String>()) }
 
+    var highlightedOutingId by remember { mutableStateOf<String?>(null) }
     var alertTitle by remember { mutableStateOf<String?>(null) }
     var alertMessage by remember { mutableStateOf<String?>(null) }
     var alertIsSuccess by remember { mutableStateOf(false) }
+    var alertActionLabel by remember { mutableStateOf<String?>(null) }
+    var alertActionCallback by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    val triggerAlert = { title: String, message: String, isSuccess: Boolean ->
-        alertTitle = title
-        alertMessage = message
-        alertIsSuccess = isSuccess
+    LaunchedEffect(highlightedOutingId) {
+        if (highlightedOutingId != null) {
+            delay(3_000L)
+            highlightedOutingId = null
+        }
+    }
+
+    val triggerAlert: (String, String, Boolean, String?, (() -> Unit)?) -> Unit =
+        { title, message, isSuccess, actionLabel, onAction ->
+            alertTitle = title
+            alertMessage = message
+            alertIsSuccess = isSuccess
+            alertActionLabel = actionLabel
+            alertActionCallback = onAction
+        }
+
+    fun jumpToOuting(target: OutingModel) {
+        showWizardType = null
+        showFabMenu = false
+        val targetPage = when (target.type.trim().uppercase(Locale.ENGLISH)) {
+            "GENERAL" -> 0
+            "VACATION" -> 1
+            else -> 2
+        }
+        highlightedOutingId = target.id
+        coroutineScope.launch {
+            pagerState.animateScrollToPage(targetPage)
+        }
+    }
+
+    fun selectRequestOption(type: String) {
+        if (fetchingOption != null) return
+        fetchingOption = type
+        when (type) {
+            "GENERAL" -> {
+                handler.onFetchGeneralFormData { data ->
+                    fetchingOption = null
+                    showFabMenu = false
+                    if (data != null && data["error"] == null) {
+                        maxAllowedDays = 15
+                        showWizardType = "GENERAL"
+                    } else {
+                        triggerAlert("Error", data?.get("error") ?: "Failed to load form from VTOP.", false, null, null)
+                    }
+                }
+            }
+            "VACATION" -> {
+                handler.onFetchVacationFormData { data ->
+                    fetchingOption = null
+                    showFabMenu = false
+                    if (data != null && data["error"] == null) {
+                        maxAllowedDays = data["maxAllowed"]?.toIntOrNull() ?: 21
+                        showWizardType = "VACATION"
+                    } else {
+                        triggerAlert("Notice", data?.get("error") ?: "Vacation portal is currently locked.", false, null, null)
+                    }
+                }
+            }
+            "WEEKEND" -> {
+                handler.onFetchWeekendFormData { data ->
+                    fetchingOption = null
+                    showFabMenu = false
+                    if (data != null && data["error"] == null) {
+                        showWizardType = "WEEKEND"
+                    } else {
+                        triggerAlert("Notice", data?.get("error") ?: "Weekend Outing portal is closed.", false, null, null)
+                    }
+                }
+            }
+        }
     }
 
     if (alertTitle != null) {
@@ -270,40 +418,76 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
             title = alertTitle!!,
             message = alertMessage ?: "",
             isSuccess = alertIsSuccess,
-            onDismiss = { alertTitle = null }
+            actionLabel = alertActionLabel,
+            onActionClick = alertActionCallback,
+            onDismiss = {
+                alertTitle = null
+                alertActionLabel = null
+                alertActionCallback = null
+            }
         )
     }
 
     Scaffold(
         containerColor = Color.Transparent,
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = {
-                    isFetchingForm = true
-                    val isGeneral = pagerState.currentPage == 0
-                    if (isGeneral) {
-                        handler.onFetchGeneralFormData { data ->
-                            isFetchingForm = false
-                            if (data != null && data["error"] == null) showWizardType = "GENERAL"
-                            else triggerAlert("Error", data?.get("error") ?: "Failed to load form from VTOP.", false)
-                        }
-                    } else {
-                        handler.onFetchWeekendFormData { data ->
-                            isFetchingForm = false
-                            if (data != null && data["error"] == null) showWizardType = "WEEKEND"
-                            else triggerAlert("Notice", data?.get("error") ?: "Weekend Outing portal is closed.", false)
-                        }
-                    }
-                },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                shape = RoundedCornerShape(16.dp),
+            Column(
+                horizontalAlignment = Alignment.End,
                 modifier = Modifier.padding(bottom = 96.dp)
             ) {
-                if (isFetchingForm) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                } else {
-                    Text("+ New request", fontWeight = FontWeight.Bold)
+                AnimatedVisibility(
+                    visible = showFabMenu,
+                    enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                    exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    ) {
+                        FabOptionPill(
+                            label = "General Outing",
+                            subtitle = "1 to 15 days",
+                            icon = Lucide.Briefcase,
+                            isLoading = fetchingOption == "GENERAL",
+                            enabled = fetchingOption == null,
+                            onClick = { selectRequestOption("GENERAL") }
+                        )
+                        FabOptionPill(
+                            label = "Vacation",
+                            subtitle = "Up to 21 days",
+                            icon = Lucide.Plane,
+                            isLoading = fetchingOption == "VACATION",
+                            enabled = fetchingOption == null,
+                            onClick = { selectRequestOption("VACATION") }
+                        )
+                        FabOptionPill(
+                            label = "Weekend Outing",
+                            subtitle = "Same-day outing",
+                            icon = Lucide.Compass,
+                            isLoading = fetchingOption == "WEEKEND",
+                            enabled = fetchingOption == null,
+                            onClick = { selectRequestOption("WEEKEND") }
+                        )
+                    }
+                }
+
+                ExtendedFloatingActionButton(
+                    onClick = { if (fetchingOption == null) showFabMenu = !showFabMenu },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Icon(
+                        imageVector = if (showFabMenu) Icons.Default.Close else Icons.Default.Add,
+                        contentDescription = if (showFabMenu) "Close options" else "New request",
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (showFabMenu) "Close" else "New request",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -311,22 +495,31 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
         Box(modifier = Modifier.fillMaxSize()) {
 
             HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
-                val currentType = if (page == 0) "GENERAL" else "WEEKEND"
+                val currentType = when (page) {
+                    0 -> "GENERAL"
+                    1 -> "VACATION"
+                    else -> "WEEKEND"
+                }
 
-                val filteredOutings = outingsData.filter {
-                    it.type.trim().uppercase(Locale.getDefault()) == currentType
-                }.sortedByDescending { outing ->
-                    try {
-                        val dateStr = outing.fromDate.trim().substringBefore(" ")
-                        if (dateStr.contains("-") && dateStr.split("-")[0].length == 4) {
-                            SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH).parse(dateStr)?.time ?: 0L
-                        } else if (dateStr.isNotEmpty()) {
-                            SimpleDateFormat("dd-MMM-yyyy", Locale.ENGLISH).parse(dateStr)?.time ?: 0L
-                        } else 0L
-                    } catch (_: Exception) { 0L }
+                val filteredOutings = remember(outingsData, currentType) {
+                    outingsData.filter {
+                        it.type.trim().uppercase(Locale.getDefault()) == currentType
+                    }.sortedByDescending { outing ->
+                        parseOutingDateMillis(outing.fromDate) ?: 0L
+                    }
+                }
+
+                val listState = rememberLazyListState()
+                LaunchedEffect(highlightedOutingId, filteredOutings) {
+                    val targetId = highlightedOutingId ?: return@LaunchedEffect
+                    val idx = filteredOutings.indexOfFirst { it.id == targetId }
+                    if (idx >= 0) {
+                        listState.animateScrollToItem(idx)
+                    }
                 }
 
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 140.dp, bottom = 160.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -341,13 +534,14 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
                             }
                             ActiveOutingCard(
                                 outing = outing,
+                                isHighlighted = highlightedOutingId == outing.id,
                                 isCachedOffline = isCachedOffline,
                                 isFetching = fetchingPdfIds.contains(outing.id),
                                 isSharing = fetchingPdfIds.contains(outing.id + "_share"),
                                 isDownloading = fetchingPdfIds.contains(outing.id + "_dl"),
                                 onViewPass = {
                                     fetchingPdfIds = fetchingPdfIds + outing.id
-                                    handler.onViewPass(outing.id, outing.type == "WEEKEND") { file: File? ->
+                                    handler.onViewPass(outing.id, outing.type) { file: File? ->
                                         fetchingPdfIds = fetchingPdfIds - outing.id
                                         if (file != null) viewingPdfFile = file
                                         else Toast.makeText(context, "Failed to download outpass.", Toast.LENGTH_SHORT).show()
@@ -355,7 +549,7 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
                                 },
                                 onSharePass = {
                                     fetchingPdfIds = fetchingPdfIds + (outing.id + "_share")
-                                    handler.onViewPass(outing.id, outing.type == "WEEKEND") { file: File? ->
+                                    handler.onViewPass(outing.id, outing.type) { file: File? ->
                                         fetchingPdfIds = fetchingPdfIds - (outing.id + "_share")
                                         if (file != null) sharePdf(context, file, outing.id)
                                         else Toast.makeText(context, "Failed to download pass for sharing.", Toast.LENGTH_SHORT).show()
@@ -363,13 +557,13 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
                                 },
                                 onDownloadPass = {
                                     fetchingPdfIds = fetchingPdfIds + (outing.id + "_dl")
-                                    handler.onViewPass(outing.id, outing.type == "WEEKEND") { file: File? ->
+                                    handler.onViewPass(outing.id, outing.type) { file: File? ->
                                         fetchingPdfIds = fetchingPdfIds - (outing.id + "_dl")
                                         if (file != null) savePdfToDownloads(context, file, "${outing.id}.pdf")
                                         else Toast.makeText(context, "Failed to download outpass.", Toast.LENGTH_SHORT).show()
                                     }
                                 },
-                                onDelete = { handler.onDelete(outing.id, outing.type == "WEEKEND") }
+                                onDelete = { handler.onDelete(outing.id, outing.type) }
                             )
                         }
                     } else {
@@ -385,11 +579,20 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
                                 Spacer(Modifier.height(16.dp))
                                 Text("No outings yet this semester", color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                                 Spacer(Modifier.height(8.dp))
-                                Text("Tap the button below to submit your first request", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f), fontSize = 12.sp)
+                                Text("Tap + New request below to submit a request", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f), fontSize = 12.sp)
                             }
                         }
                     }
                 }
+            }
+
+            if (showFabMenu) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .clickable { if (fetchingOption == null) showFabMenu = false }
+                )
             }
 
             TabRow(
@@ -410,14 +613,21 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
                 Tab(
                     selected = pagerState.currentPage == 0,
                     onClick = { coroutineScope.launch { pagerState.animateScrollToPage(0) } },
-                    text = { Text("General", fontSize = 15.sp, fontWeight = if (pagerState.currentPage == 0) FontWeight.Bold else FontWeight.Medium) },
+                    text = { Text("General", fontSize = 14.sp, fontWeight = if (pagerState.currentPage == 0) FontWeight.Bold else FontWeight.Medium) },
                     selectedContentColor = MaterialTheme.colorScheme.onSurface,
                     unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Tab(
                     selected = pagerState.currentPage == 1,
                     onClick = { coroutineScope.launch { pagerState.animateScrollToPage(1) } },
-                    text = { Text("Weekend", fontSize = 15.sp, fontWeight = if (pagerState.currentPage == 1) FontWeight.Bold else FontWeight.Medium) },
+                    text = { Text("Vacation", fontSize = 14.sp, fontWeight = if (pagerState.currentPage == 1) FontWeight.Bold else FontWeight.Medium) },
+                    selectedContentColor = MaterialTheme.colorScheme.onSurface,
+                    unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Tab(
+                    selected = pagerState.currentPage == 2,
+                    onClick = { coroutineScope.launch { pagerState.animateScrollToPage(2) } },
+                    text = { Text("Weekend", fontSize = 14.sp, fontWeight = if (pagerState.currentPage == 2) FontWeight.Bold else FontWeight.Medium) },
                     selectedContentColor = MaterialTheme.colorScheme.onSurface,
                     unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -430,19 +640,82 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
             onDismissRequest = { showWizardType = null },
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
         ) {
-            // Force true black background here to eliminate the white/grey shade
             Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
                 OutingWizardDialog(
                     type = showWizardType!!,
+                    maxAllowedDays = maxAllowedDays,
+                    existingOutings = outingsData,
                     onDismiss = { showWizardType = null },
                     onSubmitGeneral = { p, purp, fD, tD, fT, tT, cb -> handler.onGeneralSubmit(p, purp, fD, tD, fT, tT, cb) },
                     onSubmitWeekend = { place, purp, d, t, c, cb -> handler.onWeekendSubmit(place, purp, d, t, c, cb) },
-                    onAlert = triggerAlert
+                    onSubmitVacation = { p, purp, fD, tD, fT, tT, cb -> handler.onVacationSubmit(p, purp, fD, tD, fT, tT, cb) },
+                    onAlert = triggerAlert,
+                    onJumpToOuting = ::jumpToOuting
                 )
             }
         }
     }
     viewingPdfFile?.let { InAppPdfViewer(it) { viewingPdfFile = null } }
+}
+
+@Composable
+private fun FabOptionPill(
+    label: String,
+    subtitle: String,
+    icon: ImageVector,
+    isLoading: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+        shadowElevation = 6.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = label,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = subtitle,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -518,6 +791,7 @@ private fun ApprovalJourney(statusStr: String, type: String) {
 @Composable
 private fun ActiveOutingCard(
     outing: OutingModel,
+    isHighlighted: Boolean = false,
     isCachedOffline: Boolean,
     isFetching: Boolean,
     isSharing: Boolean,
@@ -622,17 +896,18 @@ private fun ActiveOutingCard(
                         )
                     }
             ) {
-                ActiveCardContent(outing, isCachedOffline, isFetching, isSharing, isDownloading, onViewPass, onSharePass, onDownloadPass)
+                ActiveCardContent(outing, isHighlighted, isCachedOffline, isFetching, isSharing, isDownloading, onViewPass, onSharePass, onDownloadPass)
             }
         }
     } else {
-        ActiveCardContent(outing, isCachedOffline, isFetching, isSharing, isDownloading, onViewPass, onSharePass, onDownloadPass)
+        ActiveCardContent(outing, isHighlighted, isCachedOffline, isFetching, isSharing, isDownloading, onViewPass, onSharePass, onDownloadPass)
     }
 }
 
 @Composable
 private fun ActiveCardContent(
     outing: OutingModel,
+    isHighlighted: Boolean,
     isCachedOffline: Boolean,
     isFetching: Boolean,
     isSharing: Boolean,
@@ -653,6 +928,11 @@ private fun ActiveCardContent(
     val themePrimary = MaterialTheme.colorScheme.primary
     val statusColor = if (isApproved) OutingColorSuccess else OutingColorWarning
     val statusBg = statusColor.copy(alpha = 0.15f)
+    val animatedBorderColor by animateColorAsState(
+        targetValue = if (isHighlighted) themePrimary else MaterialTheme.colorScheme.outline.copy(alpha = 0.1f),
+        animationSpec = tween(300),
+        label = "highlightBorder"
+    )
 
     var currentMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     if (isApproved) {
@@ -667,7 +947,7 @@ private fun ActiveCardContent(
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)),
+        border = BorderStroke(if (isHighlighted) 2.dp else 1.dp, animatedBorderColor),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -700,9 +980,10 @@ private fun ActiveCardContent(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            val outT = if (outing.type.uppercase(Locale.getDefault()) == "WEEKEND") outing.fromTime.substringBefore("-").trim() else outing.fromTime.replace("-", "").trim()
-            val inT = if (outing.type.uppercase(Locale.getDefault()) == "WEEKEND") outing.fromTime.substringAfter("-").trim() else outing.toTime.replace("-", "").trim()
-            val inD = if (outing.type.uppercase(Locale.getDefault()) == "WEEKEND") outing.fromDate else outing.toDate
+            val isWeekend = outing.type.uppercase(Locale.getDefault()) == "WEEKEND"
+            val outT = if (isWeekend) outing.fromTime.substringBefore("-").trim() else outing.fromTime.replace("-", "").trim()
+            val inT = if (isWeekend) outing.fromTime.substringAfter("-").trim() else outing.toTime.replace("-", "").trim()
+            val inD = if (isWeekend) outing.fromDate else outing.toDate
 
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -725,7 +1006,7 @@ private fun ActiveCardContent(
             }
 
             if (isApproved) {
-                val (durationText, progressPct, isOngoing) = calculateLiveProgress(outing.fromDate, outing.fromTime, outing.toDate, outing.toTime, currentMillis, outing.type.uppercase(Locale.getDefault()) == "WEEKEND")
+                val (durationText, progressPct, isOngoing) = calculateLiveProgress(outing.fromDate, outing.fromTime, outing.toDate, outing.toTime, currentMillis, isWeekend)
 
                 if (isOngoing) {
                     Row(Modifier.fillMaxWidth().padding(top = 16.dp)) {
@@ -835,12 +1116,6 @@ private fun ActiveCardContent(
         }
     }
 }
-
-
-
-// --------------------------------------------------------
-// UNIFIED WIZARD FORMS
-// --------------------------------------------------------
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -967,10 +1242,14 @@ private fun FormTimePickerDialog(
 @Composable
 private fun OutingWizardDialog(
     type: String,
+    maxAllowedDays: Int = 15,
+    existingOutings: List<OutingModel>,
     onDismiss: () -> Unit,
     onSubmitGeneral: (String, String, String, String, String, String, FetchCallback) -> Unit,
     onSubmitWeekend: (String, String, String, String, String, FetchCallback) -> Unit,
-    onAlert: (String, String, Boolean) -> Unit
+    onSubmitVacation: (String, String, String, String, String, String, FetchCallback) -> Unit,
+    onAlert: (String, String, Boolean, String?, (() -> Unit)?) -> Unit,
+    onJumpToOuting: (OutingModel) -> Unit
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -979,14 +1258,16 @@ private fun OutingWizardDialog(
     var isSubmitting by remember { mutableStateOf(false) }
     var showConfirmSheet by remember { mutableStateOf(false) }
 
-    // Shared State
+    val isWeekend = type == "WEEKEND"
+    val isVacation = type == "VACATION"
+    val spanDays = if (isVacation) (maxAllowedDays - 1).coerceAtLeast(0) else 15
+
     var generalPlace by remember { mutableStateOf("") }
     var purpose by remember { mutableStateOf("") }
 
     // Weekend State
     val weekendPlaceOptions = listOf("Vijayawada", "Guntur", "Tenali", "Eluru")
     var weekendSelectedPlace by remember { mutableStateOf(weekendPlaceOptions[0]) }
-
     var contact by remember { mutableStateOf("") }
     val weekendDates = remember {
         val list = mutableListOf<String>()
@@ -1007,14 +1288,22 @@ private fun OutingWizardDialog(
     val weekendTimeOptions = listOf("9:30 AM- 3:30PM", "10:30 AM- 4:30PM", "11:30 AM- 5:30PM", "12:30 PM- 6:30PM")
     var weekendSelectedTime by remember { mutableStateOf(weekendTimeOptions[0]) }
 
-    // General State
-    val initialCal = remember { Calendar.getInstance().apply { add(Calendar.HOUR_OF_DAY, 24) } }
+    // General & Vacation State
+    val initialCal = remember(isVacation) {
+        Calendar.getInstance().apply {
+            if (!isVacation) add(Calendar.HOUR_OF_DAY, 24) else add(Calendar.HOUR_OF_DAY, 1)
+        }
+    }
     var outDateMillis by remember { mutableLongStateOf(initialCal.timeInMillis) }
     var inDateMillis by remember { mutableLongStateOf(initialCal.timeInMillis) }
     var outHour by remember { mutableIntStateOf(initialCal.get(Calendar.HOUR_OF_DAY).coerceIn(6, 22)) }
     var outMinute by remember { mutableIntStateOf(initialCal.get(Calendar.MINUTE).coerceIn(0, 59)) }
 
-    val initialInCal = remember { Calendar.getInstance().apply { add(Calendar.HOUR_OF_DAY, 27) } }
+    val initialInCal = remember(isVacation) {
+        Calendar.getInstance().apply {
+            if (!isVacation) add(Calendar.HOUR_OF_DAY, 27) else add(Calendar.HOUR_OF_DAY, 4)
+        }
+    }
     var inHour by remember { mutableIntStateOf(initialInCal.get(Calendar.HOUR_OF_DAY).coerceIn(6, 20)) }
     var inMinute by remember { mutableIntStateOf(initialInCal.get(Calendar.MINUTE).coerceIn(0, 59)) }
 
@@ -1031,17 +1320,18 @@ private fun OutingWizardDialog(
         }.timeInMillis
     }
 
-    val maxOutDateMillis = remember {
-        Calendar.getInstance().apply {
+    val maxOutDateMillis = remember(isVacation) {
+        if (isVacation) null
+        else Calendar.getInstance().apply {
             timeInMillis = todayStartMillis
             add(Calendar.DAY_OF_YEAR, 30)
         }.timeInMillis
     }
 
-    val maxInDateMillis = remember(outDateMillis) {
+    val maxInDateMillis = remember(outDateMillis, spanDays) {
         Calendar.getInstance().apply {
             timeInMillis = outDateMillis
-            add(Calendar.DAY_OF_YEAR, 15)
+            add(Calendar.DAY_OF_YEAR, spanDays)
         }.timeInMillis
     }
 
@@ -1064,7 +1354,7 @@ private fun OutingWizardDialog(
                 outDateMillis = it
                 val newMaxIn = Calendar.getInstance().apply {
                     timeInMillis = it
-                    add(Calendar.DAY_OF_YEAR, 15)
+                    add(Calendar.DAY_OF_YEAR, spanDays)
                 }.timeInMillis
                 if (inDateMillis < outDateMillis || inDateMillis > newMaxIn) {
                     inDateMillis = outDateMillis
@@ -1127,7 +1417,7 @@ private fun OutingWizardDialog(
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(top = 16.dp).weight(1f)) {
             Text("Where are you going?", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 12.dp))
 
-            if (type == "WEEKEND") {
+            if (isWeekend) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(weekendPlaceOptions) { p ->
                         val isSelected = weekendSelectedPlace == p
@@ -1148,7 +1438,7 @@ private fun OutingWizardDialog(
             Text("Purpose", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
             OutlinedTextField(value = purpose, onValueChange = { if (it.length <= 20) purpose = it }, placeholder = { Text("Brief reason for leave (max 20)", color = Color.Gray) }, modifier = Modifier.fillMaxWidth(), colors = fieldColors, singleLine = true, shape = RoundedCornerShape(12.dp))
 
-            if (type == "WEEKEND") {
+            if (isWeekend) {
                 Spacer(Modifier.height(24.dp))
                 Text("Contact Number", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
                 OutlinedTextField(value = contact, onValueChange = { if (it.length <= 10 && it.all { char -> char.isDigit() }) contact = it }, placeholder = { Text("+91", color = Color.Gray) }, modifier = Modifier.fillMaxWidth(), colors = fieldColors, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, shape = RoundedCornerShape(12.dp))
@@ -1211,11 +1501,11 @@ private fun OutingWizardDialog(
             }
         }
 
-        val canProceed = if (type == "WEEKEND") purpose.isNotBlank() && contact.length == 10 else generalPlace.isNotBlank() && purpose.isNotBlank()
+        val canProceed = if (isWeekend) purpose.isNotBlank() && contact.length == 10 else generalPlace.isNotBlank() && purpose.isNotBlank()
 
         Button(
             onClick = {
-                if (type == "GENERAL") {
+                if (!isWeekend) {
                     val now = System.currentTimeMillis()
                     val outCal = Calendar.getInstance().apply {
                         timeInMillis = outDateMillis
@@ -1230,12 +1520,12 @@ private fun OutingWizardDialog(
                         set(Calendar.SECOND, 0)
                     }
 
-                    if (outCal.timeInMillis - now < 86400000) {
-                        onAlert("Invalid Time", "The selected date and time must be at least 24 hours from the current time.", false)
+                    if (!isVacation && outCal.timeInMillis - now < 86400000) {
+                        onAlert("Invalid Time", "The selected date and time must be at least 24 hours from the current time.", false, null, null)
                         return@Button
                     }
                     if (inCal.timeInMillis <= outCal.timeInMillis) {
-                        onAlert("Invalid Time", "If the dates are the same, 'Return Time' should be greater than 'Leave Time'.", false)
+                        onAlert("Invalid Time", "If the dates are the same, 'Return Time' should be greater than 'Leave Time'.", false, null, null)
                         return@Button
                     }
                 }
@@ -1257,7 +1547,8 @@ private fun OutingWizardDialog(
 
     if (showConfirmSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val finalPlace = if (type == "WEEKEND") weekendSelectedPlace else generalPlace
+        val finalPlace = if (isWeekend) weekendSelectedPlace else generalPlace
+        val headerLabel = if (isVacation) "Apply for vacation request" else "Apply for ${type.lowercase(Locale.getDefault())} outing"
 
         ModalBottomSheet(
             onDismissRequest = { showConfirmSheet = false },
@@ -1265,7 +1556,7 @@ private fun OutingWizardDialog(
             containerColor = Color(0xFF1E1E1E)
         ) {
             Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp).padding(bottom = 32.dp)) {
-                Text("Apply for ${type.lowercase(Locale.getDefault())} outing", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text(headerLabel, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
                 Text("Check the details before this goes to VTOP.", color = Color.Gray, fontSize = 14.sp)
 
@@ -1287,7 +1578,7 @@ private fun OutingWizardDialog(
                             Text(purpose, color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(0.65f))
                         }
                         Spacer(Modifier.height(16.dp))
-                        if (type == "WEEKEND") {
+                        if (isWeekend) {
                             val outT = weekendSelectedTime.substringBefore("-").trim()
                             val inT = weekendSelectedTime.substringAfter("-").trim()
                             Row(modifier = Modifier.fillMaxWidth()) {
@@ -1318,6 +1609,9 @@ private fun OutingWizardDialog(
                 Button(
                     onClick = {
                         isSubmitting = true
+                        val reqStart = if (isWeekend) (parseOutingDateMillis(weekendSelectedDate) ?: outDateMillis) else outDateMillis
+                        val reqEnd = if (isWeekend) reqStart else inDateMillis
+
                         val callback = FetchCallback { data ->
                             coroutineScope.launch {
                                 isSubmitting = false
@@ -1328,24 +1622,42 @@ private fun OutingWizardDialog(
                                 val success = data?.get("success")
 
                                 if (error != null) {
-                                    onAlert("Request Failed", error, false)
+                                    val isOverlap = error.contains("already applied", ignoreCase = true)
+                                    val conflict = if (isOverlap) findOverlappingOuting(existingOutings, reqStart, reqEnd) else null
+                                    if (conflict != null) {
+                                        val rangeStr = if (conflict.type.equals("WEEKEND", true) || conflict.fromDate == conflict.toDate) {
+                                            formatDate(conflict.fromDate, true)
+                                        } else {
+                                            "${formatDate(conflict.fromDate, true)} – ${formatDate(conflict.toDate, true)}"
+                                        }
+                                        val enrichedMsg = "$error\n\nExisting ${conflict.type.toTitleCase()} Outing:\n• ${conflict.place} (${conflict.purpose})\n• Dates: $rangeStr\n• Status: ${conflict.status.toTitleCase()}"
+                                        onAlert("Request Failed", enrichedMsg, false, "View Outing") {
+                                            onJumpToOuting(conflict)
+                                        }
+                                    } else {
+                                        onAlert("Request Failed", error, false, null, null)
+                                    }
                                 } else if (success != null) {
-                                    onAlert("Success", success, true)
+                                    onAlert("Success", success, true, null, null)
                                     onDismiss()
                                 } else {
-                                    onAlert("Error", "An unknown error occurred while submitting.", false)
+                                    onAlert("Error", "An unknown error occurred while submitting.", false, null, null)
                                 }
                             }
                         }
 
-                        if (type == "WEEKEND") {
+                        if (isWeekend) {
                             onSubmitWeekend(weekendSelectedPlace, purpose, weekendSelectedDate, weekendSelectedTime, contact, callback)
                         } else {
                             val subOutDate = submitDateFmt.format(Date(outDateMillis))
                             val subInDate = submitDateFmt.format(Date(inDateMillis))
                             val subOutTime = String.format(Locale.ENGLISH, "%02d:%02d", outHour, outMinute)
                             val subInTime = String.format(Locale.ENGLISH, "%02d:%02d", inHour, inMinute)
-                            onSubmitGeneral(generalPlace, purpose, subOutDate, subInDate, subOutTime, subInTime, callback)
+                            if (isVacation) {
+                                onSubmitVacation(generalPlace, purpose, subOutDate, subInDate, subOutTime, subInTime, callback)
+                            } else {
+                                onSubmitGeneral(generalPlace, purpose, subOutDate, subInDate, subOutTime, subInTime, callback)
+                            }
                         }
                     },
                     modifier = Modifier.fillMaxWidth().height(56.dp),
@@ -1368,8 +1680,6 @@ private fun OutingWizardDialog(
         }
     }
 }
-
-// IN-APP PDF VIEWER
 
 @Composable
 fun InAppPdfViewer(pdfFile: File, onDismiss: () -> Unit) {

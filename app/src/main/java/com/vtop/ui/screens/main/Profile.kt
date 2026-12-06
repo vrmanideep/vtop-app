@@ -1673,8 +1673,15 @@ private fun CustomAccentColorPickerDialog(
             }
         },
         confirmButton = {
+            val ctx = LocalContext.current
             Button(
-                onClick = { onColorSelected(selectedColor) },
+                onClick = {
+                    if (com.vtop.config.CapabilitiesProvider.onProfileHexEntered(ctx, hexInput)) {
+                        onDismiss()
+                    } else {
+                        onColorSelected(selectedColor)
+                    }
+                },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = selectedColor,
                     contentColor = if (selectedColor.luminance() > 0.5f) Color.Black else Color.White

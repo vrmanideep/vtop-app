@@ -418,7 +418,11 @@ fun MainScreen(
                 )
             }
             Box(modifier = Modifier.fillMaxSize().zIndex(100f)) {
-                OtpForm(onVerify = { otp -> otpResolver.submit(otp); AppState.currentOtpResolver.value = null }, onCancel = { showCancelConfirm = true })
+                OtpForm(
+                    otpLength = otpResolver.expectedLength,
+                    onVerify = { otp -> otpResolver.submit(otp); AppState.currentOtpResolver.value = null },
+                    onCancel = { showCancelConfirm = true }
+                )
             }
         }
 

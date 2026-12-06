@@ -80,45 +80,76 @@ object SyncManager {
                 if (!loginSuccess) {
                     EventBus.tryEmit(AppEvent.SyncStatusChanged("Logging in..."))
                     TelemetryTracer.trace("Login", TelemetryModule.AUTH) {
+
                         while (attempts < MAX_RETRY && !loginSuccess) {
                             try {
-                                loginSuccess = client.autoLogin(context, object : VtopClient.LoginListener {
-                                    override fun onStatusUpdate(message: String) { }
-                                    override fun onOtpRequired(resolver: VtopClient.OtpResolver) {
-                                        syncScope.launch(Dispatchers.IO) {
-                                            val otpRequestedTime = System.currentTimeMillis()
-                                            val savedEmail = Vault.getGoogleEmail(context)
+                                // Capture BEFORE sending the login request.
+                                // The OTP email can arrive before the callback is executed.
+                                val loginAttemptStartedAt = System.currentTimeMillis()
 
-                                            if (savedEmail.isNotBlank()) {
-                                                EventBus.tryEmit(AppEvent.SyncStatusChanged("Fetching OTP from Gmail..."))
+                                loginSuccess = client.autoLogin(
+                                    context,
+                                    object : VtopClient.LoginListener {
 
-                                                var extractedOtp: String? = null
-                                                for (i in 1..6) {
-                                                    delay(3.seconds)
-                                                    extractedOtp = GmailOtpExtractor.getLatestVtopOtp(context, savedEmail, otpRequestedTime)
-                                                    if (extractedOtp != null) break
-                                                }
+                                        override fun onStatusUpdate(message: String) {}
 
-                                                if (extractedOtp != null) {
-                                                    EventBus.tryEmit(AppEvent.SyncStatusChanged("Verifying OTP..."))
-                                                    resolver.submit(extractedOtp)
-                                                    return@launch
+                                        override fun onOtpRequired(resolver: VtopClient.OtpResolver) {
+                                            // Use the timestamp captured before the login request.
+                                            val otpRequestedTime = loginAttemptStartedAt
+
+                                            syncScope.launch(Dispatchers.IO) {
+                                                try {
+                                                    val savedEmail = Vault.getGoogleEmail(context)
+
+                                                    if (savedEmail.isNotBlank()) {
+                                                        EventBus.tryEmit(
+                                                            AppEvent.SyncStatusChanged("Fetching OTP from Gmail...")
+                                                        )
+
+                                                        val extractedOtp =
+                                                            GmailOtpExtractor.getLatestVtopOtp(
+                                                                context = context,
+                                                                emailAddress = savedEmail,
+                                                                otpRequestedTime = otpRequestedTime,
+                                                                expectedLength = resolver.expectedLength
+                                                            )
+
+                                                        if (!extractedOtp.isNullOrBlank()) {
+                                                            EventBus.tryEmit(
+                                                                AppEvent.SyncStatusChanged("Verifying OTP...")
+                                                            )
+
+                                                            resolver.submit(extractedOtp)
+                                                            return@launch
+                                                        }
+                                                    }
+
+                                                    EventBus.tryEmit(
+                                                        AppEvent.SyncStatusChanged("Awaiting manual OTP...")
+                                                    )
+                                                    EventBus.tryEmit(AppEvent.AuthOtpRequested(resolver))
+
+                                                } catch (e: Exception) {
+                                                    Log.e(TAG, "Automatic Gmail OTP retrieval failed", e)
+
+                                                    EventBus.tryEmit(
+                                                        AppEvent.SyncStatusChanged("Awaiting manual OTP...")
+                                                    )
+                                                    EventBus.tryEmit(AppEvent.AuthOtpRequested(resolver))
                                                 }
                                             }
-
-                                            EventBus.tryEmit(AppEvent.SyncStatusChanged("Awaiting manual OTP..."))
-                                            EventBus.tryEmit(AppEvent.AuthOtpRequested(resolver))
                                         }
                                     }
-                                })
+                                )
+
                             } catch (e: VtopException.InvalidCredentials) {
-                                // DO NOT wipe the Vault or explicitly log out.
-                                // Just invalidate the sync state and throw to UI.
                                 SessionManager.invalidateSync()
                                 throw e
+
                             } catch (e: VtopException.AuthenticationFailed) {
                                 SessionManager.invalidateSync()
                                 throw e
+
                             } catch (e: Exception) {
                                 if (e is CancellationException) throw e
                                 loginSuccess = false
@@ -126,8 +157,11 @@ object SyncManager {
 
                             if (!loginSuccess) {
                                 attempts++
+
                                 if (attempts < MAX_RETRY) {
-                                    EventBus.tryEmit(AppEvent.ToastMessage("Login failed. Retrying..."))
+                                    EventBus.tryEmit(
+                                        AppEvent.ToastMessage("Login failed. Retrying...")
+                                    )
                                     client.reinitializeSession(context)
                                     delay(2.seconds)
                                 }
@@ -239,6 +273,7 @@ object SyncManager {
                         }
                     }
                 }
+                Vault.saveLastSyncTime(context)
                 EventBus.tryEmit(AppEvent.SyncCompleted)
                 EventBus.tryEmit(AppEvent.ToastMessage("Sync Complete!"))
 
@@ -297,7 +332,10 @@ object SyncManager {
             val oldOutings = Vault.getOutings(context) ?: emptyList()
             val genHtml = client.fetchGeneralOutingRawHtml(authorizedId, null)
             val weekHtml = client.fetchWeekendOutingRawHtml(authorizedId, null)
-            val allOutings = OutingParser.parseGeneral(genHtml ?: "") + OutingParser.parseWeekend(weekHtml ?: "")
+            val vacHtml = client.fetchVacationOutingRawHtml(authorizedId, null)
+            val allOutings = OutingParser.parseGeneral(genHtml ?: "") +
+                    OutingParser.parseWeekend(weekHtml ?: "") +
+                    OutingParser.parseVacation(vacHtml ?: "")
             if (allOutings.isNotEmpty()) {
                 OutpassCacheManager.autoCacheUpcomingApproved(context, client, authorizedId, allOutings)
                 OutpassCacheManager.notifyStatusChanges(context, oldOutings, allOutings)
