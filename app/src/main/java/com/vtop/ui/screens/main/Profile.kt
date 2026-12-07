@@ -14,6 +14,15 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -1357,27 +1366,113 @@ fun Profile(
             }
 
             if (showSemesterDialog) {
-                AlertDialog(
+                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+                val semIdRegex = remember { Regex("(\\d{4})(\\d{2})") }
+                fun extractYear(id: String): String {
+                    val m = semIdRegex.find(id)
+                    return if (m != null) "${m.groupValues[1]}-${m.groupValues[2]}" else "Other"
+                }
+
+                val groupedSemesters = remember(availableSemesters) {
+                    availableSemesters.groupBy { extractYear(it.id) }.toSortedMap(compareByDescending { it })
+                }
+                val yearTabs = groupedSemesters.keys.toList()
+                val activeSemOption = availableSemesters.find { it.name == selectedSemester }
+                var selectedYearTab by remember(activeSemOption, yearTabs) {
+                    mutableStateOf(
+                        activeSemOption?.let { extractYear(it.id) }?.takeIf { yearTabs.contains(it) }
+                            ?: yearTabs.firstOrNull()
+                            ?: ""
+                    )
+                }
+
+                ModalBottomSheet(
                     onDismissRequest = { showSemesterDialog = false },
-                    title = { Text("Select Semester", fontWeight = FontWeight.Bold, fontSize = 18.sp) },
-                    text = {
-                        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            availableSemesters.forEach { sem ->
-                                val isSelected = sem.name == selectedSemester
-                                Card(
-                                    colors = CardDefaults.cardColors(containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.fillMaxWidth().clickable { onSemesterChange(sem); showSemesterDialog = false }
-                                ) {
-                                    Text(sem.name, color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.padding(16.dp))
+                    sheetState = sheetState,
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight(0.65f)
+                    ) {
+                        Text(
+                            text = "Select Semester",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Black,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 14.dp)
+                        )
+
+                        if (yearTabs.size > 1) {
+                            ScrollableTabRow(
+                                selectedTabIndex = yearTabs.indexOf(selectedYearTab).coerceAtLeast(0),
+                                containerColor = Color.Transparent,
+                                edgePadding = 24.dp,
+                                divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)) },
+                                indicator = { tabPositions ->
+                                    val idx = yearTabs.indexOf(selectedYearTab).coerceAtLeast(0)
+                                    if (idx < tabPositions.size) {
+                                        TabRowDefaults.SecondaryIndicator(
+                                            modifier = Modifier.tabIndicatorOffset(tabPositions[idx]),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            ) {
+                                yearTabs.forEach { year ->
+                                    Tab(
+                                        selected = year == selectedYearTab,
+                                        onClick = { selectedYearTab = year },
+                                        text = {
+                                            Text(
+                                                text = year,
+                                                fontWeight = if (year == selectedYearTab) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (year == selectedYearTab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    )
                                 }
                             }
                         }
-                    },
-                    confirmButton = {},
-                    dismissButton = { TextButton(onClick = { showSemesterDialog = false }) { Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant) } },
-                    containerColor = MaterialTheme.colorScheme.surface
-                )
+
+                        val semestersInYear = groupedSemesters[selectedYearTab] ?: availableSemesters
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(vertical = 8.dp)
+                        ) {
+                            items(semestersInYear, key = { it.id.ifBlank { it.name } }) { sem ->
+                                val isSelected = sem.name == selectedSemester
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            onSemesterChange(sem)
+                                            showSemesterDialog = false
+                                        }
+                                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = sem.name,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        fontSize = 15.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (showCredDialog) {
