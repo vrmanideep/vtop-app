@@ -711,8 +711,10 @@ public class VtopClient {
         return executeWafFetch("/processViewStudentAttendance", body, "/academics/common/StudentAttendance");
     }
 
-    public String fetchBiometricLogRawHtml(String dateDdMmYyyy) {
-        activateMenu("/academics/biometriclogdisplay");
+    public String fetchBiometricLogRawHtml(String dateDdMmYyyy, boolean activateFirst) {
+        if (activateFirst) {
+            activateMenu("/academics/biometriclogdisplay");
+        }
         RequestBody body = new FormBody.Builder()
                 .add("_csrf", csrfToken)
                 .add("fromDate", dateDdMmYyyy)
@@ -720,6 +722,10 @@ public class VtopClient {
                 .add("x", getGmtTimestamp())
                 .build();
         return executeWafFetch("/getStudBioHistory", body, "/content?");
+    }
+
+    public String fetchBiometricLogRawHtml(String dateDdMmYyyy) {
+        return fetchBiometricLogRawHtml(dateDdMmYyyy, true);
     }
 
     public String fetchMarksRawHtml(String semId, StatusListener listener) {
