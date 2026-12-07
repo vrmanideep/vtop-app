@@ -1,6 +1,7 @@
 @file:Suppress("SpellCheckingInspection")
 package com.vtop.ui.screens.main
 
+import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -35,13 +36,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
@@ -58,7 +59,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -132,6 +132,8 @@ data class UiMark(
 
 private data class PlannedCourseEntry(
     val id: String,
+    val semesterId: String,
+    val semesterName: String,
     val courseCode: String,
     val courseTitle: String,
     val credits: Double,
@@ -140,7 +142,8 @@ private data class PlannedCourseEntry(
 
 private data class ReportCourseRow(
     val key: String,
-    val effectiveIndex: Int?, // non-null only for the effective row counted in CGPA
+    val effectiveIndex: Int?, // non-null only for the primary effective row in historyData
+    val defaultIncludedInCgpa: Boolean,
     val item: GradeHistoryItem
 )
 
@@ -159,6 +162,141 @@ private data class GradeRangeCutoff(
     val maxExclusive: Double?,
     val hasPolicyNote: Boolean
 )
+
+private fun extractSemesterCourses(
+    semId: String,
+    semName: String,
+    timetable: TimetableModel?,
+    marksData: List<CourseMark>,
+    alreadyGradedCodes: Set<String>
+): List<PlannedCourseEntry> {
+    val regList: List<TimetableModel.RegisteredCourse> = timetable?.registeredCourses ?: emptyList()
+    if (regList.isNotEmpty()) {
+        return regList
+            .groupBy { it.courseCode.trim().uppercase(Locale.ENGLISH) }
+            .filterKeys { !alreadyGradedCodes.contains(it) }
+            .values
+            .mapIndexed { idx, components ->
+                val first = components.first()
+                val totalCredits = components.sumOf { it.credits }
+                PlannedCourseEntry(
+                    id = "plan_${semId}_${idx}_${first.courseCode}",
+                    semesterId = semId,
+                    semesterName = semName,
+                    courseCode = first.courseCode.trim(),
+                    courseTitle = first.courseName.trim().ifBlank { first.courseCode.trim() },
+                    credits = totalCredits.takeIf { it > 0.0 } ?: 3.0,
+                    grade = "A"
+                )
+            }
+            .sortedBy { it.courseCode }
+    }
+
+    return marksData
+        .groupBy { it.courseCode.trim().uppercase(Locale.ENGLISH) }
+        .filterKeys { !alreadyGradedCodes.contains(it) }
+        .values
+        .mapIndexed { idx, group ->
+            val first = group.first()
+            val hasEth = group.any { it.courseType.uppercase(Locale.ENGLISH).contains("ETH") }
+            val hasElaOrEpj = group.any {
+                val t = it.courseType.uppercase(Locale.ENGLISH)
+                t.contains("ELA") || t.contains("EPJ")
+            }
+            val fallbackCredits = when {
+                hasEth && hasElaOrEpj -> 4.0
+                group.any { it.courseType.uppercase(Locale.ENGLISH).contains("TH") } -> 3.0
+                else -> 2.0
+            }
+            PlannedCourseEntry(
+                id = "plan_${semId}_${idx}_${first.courseCode}",
+                semesterId = semId,
+                semesterName = semName,
+                courseCode = first.courseCode.trim(),
+                courseTitle = first.courseTitle.trim().ifBlank { first.courseCode.trim() },
+                credits = fallbackCredits,
+                grade = "A"
+            )
+        }
+        .sortedBy { it.courseCode }
+}
+
+private fun buildAllInProgressCourses(
+    context: Context,
+    activeTimetable: TimetableModel?,
+    activeMarksData: List<CourseMark>,
+    historyData: List<GradeHistoryItem>,
+    attemptsMap: Map<String, List<CourseAttemptRecord>>
+): List<PlannedCourseEntry> {
+    val alreadyGradedCodes = historyData
+        .map { it.courseCode.trim().uppercase(Locale.ENGLISH) }
+        .toSet()
+
+    val selectedSem = Vault.getSelectedSemester(context)
+    val activeSemId = selectedSem[0]?.trim().orEmpty()
+    val activeSemName = selectedSem[1]?.trim().orEmpty().ifBlank { "Current Semester" }
+
+    val gradedSemIds = buildSemesterOptionMap(context, historyData, attemptsMap)
+        .values
+        .map { it.id.trim() }
+        .filter { it.isNotEmpty() }
+        .toSet()
+
+    val allSemOptions = Vault.getSemesterOptions(context)
+    val candidateSemesters = mutableListOf<SemesterOption>()
+
+    if (activeSemId.isNotEmpty() && !gradedSemIds.contains(activeSemId)) {
+        candidateSemesters.add(SemesterOption(activeSemId, activeSemName))
+    }
+
+    // Include any other ungraded semesters (e.g., Fall 2026-27 while active is Winter 2026-27)
+    val latestGradedSemId = gradedSemIds.maxOrNull().orEmpty()
+    allSemOptions.forEach { opt ->
+        val id = opt.id.trim()
+        if (id.isNotEmpty() &&
+            id != activeSemId &&
+            !gradedSemIds.contains(id) &&
+            (latestGradedSemId.isEmpty() || id > latestGradedSemId)
+        ) {
+            candidateSemesters.add(opt)
+        }
+    }
+
+    if (candidateSemesters.isEmpty() && activeSemId.isNotEmpty()) {
+        candidateSemesters.add(SemesterOption(activeSemId, activeSemName))
+    }
+
+    val combined = mutableListOf<PlannedCourseEntry>()
+    val seenCodes = mutableSetOf<String>()
+
+    candidateSemesters.forEach { sem ->
+        val isPrimary = sem.id == activeSemId
+        val tt = if (isPrimary) {
+            activeTimetable ?: Vault.getTimetableForSem(context, sem.id)
+        } else {
+            Vault.getTimetableForSem(context, sem.id)
+        }
+        val mks = if (isPrimary) {
+            activeMarksData.ifEmpty { Vault.getMarksForSem(context, sem.id) }
+        } else {
+            Vault.getMarksForSem(context, sem.id)
+        }
+
+        val entries = extractSemesterCourses(
+            semId = sem.id,
+            semName = sem.name.ifBlank { sem.id },
+            timetable = tt,
+            marksData = mks,
+            alreadyGradedCodes = alreadyGradedCodes + seenCodes
+        )
+        entries.forEach { entry ->
+            seenCodes.add(entry.courseCode.trim().uppercase(Locale.ENGLISH))
+            combined.add(entry)
+        }
+    }
+
+    return combined
+}
 
 private data class GradeDetailAssessmentRow(
     val slNo: String,
@@ -855,54 +993,7 @@ private suspend fun downloadAndSaveGradeHistoryPdf(context: Context): Result<Uri
         }
     }
 
-private fun buildCurrentSemesterCourses(
-    timetable: TimetableModel?,
-    marksData: List<CourseMark>
-): List<PlannedCourseEntry> {
-    val regList: List<TimetableModel.RegisteredCourse> = timetable?.registeredCourses ?: emptyList()
-    if (regList.isNotEmpty()) {
-        return regList
-            .groupBy { it.courseCode.trim().uppercase(Locale.ENGLISH) }
-            .values
-            .mapIndexed { idx, components ->
-                val first = components.first()
-                val totalCredits = components.sumOf { it.credits }
-                PlannedCourseEntry(
-                    id = "cur_${idx}_${first.courseCode}",
-                    courseCode = first.courseCode.trim(),
-                    courseTitle = first.courseName.trim().ifBlank { first.courseCode.trim() },
-                    credits = totalCredits.takeIf { it > 0.0 } ?: 3.0,
-                    grade = "A"
-                )
-            }
-            .sortedBy { it.courseCode }
-    }
 
-    return marksData
-        .groupBy { it.courseCode.trim().uppercase(Locale.ENGLISH) }
-        .values
-        .mapIndexed { idx, group ->
-            val first = group.first()
-            val hasEth = group.any { it.courseType.uppercase(Locale.ENGLISH).contains("ETH") }
-            val hasElaOrEpj = group.any {
-                val t = it.courseType.uppercase(Locale.ENGLISH)
-                t.contains("ELA") || t.contains("EPJ")
-            }
-            val fallbackCredits = when {
-                hasEth && hasElaOrEpj -> 4.0
-                group.any { it.courseType.uppercase(Locale.ENGLISH).contains("TH") } -> 3.0
-                else -> 2.0
-            }
-            PlannedCourseEntry(
-                id = "cur_${idx}_${first.courseCode}",
-                courseCode = first.courseCode.trim(),
-                courseTitle = first.courseTitle.trim().ifBlank { first.courseCode.trim() },
-                credits = fallbackCredits,
-                grade = "A"
-            )
-        }
-        .sortedBy { it.courseCode }
-}
 
 @Composable
 fun Marks(
@@ -1783,6 +1874,16 @@ private fun GradeBellCurveChart(
     }
 }
 
+private data class InProgressSemesterProjection(
+    val semesterId: String,
+    val semesterName: String,
+    val courses: List<PlannedCourseEntry>,
+    val sgpa: Double,
+    val gradedCredits: Double,
+    val cgpaBefore: Double,
+    val cgpaAfter: Double
+)
+
 @OptIn(ExperimentalMaterialApi::class)
 @Composable
 internal fun CGPACalculatorSubView(
@@ -1795,8 +1896,9 @@ internal fun CGPACalculatorSubView(
     BackHandler { onBack() }
 
     val context = LocalContext.current
-    val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val subTabPagerState = rememberPagerState(pageCount = { 2 })
     var resolvedTimetable by remember(timetable) { mutableStateOf(timetable) }
 
     val isSyncing by SyncManager.isSyncing.collectAsState()
@@ -1813,30 +1915,62 @@ internal fun CGPACalculatorSubView(
         buildSemesterNameMap(context, historyData, attemptsMap)
     }
 
-    val initialCurrentCourses = remember(resolvedTimetable, marksData) {
-        buildCurrentSemesterCourses(resolvedTimetable, marksData)
+    val initialInProgressCourses = remember(resolvedTimetable, marksData, historyData, attemptsMap) {
+        buildAllInProgressCourses(context, resolvedTimetable, marksData, historyData, attemptsMap)
     }
 
-    var plannedCourses by remember { mutableStateOf(initialCurrentCourses) }
-    val reportGradeOverrides = remember { mutableStateMapOf<Int, String>() }
-    val otherAttemptGradeOverrides = remember { mutableStateMapOf<String, String>() }
+    var plannedCourses by remember { mutableStateOf(initialInProgressCourses) }
+    val rowGradeOverrides = remember { mutableStateMapOf<String, String>() }
+    val rowCgpaIncludeOverrides = remember { mutableStateMapOf<String, Boolean>() }
+    val inProgressExpandedStates = remember { mutableStateMapOf<String, Boolean>() }
 
+    // Fetch missing timetables for active and pending-grade semesters
     LaunchedEffect(Unit) {
-        val hasReg = !resolvedTimetable?.registeredCourses.isNullOrEmpty()
-        if (!hasReg) {
-            val client = SessionManager.getSyncClient()
-            val semId = Vault.getSelectedSemester(context)[0] ?: ""
-            if (client != null && semId.isNotBlank()) {
-                val parsed = withContext(Dispatchers.IO) {
-                    val html = client.fetchTimetableRawHtml(semId, null)
-                    if (!html.isNullOrBlank()) TimetableParser.parse(html) else null
-                }
-                if (parsed != null && !parsed.registeredCourses.isNullOrEmpty()) {
-                    TimetableRepository.update(context, parsed)
-                    resolvedTimetable = parsed
-                    plannedCourses = buildCurrentSemesterCourses(parsed, marksData)
+        val client = SessionManager.getSyncClient() ?: return@LaunchedEffect
+        val gradedSemIds = buildSemesterOptionMap(context, historyData, attemptsMap)
+            .values
+            .map { it.id.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val latestGradedSemId = gradedSemIds.maxOrNull().orEmpty()
+        val activeSemId = Vault.getSelectedSemester(context)[0]?.trim().orEmpty()
+
+        val targetSemIds = buildList {
+            if (activeSemId.isNotEmpty()) add(activeSemId)
+            Vault.getSemesterOptions(context).forEach { opt ->
+                val id = opt.id.trim()
+                if (id.isNotEmpty() && id != activeSemId && !gradedSemIds.contains(id) &&
+                    (latestGradedSemId.isEmpty() || id > latestGradedSemId)
+                ) {
+                    add(id)
                 }
             }
+        }
+
+        var updatedAny = false
+        withContext(Dispatchers.IO) {
+            targetSemIds.forEach { semId ->
+                val existing = if (semId == activeSemId) {
+                    resolvedTimetable ?: Vault.getTimetableForSem(context, semId)
+                } else {
+                    Vault.getTimetableForSem(context, semId)
+                }
+                if (existing?.registeredCourses.isNullOrEmpty()) {
+                    val html = client.fetchTimetableRawHtml(semId, null)
+                    val parsed = if (!html.isNullOrBlank()) TimetableParser.parse(html) else null
+                    if (parsed != null && !parsed.registeredCourses.isNullOrEmpty()) {
+                        Vault.saveTimetableForSem(context, semId, parsed)
+                        if (semId == activeSemId) {
+                            TimetableRepository.update(context, parsed)
+                            resolvedTimetable = parsed
+                        }
+                        updatedAny = true
+                    }
+                }
+            }
+        }
+        if (updatedAny) {
+            plannedCourses = buildAllInProgressCourses(context, resolvedTimetable, marksData, historyData, attemptsMap)
         }
     }
 
@@ -1878,12 +2012,11 @@ internal fun CGPACalculatorSubView(
     val effectiveBaselineCgpa = currentCgpaText.toDoubleOrNull()?.coerceIn(0.0, 10.0) ?: scrapedCgpa
     val effectiveCompletedCredits = completedCreditsText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: scrapedCompletedCredits
 
-    // Build semester-wise transcript rows (every attempt placed into its own examMonth semester)
+    // Build all transcript attempt rows; default-include best attempt per course in CGPA
     val allReportRows = remember(
         historyData,
         attemptsMap,
-        reportGradeOverrides.toMap(),
-        otherAttemptGradeOverrides.toMap()
+        rowGradeOverrides.toMap()
     ) {
         val rows = mutableListOf<ReportCourseRow>()
         historyData.forEachIndexed { effIdx, effItem ->
@@ -1892,46 +2025,51 @@ internal fun CGPACalculatorSubView(
                 ?.sortedBy { parseExamMonth(it.examMonth) }
                 .orEmpty()
 
-            val effectiveGrade = reportGradeOverrides[effIdx] ?: effItem.grade
-            val effectiveUpdated = effItem.copy(grade = effectiveGrade)
-
             if (attempts.size > 1) {
-                attempts.forEachIndexed { attIdx, att ->
-                    val isEffectiveRow = att.examMonth.equals(effItem.examMonth, ignoreCase = true)
-                    if (isEffectiveRow) {
-                        rows.add(
-                            ReportCourseRow(
-                                key = "eff_${effIdx}_$normCode",
-                                effectiveIndex = effIdx,
-                                item = effectiveUpdated
-                            )
-                        )
+                val bestAttemptIdx = attempts.indices.maxByOrNull { idx ->
+                    val a = attempts[idx]
+                    val pts = getGradePoints(a.grade)
+                    if (a.examMonth.equals(effItem.examMonth, ignoreCase = true)) {
+                        pts * 100 + idx + 50
                     } else {
-                        val rowKey = "att_${normCode}_${att.examMonth.trim()}_$attIdx"
-                        val overriddenGrade = otherAttemptGradeOverrides[rowKey] ?: att.grade
-                        rows.add(
-                            ReportCourseRow(
-                                key = rowKey,
-                                effectiveIndex = null,
-                                item = GradeHistoryItem(
-                                    courseCode = att.courseCode,
-                                    courseTitle = att.courseTitle.ifBlank { effItem.courseTitle },
-                                    courseType = att.courseType,
-                                    credits = att.credits,
-                                    grade = overriddenGrade,
-                                    examMonth = att.examMonth,
-                                    courseDistribution = effItem.courseDistribution
-                                )
+                        pts * 100 + idx
+                    }
+                } ?: attempts.lastIndex
+
+                attempts.forEachIndexed { attIdx, att ->
+                    val isPrimaryRow = att.examMonth.equals(effItem.examMonth, ignoreCase = true)
+                    val rowKey = if (isPrimaryRow) {
+                        "eff_${effIdx}_$normCode"
+                    } else {
+                        "att_${normCode}_${att.examMonth.trim()}_$attIdx"
+                    }
+                    val currentGrade = rowGradeOverrides[rowKey] ?: att.grade
+                    rows.add(
+                        ReportCourseRow(
+                            key = rowKey,
+                            effectiveIndex = if (isPrimaryRow) effIdx else null,
+                            defaultIncludedInCgpa = attIdx == bestAttemptIdx,
+                            item = GradeHistoryItem(
+                                courseCode = att.courseCode,
+                                courseTitle = att.courseTitle.ifBlank { effItem.courseTitle },
+                                courseType = att.courseType,
+                                credits = att.credits,
+                                grade = currentGrade,
+                                examMonth = att.examMonth,
+                                courseDistribution = effItem.courseDistribution
                             )
                         )
-                    }
+                    )
                 }
             } else {
+                val rowKey = "eff_${effIdx}_$normCode"
+                val currentGrade = rowGradeOverrides[rowKey] ?: effItem.grade
                 rows.add(
                     ReportCourseRow(
-                        key = "eff_${effIdx}_$normCode",
+                        key = rowKey,
                         effectiveIndex = effIdx,
-                        item = effectiveUpdated
+                        defaultIncludedInCgpa = true,
+                        item = effItem.copy(grade = currentGrade)
                     )
                 )
             }
@@ -1939,11 +2077,12 @@ internal fun CGPACalculatorSubView(
         rows
     }
 
+    // Past semesters ordered from latest to oldest; Semester SGPA uses ALL attempts in that semester
     val pastSemesters = remember(allReportRows) {
         allReportRows
             .groupBy { it.item.examMonth.ifBlank { "Unknown" } }
             .entries
-            .sortedBy { parseExamMonth(it.key) }
+            .sortedByDescending { parseExamMonth(it.key) }
             .map { (sem, list) ->
                 val items = list.map { it.item }
                 val totalCr = items.sumOf { it.credits.toDoubleOrNull() ?: 0.0 }
@@ -1960,78 +2099,128 @@ internal fun CGPACalculatorSubView(
             }
     }
 
-    // CGPA calculation uses effective historical courses + current planned courses (no double counting)
-    val calculation = remember(
-        plannedCourses,
+    // Compute baseline points/credits adjusted by per-attempt CGPA inclusion toggles and grade overrides
+    val baselineStats = remember(
         effectiveBaselineCgpa,
         effectiveCompletedCredits,
-        reportGradeOverrides.toMap(),
+        allReportRows,
+        rowCgpaIncludeOverrides.toMap(),
         historyData
     ) {
-        var pastPoints = effectiveBaselineCgpa * effectiveCompletedCredits
-        var pastGradedCredits = effectiveCompletedCredits
+        // Start from scraped baseline points/credits, then apply delta between scraped default-included rows and currently toggled rows
+        var defaultPts = 0.0
+        var defaultCr = 0.0
+        var activePts = 0.0
+        var activeCr = 0.0
 
-        reportGradeOverrides.forEach { (origIdx, newGrade) ->
-            val orig = historyData.getOrNull(origIdx) ?: return@forEach
-            val cr = orig.credits.toDoubleOrNull() ?: 0.0
-            val oldPts = getGradePoints(orig.grade)
-            val newPts = getGradePoints(newGrade)
-            if (oldPts >= 0 && newPts >= 0) {
-                pastPoints += (newPts - oldPts) * cr
-            } else if (oldPts < 0 && newPts >= 0) {
-                pastPoints += newPts * cr
-                pastGradedCredits += cr
-            } else if (oldPts >= 0) {
-                pastPoints = (pastPoints - oldPts * cr).coerceAtLeast(0.0)
-                pastGradedCredits = (pastGradedCredits - cr).coerceAtLeast(0.0)
+        allReportRows.forEach { row ->
+            val cr = row.item.credits.toDoubleOrNull() ?: 0.0
+            val origGrade = if (row.effectiveIndex != null) {
+                historyData.getOrNull(row.effectiveIndex)?.grade ?: row.item.grade
+            } else {
+                row.item.grade
+            }
+            val origPts = getGradePoints(origGrade)
+            if (row.defaultIncludedInCgpa && origPts >= 0) {
+                defaultPts += origPts * cr
+                defaultCr += cr
+            }
+
+            val isIncluded = rowCgpaIncludeOverrides[row.key] ?: row.defaultIncludedInCgpa
+            val curPts = getGradePoints(row.item.grade)
+            if (isIncluded && curPts >= 0) {
+                activePts += curPts * cr
+                activeCr += cr
             }
         }
 
-        var plannedPoints = 0.0
-        var plannedGradedCredits = 0.0
-
-        plannedCourses.forEach { course ->
-            val pts = getGradePoints(course.grade)
-            if (pts >= 0 && course.credits > 0.0) {
-                plannedPoints += pts * course.credits
-                plannedGradedCredits += course.credits
-            }
-        }
-
-        val semSgpa = if (plannedGradedCredits > 0.0) plannedPoints / plannedGradedCredits else 0.0
-        val totalPoints = pastPoints + plannedPoints
-        val totalCredits = pastGradedCredits + plannedGradedCredits
-        val projectedCgpa = if (totalCredits > 0.0) totalPoints / totalCredits else 0.0
-
-        Quadruple(projectedCgpa, semSgpa, totalCredits, Triple(pastPoints, pastGradedCredits, plannedGradedCredits))
+        val basePts = effectiveBaselineCgpa * effectiveCompletedCredits
+        val pastPoints = (basePts + (activePts - defaultPts)).coerceAtLeast(0.0)
+        val pastGradedCredits = (effectiveCompletedCredits + (activeCr - defaultCr)).coerceAtLeast(0.0)
+        Pair(pastPoints, pastGradedCredits)
     }
 
-    val (projectedCgpa, semesterSgpa, totalGradedCredits, pointStats) = calculation
-    val (pastPoints, pastGradedCredits, plannedGradedCredits) = pointStats
-    val cgpaDelta = projectedCgpa - effectiveBaselineCgpa
+    val (pastPoints, pastGradedCredits) = baselineStats
+    val adjustedBaselineCgpa = if (pastGradedCredits > 0.0) pastPoints / pastGradedCredits else effectiveBaselineCgpa
 
-    val chartSemesters = remember(pastSemesters, plannedCourses, semesterSgpa, plannedGradedCredits) {
-        val list = pastSemesters.toMutableList()
-        if (plannedCourses.isNotEmpty()) {
-            val totalPlannedCr = plannedCourses.sumOf { it.credits }
+    // Sequential semester-by-semester projections (earliest pending semester -> active semester)
+    val inProgressProjections = remember(plannedCourses, pastPoints, pastGradedCredits, adjustedBaselineCgpa) {
+        val grouped = plannedCourses.groupBy { it.semesterName.ifBlank { "Current Semester" } }
+        val orderedEntries = grouped.entries.sortedWith(
+            compareBy(
+                { entry -> entry.value.firstOrNull()?.semesterId?.takeIf { it.isNotBlank() } ?: "ZZZZZZ" },
+                { entry -> entry.key }
+            )
+        )
+
+        var runningPoints = pastPoints
+        var runningCredits = pastGradedCredits
+
+        orderedEntries.map { (semLabel, semCourses) ->
+            val semId = semCourses.firstOrNull()?.semesterId.orEmpty()
+            val cgpaBefore = if (runningCredits > 0.0) runningPoints / runningCredits else adjustedBaselineCgpa
+
+            var semPts = 0.0
+            var semCr = 0.0
+            semCourses.forEach { c ->
+                val pts = getGradePoints(c.grade)
+                if (pts >= 0 && c.credits > 0.0) {
+                    semPts += pts * c.credits
+                    semCr += c.credits
+                }
+            }
+
+            val semSgpa = if (semCr > 0.0) semPts / semCr else 0.0
+            runningPoints += semPts
+            runningCredits += semCr
+            val cgpaAfter = if (runningCredits > 0.0) runningPoints / runningCredits else cgpaBefore
+
+            InProgressSemesterProjection(
+                semesterId = semId,
+                semesterName = semLabel,
+                courses = semCourses,
+                sgpa = semSgpa,
+                gradedCredits = semCr,
+                cgpaBefore = cgpaBefore,
+                cgpaAfter = cgpaAfter
+            )
+        }
+    }
+
+    val plannedGradedCredits = inProgressProjections.sumOf { it.gradedCredits }
+    val totalGradedCredits = pastGradedCredits + plannedGradedCredits
+    val projectedCgpa = inProgressProjections.lastOrNull()?.cgpaAfter ?: adjustedBaselineCgpa
+    val cgpaDelta = projectedCgpa - adjustedBaselineCgpa
+
+    // Chronological order (oldest -> latest) for the GPA Trend chart
+    val chartSemesters = remember(pastSemesters, inProgressProjections) {
+        val list = pastSemesters.asReversed().toMutableList()
+        inProgressProjections.forEach { proj ->
+            val totalCr = proj.courses.sumOf { it.credits }
             list.add(
                 ReportSemester(
-                    semester = "Current",
+                    semester = proj.semesterName,
                     courses = emptyList(),
-                    gpa = semesterSgpa,
-                    totalCredits = totalPlannedCr,
-                    countedCredits = plannedGradedCredits
+                    gpa = proj.sgpa,
+                    totalCredits = totalCr,
+                    countedCredits = proj.gradedCredits
                 )
             )
         }
         list
     }
 
-    val gradeDistribution = remember(allReportRows, plannedCourses) {
+    // Donut chart uses only rows currently toggled ON in Past Semesters + calculating in-progress grades
+    val gradeDistribution = remember(allReportRows, rowCgpaIncludeOverrides.toMap(), plannedCourses) {
         val order = listOf("S", "A", "B", "C", "D", "E", "F", "P")
-        val allGrades = allReportRows.map { it.item.grade.trim().uppercase(Locale.ENGLISH) } +
-                plannedCourses.map { it.grade.trim().uppercase(Locale.ENGLISH) }
-        allGrades
+        val includedPastGrades = allReportRows
+            .filter { rowCgpaIncludeOverrides[it.key] ?: it.defaultIncludedInCgpa }
+            .map { it.item.grade.trim().uppercase(Locale.ENGLISH) }
+        val calculatingGrades = plannedCourses.map {
+            it.grade.trim().uppercase(Locale.ENGLISH)
+        }
+        (includedPastGrades + calculatingGrades)
+            .filter { it.isNotEmpty() }
             .groupingBy { it }
             .eachCount()
             .entries
@@ -2040,10 +2229,6 @@ internal fun CGPACalculatorSubView(
     }
 
     val hasChartsSection = chartSemesters.isNotEmpty() || gradeDistribution.isNotEmpty()
-    val chartsItemCount = (if (hasChartsSection) 1 else 0) +
-            (if (chartSemesters.isNotEmpty()) 2 else 0) +
-            (if (gradeDistribution.isNotEmpty()) 1 else 0)
-    val pastSemestersHeaderIndex = 2 + chartsItemCount + 1 + plannedCourses.size + 1
 
     Column(
         modifier = Modifier
@@ -2075,13 +2260,13 @@ internal fun CGPACalculatorSubView(
             )
             TextButton(
                 onClick = {
-                    plannedCourses = buildCurrentSemesterCourses(resolvedTimetable, marksData)
+                    plannedCourses = buildAllInProgressCourses(context, resolvedTimetable, marksData, historyData, attemptsMap)
                     currentCgpaText = String.format(Locale.US, "%.2f", scrapedCgpa)
                     completedCreditsText = formatVal(scrapedCompletedCredits)
                     isEditingBaseline = false
                     targetCgpa = scrapedCgpa
-                    reportGradeOverrides.clear()
-                    otherAttemptGradeOverrides.clear()
+                    rowGradeOverrides.clear()
+                    rowCgpaIncludeOverrides.clear()
                 }
             ) {
                 Icon(
@@ -2120,101 +2305,153 @@ internal fun CGPACalculatorSubView(
                     ) {
                         Column(
                             modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(18.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                val ringProgress = (semesterSgpa / 10.0).toFloat().coerceIn(0f, 1f)
-                                Box(
-                                    modifier = Modifier.size(96.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CircularProgressIndicator(
-                                        progress = { 1f },
-                                        modifier = Modifier.fillMaxSize(),
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
-                                        strokeWidth = 7.dp
-                                    )
-                                    CircularProgressIndicator(
-                                        progress = { ringProgress },
-                                        modifier = Modifier.fillMaxSize(),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        strokeWidth = 7.dp
-                                    )
+                                Column {
                                     Text(
-                                        text = if (plannedGradedCredits > 0.0) String.format(Locale.US, "%.2f", semesterSgpa) else "-",
-                                        fontSize = 22.sp,
+                                        text = "PROJECTED CGPA",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(
+                                            alpha = 0.7f
+                                        ),
+                                        letterSpacing = 1.sp
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                "%.2f",
+                                                adjustedBaselineCgpa
+                                            ),
+                                            fontSize = 20.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(
+                                                alpha = 0.72f
+                                            )
+                                        )
+                                        Text(
+                                            text = "→",
+                                            fontSize = 18.sp,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(
+                                                alpha = 0.6f
+                                            )
+                                        )
+                                        Text(
+                                            text = String.format(Locale.US, "%.2f", projectedCgpa),
+                                            fontSize = 30.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        if (kotlin.math.abs(cgpaDelta) >= 0.005) {
+                                            val isPositive = cgpaDelta > 0
+                                            val deltaColor =
+                                                if (isPositive) Color(0xFF10B981) else MaterialTheme.colorScheme.error
+                                            Surface(
+                                                color = deltaColor.copy(alpha = 0.18f),
+                                                shape = RoundedCornerShape(50)
+                                            ) {
+                                                Text(
+                                                    text = String.format(
+                                                        Locale.US,
+                                                        "%+.2f",
+                                                        cgpaDelta
+                                                    ),
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = deltaColor,
+                                                    modifier = Modifier.padding(
+                                                        horizontal = 9.dp,
+                                                        vertical = 3.dp
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = "TOTAL CREDITS",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(
+                                            alpha = 0.7f
+                                        ),
+                                        letterSpacing = 0.8.sp
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = formatVal(totalGradedCredits),
+                                        fontSize = 20.sp,
                                         fontWeight = FontWeight.Black,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                 }
+                            }
 
+                            if (inProgressProjections.size > 1) {
                                 Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Column {
-                                        Text(
-                                            text = "Semester GPA",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
-                                        )
-                                        Text(
-                                            text = "${plannedCourses.size} ${if (plannedCourses.size == 1) "course" else "courses"} · ${formatVal(plannedGradedCredits)} credits",
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
-
-                                    Column {
-                                        Text(
-                                            text = "Projected CGPA (${formatVal(totalGradedCredits)} credits)",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
-                                        )
+                                    Text(
+                                        text = "SEMESTER-BY-SEMESTER CGPA PATH",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        letterSpacing = 0.8.sp
+                                    )
+                                    inProgressProjections.forEach { step ->
                                         Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = String.format(Locale.US, "%.2f", effectiveBaselineCgpa),
-                                                fontSize = 16.sp,
+                                                text = step.semesterName,
+                                                fontSize = 12.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f)
                                             )
                                             Text(
-                                                text = "→",
-                                                fontSize = 15.sp,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.6f)
-                                            )
-                                            Text(
-                                                text = String.format(Locale.US, "%.2f", projectedCgpa),
-                                                fontSize = 20.sp,
-                                                fontWeight = FontWeight.Black,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                            if (kotlin.math.abs(cgpaDelta) >= 0.005) {
-                                                val isPositive = cgpaDelta > 0
-                                                val deltaColor = if (isPositive) Color(0xFF10B981) else MaterialTheme.colorScheme.error
-                                                Surface(
-                                                    color = deltaColor.copy(alpha = 0.18f),
-                                                    shape = RoundedCornerShape(50)
-                                                ) {
-                                                    Text(
-                                                        text = String.format(Locale.US, "%+.2f", cgpaDelta),
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = deltaColor,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                text = "SGPA ${
+                                                    String.format(
+                                                        Locale.US,
+                                                        "%.2f",
+                                                        step.sgpa
                                                     )
-                                                }
-                                            }
+                                                }  ·  CGPA ${
+                                                    String.format(
+                                                        Locale.US,
+                                                        "%.2f",
+                                                        step.cgpaBefore
+                                                    )
+                                                } → ${
+                                                    String.format(
+                                                        Locale.US,
+                                                        "%.2f",
+                                                        step.cgpaAfter
+                                                    )
+                                                }",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
                                         }
                                     }
                                 }
@@ -2226,7 +2463,13 @@ internal fun CGPACalculatorSubView(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "CGPA ${String.format(Locale.US, "%.2f", effectiveBaselineCgpa)} over ${formatVal(effectiveCompletedCredits)} credits",
+                                    text = "Current CGPA: ${
+                                        String.format(
+                                            Locale.US,
+                                            "%.2f",
+                                            adjustedBaselineCgpa
+                                        )
+                                    } over ${formatVal(pastGradedCredits)} credits",
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
@@ -2243,6 +2486,12 @@ internal fun CGPACalculatorSubView(
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
+
+                            Text(
+                                text = "Toggled attempts (CGPA ✓) are counted toward CGPA; untoggled attempts still apply to semester SGPA.",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
+                            )
 
                             if (isEditingBaseline) {
                                 Row(
@@ -2349,7 +2598,7 @@ internal fun CGPACalculatorSubView(
                                         color = if (requiredSgpa > 10.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = " semester GPA",
+                                        text = " GPA across in-progress credits",
                                         fontSize = 14.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -2359,62 +2608,26 @@ internal fun CGPACalculatorSubView(
                     }
                 }
 
-                // 3. Analytics Charts + "View more" button
+                // 3. Analytics Charts (GPA Trend + Grade Distribution Donut Chart)
                 if (hasChartsSection) {
                     item {
                         HorizontalDivider(
                             modifier = Modifier.padding(vertical = 4.dp),
                             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Analytics",
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Black,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
-                            if (pastSemesters.isNotEmpty()) {
-                                TextButton(
-                                    onClick = {
-                                        coroutineScope.launch {
-                                            listState.animateScrollToItem(pastSemestersHeaderIndex)
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Text(
-                                        text = "View more",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Icon(
-                                        imageVector = Icons.Default.KeyboardArrowDown,
-                                        contentDescription = "Scroll to past courses",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
+                        Text(
+                            text = "Analytics",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Black,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
                     }
 
                     if (chartSemesters.isNotEmpty()) {
                         item {
                             ReportChartCard(title = "GPA Trend by Semester") {
                                 GpaTrendChart(semesters = chartSemesters)
-                            }
-                        }
-                        item {
-                            ReportChartCard(title = "Credits by Semester") {
-                                CreditsBySemesterChart(semesters = chartSemesters)
                             }
                         }
                     }
@@ -2428,401 +2641,535 @@ internal fun CGPACalculatorSubView(
                     }
                 }
 
-                // 4. Courses Header
+                // 4. Sub-Tabs directly after Donut Chart + Horizontal Swipe Pager
                 item {
                     HorizontalDivider(
                         modifier = Modifier.padding(vertical = 4.dp),
                         color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    val inProgressTabTitle = if (inProgressProjections.size > 1) {
+                        "In Progress (${inProgressProjections.size})"
+                    } else {
+                        "In Progress"
+                    }
+                    TabRow(
+                        selectedTabIndex = subTabPagerState.currentPage,
+                        containerColor = Color.Transparent,
+                        divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)) },
+                        indicator = { tabPositions ->
+                            if (subTabPagerState.currentPage < tabPositions.size) {
+                                TabRowDefaults.SecondaryIndicator(
+                                    modifier = Modifier.tabIndicatorOffset(tabPositions[subTabPagerState.currentPage]),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    height = 3.dp
+                                )
+                            }
+                        }
                     ) {
-                        Text(
-                            text = "Courses",
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Black,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        TextButton(
-                            onClick = {
-                                plannedCourses = buildCurrentSemesterCourses(resolvedTimetable, marksData)
+                        Tab(
+                            selected = subTabPagerState.currentPage == 0,
+                            onClick = { coroutineScope.launch { subTabPagerState.animateScrollToPage(0) } },
+                            text = {
+                                Text(
+                                    text = inProgressTabTitle,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (subTabPagerState.currentPage == 0) FontWeight.Bold else FontWeight.Medium
+                                )
                             },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DateRange,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Current semester",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-
-                // 5. Course Planner Cards
-                items(plannedCourses, key = { it.id }) { course ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Text(
-                                    text = course.courseTitle,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(end = 10.dp)
-                                )
-                                Surface(
-                                    shape = CircleShape,
-                                    color = Color.Transparent,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            plannedCourses = plannedCourses.filterNot { it.id == course.id }
-                                        }
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Remove course",
-                                            tint = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = course.courseCode.ifBlank { "Custom" },
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                val updatedCr = (course.credits - 0.5).coerceAtLeast(0.5)
-                                                plannedCourses = plannedCourses.map {
-                                                    if (it.id == course.id) it.copy(credits = updatedCr) else it
-                                                }
-                                            }
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text(
-                                                text = "−",
-                                                fontSize = 16.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                    }
-
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable {
-                                                editingCreditCourse = course
-                                                creditInputText = formatVal(course.credits)
-                                            }
-                                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = "${formatVal(course.credits)} cr",
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Default.Edit,
-                                            contentDescription = "Edit credits",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                val updatedCr = (course.credits + 0.5).coerceAtMost(20.0)
-                                                plannedCourses = plannedCourses.map {
-                                                    if (it.id == course.id) it.copy(credits = updatedCr) else it
-                                                }
-                                            }
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text(
-                                                text = "+",
-                                                fontSize = 16.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                gradeOptions.forEach { g ->
-                                    val isSelected = course.grade.equals(g, ignoreCase = true)
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(38.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(
-                                                if (isSelected) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                            )
-                                            .clickable {
-                                                plannedCourses = plannedCourses.map {
-                                                    if (it.id == course.id) it.copy(grade = g) else it
-                                                }
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = g,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary
-                                            else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 6. Add Custom Course Button
-                item {
-                    OutlinedButton(
-                        onClick = {
-                            newCourseTitle = ""
-                            newCourseCode = ""
-                            newCourseCredits = "3"
-                            newCourseGrade = "A"
-                            showAddCourseDialog = true
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Add Course", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    }
-                }
-
-                // 7. Interactive Past Semesters Breakdown (Semester-wise transcript)
-                if (pastSemesters.isNotEmpty()) {
-                    item {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 4.dp),
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)
+                            selectedContentColor = MaterialTheme.colorScheme.onSurface,
+                            unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text(
-                            text = "Past Semesters",
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Black,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.padding(top = 4.dp)
+                        Tab(
+                            selected = subTabPagerState.currentPage == 1,
+                            onClick = { coroutineScope.launch { subTabPagerState.animateScrollToPage(1) } },
+                            text = {
+                                Text(
+                                    text = "Past Semesters (${pastSemesters.size})",
+                                    fontSize = 14.sp,
+                                    fontWeight = if (subTabPagerState.currentPage == 1) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            selectedContentColor = MaterialTheme.colorScheme.onSurface,
+                            unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
-                    pastSemesters.forEach { sem ->
-                        item(key = "rep_sem_${sem.semester}") {
-                            Card(
+                    Spacer(Modifier.height(12.dp))
+
+                    HorizontalPager(
+                        state = subTabPagerState,
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { page ->
+                        if (page == 0) {
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(18.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    Row(
+                                inProgressProjections.forEach { proj ->
+                                    val semLabel = proj.semesterName
+                                    val semCourses = proj.courses
+                                    val isExpanded = inProgressExpandedStates[semLabel] ?: true
+                                    val arrowRot by animateFloatAsState(
+                                        targetValue = if (isExpanded) 180f else 0f,
+                                        label = "ipArrow_$semLabel"
+                                    )
+
+                                    Card(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable { inProgressExpandedStates[semLabel] = !isExpanded },
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                        ),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
                                     ) {
-                                        val mappedSem = semesterNameMap[sem.semester]
-                                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                            if (mappedSem != null) {
-                                                Text(
-                                                    text = mappedSem,
-                                                    fontSize = 15.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                                Text(
-                                                    text = "${sem.semester} · ${sem.courses.size} courses",
-                                                    fontSize = 11.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            } else {
-                                                Text(
-                                                    text = sem.semester,
-                                                    fontSize = 15.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                                Text(
-                                                    text = "${sem.courses.size} courses",
-                                                    fontSize = 11.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                        }
-                                        Column(horizontalAlignment = Alignment.End) {
-                                            Text(
-                                                text = String.format(Locale.US, "%.2f", sem.gpa),
-                                                fontSize = 20.sp,
-                                                fontWeight = FontWeight.Black,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                            Text(
-                                                text = "Semester GPA",
-                                                fontSize = 10.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-
-                                    sem.courses.forEachIndexed { rowIdx, reportRow ->
-                                        if (rowIdx > 0) {
-                                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                                        }
-                                        val course = reportRow.item
-                                        var gradeMenuExpanded by remember { mutableStateOf(false) }
-                                        val pts = getGradePoints(course.grade)
-                                        val gColor = getGradeColor(course.grade)
-
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Column(modifier = Modifier.weight(1f)) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                                 Text(
-                                                    text = course.courseTitle.ifBlank { course.courseCode },
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.onSurface
+                                                    text = semLabel,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = MaterialTheme.colorScheme.primary
                                                 )
+                                                Spacer(Modifier.height(2.dp))
                                                 Text(
-                                                    text = "${course.courseCode} · ${course.credits} cr · ${if (pts < 0) "N/A" else "$pts pts"}",
+                                                    text = "${semCourses.size} courses · ${formatVal(proj.gradedCredits)} cr · CGPA ${String.format(Locale.US, "%.2f", proj.cgpaBefore)} → ${String.format(Locale.US, "%.2f", proj.cgpaAfter)}",
                                                     fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
 
-                                            Box {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(gColor.copy(alpha = 0.14f))
-                                                        .border(1.dp, gColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                                                        .clickable { gradeMenuExpanded = true }
-                                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                                    shape = RoundedCornerShape(8.dp)
                                                 ) {
                                                     Text(
-                                                        text = course.grade,
-                                                        color = gColor,
-                                                        fontSize = 14.sp,
-                                                        fontWeight = FontWeight.Black
-                                                    )
-                                                    Icon(
-                                                        imageVector = Icons.Default.KeyboardArrowDown,
-                                                        contentDescription = "Change grade",
-                                                        tint = gColor,
-                                                        modifier = Modifier.size(16.dp)
+                                                        text = if (proj.gradedCredits > 0.0) String.format(Locale.US, "SGPA: %.2f", proj.sgpa) else "SGPA: -",
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                                     )
                                                 }
+                                                Icon(
+                                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                                    contentDescription = if (isExpanded) "Minimize semester" else "Expand semester",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.rotate(arrowRot)
+                                                )
+                                            }
+                                        }
+                                    }
 
-                                                DropdownMenu(
-                                                    expanded = gradeMenuExpanded,
-                                                    onDismissRequest = { gradeMenuExpanded = false }
+                                    if (isExpanded) {
+                                        semCourses.forEach { course ->
+                                            var gradeMenuExpanded by remember { mutableStateOf(false) }
+                                            val gColor = getGradeColor(course.grade)
+
+                                            Card(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(16.dp),
+                                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                                 ) {
-                                                    reportGradeOptions.forEach { g ->
-                                                        val gPts = getGradePoints(g)
-                                                        DropdownMenuItem(
-                                                            text = {
-                                                                Text(
-                                                                    text = if (g == "P") "P (Pass)" else "$g ($gPts)",
-                                                                    fontWeight = if (g == course.grade) FontWeight.Bold else FontWeight.Normal,
-                                                                    color = if (g == course.grade) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                                                )
-                                                            },
-                                                            onClick = {
-                                                                val effIdx = reportRow.effectiveIndex
-                                                                if (effIdx != null) {
-                                                                    if (g == historyData[effIdx].grade) {
-                                                                        reportGradeOverrides.remove(effIdx)
-                                                                    } else {
-                                                                        reportGradeOverrides[effIdx] = g
-                                                                    }
-                                                                } else {
-                                                                    otherAttemptGradeOverrides[reportRow.key] = g
-                                                                }
-                                                                gradeMenuExpanded = false
-                                                            }
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = course.courseTitle,
+                                                            fontSize = 14.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.onSurface
                                                         )
+                                                        Spacer(Modifier.height(6.dp))
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = course.courseCode.ifBlank { "Custom" },
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.Medium,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                                modifier = Modifier
+                                                                    .clip(RoundedCornerShape(8.dp))
+                                                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = "−",
+                                                                    fontSize = 14.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                                    modifier = Modifier
+                                                                        .clip(CircleShape)
+                                                                        .clickable {
+                                                                            val updatedCr = (course.credits - 0.5).coerceAtLeast(0.5)
+                                                                            plannedCourses = plannedCourses.map {
+                                                                                if (it.id == course.id) it.copy(credits = updatedCr) else it
+                                                                            }
+                                                                        }
+                                                                        .padding(horizontal = 4.dp)
+                                                                )
+                                                                Row(
+                                                                    modifier = Modifier
+                                                                        .clickable {
+                                                                            editingCreditCourse = course
+                                                                            creditInputText = formatVal(course.credits)
+                                                                        }
+                                                                        .padding(horizontal = 4.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                                ) {
+                                                                    Text(
+                                                                        text = "${formatVal(course.credits)} cr",
+                                                                        fontSize = 12.sp,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        color = MaterialTheme.colorScheme.onSurface
+                                                                    )
+                                                                    Icon(
+                                                                        imageVector = Icons.Default.Edit,
+                                                                        contentDescription = "Edit credits",
+                                                                        tint = MaterialTheme.colorScheme.primary,
+                                                                        modifier = Modifier.size(11.dp)
+                                                                    )
+                                                                }
+                                                                Text(
+                                                                    text = "+",
+                                                                    fontSize = 14.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                                    modifier = Modifier
+                                                                        .clip(CircleShape)
+                                                                        .clickable {
+                                                                            val updatedCr = (course.credits + 0.5).coerceAtMost(20.0)
+                                                                            plannedCourses = plannedCourses.map {
+                                                                                if (it.id == course.id) it.copy(credits = updatedCr) else it
+                                                                            }
+                                                                        }
+                                                                        .padding(horizontal = 4.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+
+                                                    Box {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .background(gColor.copy(alpha = 0.14f))
+                                                                .border(1.dp, gColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                                                .clickable { gradeMenuExpanded = true }
+                                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = course.grade,
+                                                                color = gColor,
+                                                                fontSize = 14.sp,
+                                                                fontWeight = FontWeight.Black
+                                                            )
+                                                            Icon(
+                                                                imageVector = Icons.Default.KeyboardArrowDown,
+                                                                contentDescription = "Select grade",
+                                                                tint = gColor,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+
+                                                        DropdownMenu(
+                                                            expanded = gradeMenuExpanded,
+                                                            onDismissRequest = { gradeMenuExpanded = false }
+                                                        ) {
+                                                            gradeOptions.forEach { g ->
+                                                                val gPts = getGradePoints(g)
+                                                                DropdownMenuItem(
+                                                                    text = {
+                                                                        Text(
+                                                                            text = "$g ($gPts)",
+                                                                            fontWeight = if (g == course.grade) FontWeight.Bold else FontWeight.Normal,
+                                                                            color = if (g == course.grade) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                                        )
+                                                                    },
+                                                                    onClick = {
+                                                                        plannedCourses = plannedCourses.map {
+                                                                            if (it.id == course.id) it.copy(grade = g) else it
+                                                                        }
+                                                                        gradeMenuExpanded = false
+                                                                    }
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+
+                                                    IconButton(
+                                                        onClick = {
+                                                            plannedCourses = plannedCourses.filterNot { it.id == course.id }
+                                                        },
+                                                        modifier = Modifier.size(28.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Close,
+                                                            contentDescription = "Remove course",
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        newCourseTitle = ""
+                                        newCourseCode = ""
+                                        newCourseCredits = "3"
+                                        newCourseGrade = "A"
+                                        showAddCourseDialog = true
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Add Course", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
+                            }
+                        } else {
+                            if (pastSemesters.isEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 32.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "No past semester records available",
+                                        fontSize = 14.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    pastSemesters.forEach { sem ->
+                                        Card(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(18.dp),
+                                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+                                        ) {
+                                            Column(modifier = Modifier.fillMaxWidth()) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    val mappedSem = semesterNameMap[sem.semester]
+                                                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                                        if (mappedSem != null) {
+                                                            Text(
+                                                                text = mappedSem,
+                                                                fontSize = 15.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = MaterialTheme.colorScheme.primary
+                                                            )
+                                                            Text(
+                                                                text = "${sem.semester} · ${sem.courses.size} courses",
+                                                                fontSize = 11.sp,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        } else {
+                                                            Text(
+                                                                text = sem.semester,
+                                                                fontSize = 15.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = MaterialTheme.colorScheme.primary
+                                                            )
+                                                            Text(
+                                                                text = "${sem.courses.size} courses",
+                                                                fontSize = 11.sp,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                    }
+                                                    Column(horizontalAlignment = Alignment.End) {
+                                                        Text(
+                                                            text = String.format(Locale.US, "%.2f", sem.gpa),
+                                                            fontSize = 20.sp,
+                                                            fontWeight = FontWeight.Black,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                        Text(
+                                                            text = "Semester GPA",
+                                                            fontSize = 10.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+
+                                                sem.courses.forEachIndexed { rowIdx, reportRow ->
+                                                    if (rowIdx > 0) {
+                                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                                                    }
+                                                    val course = reportRow.item
+                                                    val isIncludedInCgpa = rowCgpaIncludeOverrides[reportRow.key] ?: reportRow.defaultIncludedInCgpa
+                                                    var gradeMenuExpanded by remember { mutableStateOf(false) }
+                                                    val pts = getGradePoints(course.grade)
+                                                    val gColor = if (isIncludedInCgpa) {
+                                                        getGradeColor(course.grade)
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                                    }
+
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = course.courseTitle.ifBlank { course.courseCode },
+                                                                fontSize = 13.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = if (isIncludedInCgpa) {
+                                                                    MaterialTheme.colorScheme.onSurface
+                                                                } else {
+                                                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                                                                }
+                                                            )
+                                                            Text(
+                                                                text = "${course.courseCode} · ${course.credits} cr · ${if (pts < 0) "N/A" else "$pts pts"}",
+                                                                fontSize = 11.sp,
+                                                                color = if (isIncludedInCgpa) {
+                                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                                } else {
+                                                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                                                }
+                                                            )
+                                                        }
+
+                                                        // Per-attempt CGPA Inclusion Toggle Pill
+                                                        Surface(
+                                                            onClick = {
+                                                                val next = !isIncludedInCgpa
+                                                                if (next == reportRow.defaultIncludedInCgpa) {
+                                                                    rowCgpaIncludeOverrides.remove(reportRow.key)
+                                                                } else {
+                                                                    rowCgpaIncludeOverrides[reportRow.key] = next
+                                                                }
+                                                            },
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            color = if (isIncludedInCgpa) {
+                                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                                            } else {
+                                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                                            },
+                                                            border = BorderStroke(
+                                                                1.dp,
+                                                                if (isIncludedInCgpa) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
+                                                            )
+                                                        ) {
+                                                            Text(
+                                                                text = if (isIncludedInCgpa) "CGPA ✓" else "CGPA",
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (isIncludedInCgpa) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                                            )
+                                                        }
+
+                                                        // Grade Dropdown (editable for every attempt)
+                                                        Box {
+                                                            Row(
+                                                                modifier = Modifier
+                                                                    .clip(RoundedCornerShape(10.dp))
+                                                                    .background(
+                                                                        if (isIncludedInCgpa) gColor.copy(alpha = 0.14f)
+                                                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                                                    )
+                                                                    .border(
+                                                                        1.dp,
+                                                                        if (isIncludedInCgpa) gColor.copy(alpha = 0.35f)
+                                                                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.15f),
+                                                                        RoundedCornerShape(10.dp)
+                                                                    )
+                                                                    .clickable { gradeMenuExpanded = true }
+                                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = course.grade,
+                                                                    color = gColor,
+                                                                    fontSize = 14.sp,
+                                                                    fontWeight = FontWeight.Black
+                                                                )
+                                                                Icon(
+                                                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                                                    contentDescription = "Change grade",
+                                                                    tint = gColor,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                            }
+
+                                                            DropdownMenu(
+                                                                expanded = gradeMenuExpanded,
+                                                                onDismissRequest = { gradeMenuExpanded = false }
+                                                            ) {
+                                                                reportGradeOptions.forEach { g ->
+                                                                    val gPts = getGradePoints(g)
+                                                                    DropdownMenuItem(
+                                                                        text = {
+                                                                            Text(
+                                                                                text = if (g == "P") "P (Pass)" else "$g ($gPts)",
+                                                                                fontWeight = if (g == course.grade) FontWeight.Bold else FontWeight.Normal,
+                                                                                color = if (g == course.grade) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                                            )
+                                                                        },
+                                                                        onClick = {
+                                                                            rowGradeOverrides[reportRow.key] = g
+                                                                            gradeMenuExpanded = false
+                                                                        }
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -2937,6 +3284,7 @@ internal fun CGPACalculatorSubView(
     }
 
     if (showAddCourseDialog) {
+        val defaultSemName = Vault.getSelectedSemester(context)[1]?.trim().orEmpty().ifBlank { "Custom" }
         AlertDialog(
             onDismissRequest = { showAddCourseDialog = false },
             title = { Text("Add Course", fontWeight = FontWeight.Bold) },
@@ -3010,6 +3358,8 @@ internal fun CGPACalculatorSubView(
                         val cr = newCourseCredits.toDoubleOrNull() ?: 3.0
                         plannedCourses = plannedCourses + PlannedCourseEntry(
                             id = "custom_${System.currentTimeMillis()}",
+                            semesterId = "",
+                            semesterName = defaultSemName,
                             courseCode = newCourseCode.trim(),
                             courseTitle = newCourseTitle.trim(),
                             credits = cr,
@@ -3058,144 +3408,116 @@ private fun ReportChartCard(
     }
 }
 
+private fun shortSemesterChartLabel(raw: String): String {
+    val clean = raw.trim()
+    // Match "MMM-yyyy" (e.g. "Jan-2025" -> "Jan '25")
+    val monthYear = Regex("""^([A-Za-z]{3})-(\d{4})$""").find(clean)
+    if (monthYear != null) {
+        val m = monthYear.groupValues[1].lowercase(Locale.ENGLISH).replaceFirstChar { it.uppercase() }
+        val yy = monthYear.groupValues[2].takeLast(2)
+        return "$m '$yy"
+    }
+    // Match "Fall Semester 2026-27" / "Winter Semester 2026-27" / "Summer ... 2026-27"
+    val yearMatch = Regex("""(\d{4})""").find(clean)?.groupValues?.get(1)?.takeLast(2)
+    val term = when {
+        clean.contains("Winter", ignoreCase = true) -> "Win"
+        clean.contains("Fall", ignoreCase = true) -> "Fall"
+        clean.contains("Summer 2", ignoreCase = true) -> "Sum2"
+        clean.contains("Summer 1", ignoreCase = true) -> "Sum1"
+        clean.contains("Summer", ignoreCase = true) -> "Sum"
+        else -> clean.substringBefore("-").take(5)
+    }
+    return if (yearMatch != null) "$term '$yearMatch" else term
+}
+
+@SuppressLint("UnusedBoxWithConstraintsScope")
 @Composable
 private fun GpaTrendChart(semesters: List<ReportSemester>) {
     val lineColor = MaterialTheme.colorScheme.primary
     val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+    val scrollState = rememberScrollState()
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(140.dp)
-        ) {
-            val padX = 16.dp.toPx()
-            val padY = 12.dp.toPx()
-            val w = size.width - padX * 2
-            val h = size.height - padY * 2
+    LaunchedEffect(semesters.size) {
+        scrollState.scrollTo(scrollState.maxValue)
+    }
 
-            listOf(0f, 0.5f, 1f).forEach { frac ->
-                val y = padY + h * frac
-                drawLine(gridColor, Offset(padX, y), Offset(size.width - padX, y), strokeWidth = 1.dp.toPx())
-            }
+    val slotWidthDp = 58.dp
+    val needsScroll = semesters.size > 5
 
-            val pts = semesters.mapIndexed { idx, sem ->
-                val x = if (semesters.size == 1) padX + w / 2f
-                else padX + (w * idx / (semesters.size - 1).toFloat())
-                val y = padY + h * (1f - (sem.gpa / 10.0).toFloat().coerceIn(0f, 1f))
-                Offset(x, y)
-            }
-
-            if (pts.size > 1) {
-                val path = Path().apply {
-                    moveTo(pts.first().x, pts.first().y)
-                    for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
-                }
-                drawPath(path, color = lineColor, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
-            }
-
-            pts.forEach { pt ->
-                drawCircle(color = lineColor, radius = 4.5.dp.toPx(), center = pt)
-            }
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val chartWidth = if (needsScroll) {
+            maxOf(maxWidth, slotWidthDp * semesters.size)
+        } else {
+            maxWidth
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+        Column(
+            modifier = Modifier
+                .then(if (needsScroll) Modifier.horizontalScroll(scrollState) else Modifier)
+                .width(chartWidth),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            semesters.forEach { sem ->
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = String.format(Locale.US, "%.2f", sem.gpa),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = sem.semester.substringBefore("-"),
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp)
+            ) {
+                val colW = size.width / semesters.size.coerceAtLeast(1)
+                val padY = 14.dp.toPx()
+                val h = size.height - padY * 2
+
+                listOf(0f, 0.5f, 1f).forEach { frac ->
+                    val y = padY + h * frac
+                    drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx())
+                }
+
+                val pts = semesters.mapIndexed { idx, sem ->
+                    val x = colW * idx + colW / 2f
+                    val y = padY + h * (1f - (sem.gpa / 10.0).toFloat().coerceIn(0f, 1f))
+                    Offset(x, y)
+                }
+
+                if (pts.size > 1) {
+                    val path = Path().apply {
+                        moveTo(pts.first().x, pts.first().y)
+                        for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
+                    }
+                    drawPath(path, color = lineColor, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
+                }
+
+                pts.forEach { pt ->
+                    drawCircle(color = lineColor, radius = 4.5.dp.toPx(), center = pt)
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth()) {
+                semesters.forEach { sem ->
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = String.format(Locale.US, "%.2f", sem.gpa),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = shortSemesterChartLabel(sem.semester),
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
     }
 }
-
-@Composable
-private fun CreditsBySemesterChart(semesters: List<ReportSemester>) {
-    val maxCr = (semesters.maxOfOrNull { it.totalCredits } ?: 1.0).coerceAtLeast(1.0)
-    val countedColor = Color(0xFF22C55E)
-    val totalColor = Color(0xFF06B6D4)
-
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.size(10.dp).background(countedColor, CircleShape))
-                Text("Counted", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.size(10.dp).background(totalColor.copy(alpha = 0.7f), CircleShape))
-                Text("Total", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(130.dp)
-        ) {
-            val groupW = size.width / semesters.size.coerceAtLeast(1)
-            val barW = (groupW * 0.28f).coerceAtMost(22.dp.toPx())
-            val gap = 4.dp.toPx()
-
-            semesters.forEachIndexed { idx, sem ->
-                val centerX = groupW * idx + groupW / 2f
-                val countedH = ((sem.countedCredits / maxCr).toFloat().coerceIn(0f, 1f)) * size.height
-                val totalH = ((sem.totalCredits / maxCr).toFloat().coerceIn(0f, 1f)) * size.height
-
-                drawRoundRect(
-                    color = countedColor,
-                    topLeft = Offset(centerX - barW - gap / 2f, size.height - countedH),
-                    size = Size(barW, countedH),
-                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                )
-                drawRoundRect(
-                    color = totalColor.copy(alpha = 0.7f),
-                    topLeft = Offset(centerX + gap / 2f, size.height - totalH),
-                    size = Size(barW, totalH),
-                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            semesters.forEach { sem ->
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "${formatVal(sem.countedCredits)}/${formatVal(sem.totalCredits)}",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = sem.semester.substringBefore("-"),
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun GradeDistributionDonutChart(distribution: List<Pair<String, Int>>) {
     val total = distribution.sumOf { it.second }.coerceAtLeast(1)
@@ -3265,12 +3587,6 @@ private fun GradeDistributionDonutChart(distribution: List<Pair<String, Int>>) {
     }
 }
 
-private data class Quadruple<A, B, C, D>(
-    val first: A,
-    val second: B,
-    val third: C,
-    val fourth: D
-)
 
 @Composable
 fun CurrentSemesterMarksView(marksData: List<CourseMark>, mergeMarks: Boolean) {
