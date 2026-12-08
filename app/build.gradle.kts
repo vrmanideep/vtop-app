@@ -20,18 +20,26 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file(keystoreProperties.getProperty("KEYSTORE_PATH") ?: "")
-            storePassword = keystoreProperties.getProperty("KEYSTORE_PASSWORD") ?: ""
-            keyAlias = keystoreProperties.getProperty("KEY_ALIAS") ?: ""
-            keyPassword = keystoreProperties.getProperty("KEY_PASSWORD") ?: ""
+            val ksPath = System.getenv("KEYSTORE_PATH") ?: keystoreProperties.getProperty("KEYSTORE_PATH") ?: ""
+            if (ksPath.isNotEmpty()) {
+                storeFile = file(ksPath)
+            }
+            storePassword = System.getenv("KEYSTORE_PASSWORD") ?: keystoreProperties.getProperty("KEYSTORE_PASSWORD") ?: ""
+            keyAlias = System.getenv("KEY_ALIAS") ?: keystoreProperties.getProperty("KEY_ALIAS") ?: ""
+            keyPassword = System.getenv("KEY_PASSWORD") ?: keystoreProperties.getProperty("KEY_PASSWORD") ?: ""
         }
     }
     defaultConfig {
         applicationId = "com.vtop"
         minSdk = 24
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.2.6"
+        val baseVersionCode = 13
+        val baseVersionName = "1.2.7"
+        val ciVersionCode = (project.findProperty("nightlyVersionCode") as? String)?.toIntOrNull()
+        val ciVersionSuffix = (project.findProperty("versionSuffix") as? String).orEmpty()
+
+        versionCode = ciVersionCode ?: baseVersionCode
+        versionName = "$baseVersionName$ciVersionSuffix"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")

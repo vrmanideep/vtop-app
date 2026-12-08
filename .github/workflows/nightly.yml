@@ -1,0 +1,129 @@
+name: Nightly Release
+
+on:
+  schedule:
+    # Runs daily at 18:00 UTC (23:30 IST)
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: 'Force build even if no new commits since last nightly'
+        required: false
+        default: 'true'
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check for new commits since last nightly
+        id: check_changes
+        run: |
+          CURRENT_SHA=$(git rev-parse HEAD)
+          echo "current_sha=$CURRENT_SHA" >> $GITHUB_OUTPUT
+
+          LAST_NIGHTLY_SHA=$(gh release view nightly --json body --jq '.body' 2>/dev/null | grep -oE 'Commit: `[0-9a-f]{7,40}`' | grep -oE '[0-9a-f]{7,40}' || echo "")
+          echo "last_sha=$LAST_NIGHTLY_SHA" >> $GITHUB_OUTPUT
+
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ] && [ "$CURRENT_SHA" = "$LAST_NIGHTLY_SHA" ]; then
+            echo "No new commits since last nightly ($CURRENT_SHA). Skipping build."
+            echo "should_build=false" >> $GITHUB_OUTPUT
+          else
+            echo "should_build=true" >> $GITHUB_OUTPUT
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up JDK 17
+        if: steps.check_changes.outputs.should_build == 'true'
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle caching
+        if: steps.check_changes.outputs.should_build == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode release keystore
+        if: steps.check_changes.outputs.should_build == 'true'
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> $GITHUB_ENV
+
+      - name: Build signed publicRelease APK
+        if: steps.check_changes.outputs.should_build == 'true'
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          DATE_TAG=$(date -u +%Y%m%d)
+          NIGHTLY_CODE=$((10000 + ${{ github.run_number }}))
+          echo "DATE_TAG=$DATE_TAG" >> $GITHUB_ENV
+          chmod +x gradlew
+          ./gradlew assemblePublicRelease \
+            -PversionSuffix="-nightly.$DATE_TAG" \
+            -PnightlyVersionCode="$NIGHTLY_CODE"
+
+      - name: Prepare APK and filtered changelog
+        if: steps.check_changes.outputs.should_build == 'true'
+        run: |
+          APK_SRC="app/build/outputs/apk/public/release/app-public-release.apk"
+          APK_DST="vtop-nightly-${DATE_TAG}.apk"
+          cp "$APK_SRC" "$APK_DST"
+          echo "APK_DST=$APK_DST" >> $GITHUB_ENV
+
+          LAST_STABLE_TAG=$(git tag -l "v*" --sort=-v:refname | head -n 1)
+          if [ -n "$LAST_STABLE_TAG" ]; then
+            CHANGES=$(git log "${LAST_STABLE_TAG}..HEAD" --pretty=format:"- %s" | grep -viE '\(privileged\)' || echo "- Maintenance updates")
+          else
+            CHANGES=$(git log -n 10 --pretty=format:"- %s" | grep -viE '\(privileged\)' || echo "- Initial nightly build")
+          fi
+
+          {
+            echo "## Nightly Build (${DATE_TAG})"
+            echo ""
+            echo "Automated pre-release build from \`main\`."
+            echo "Commit: \`${{ steps.check_changes.outputs.current_sha }}\`"
+            echo ""
+            echo "### Changes since ${LAST_STABLE_TAG:-start}"
+            echo "$CHANGES"
+          } > release_notes.md
+
+      - name: Publish rolling nightly GitHub pre-release
+        if: steps.check_changes.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release edit nightly \
+              --title "Nightly Build (${DATE_TAG})" \
+              --notes-file release_notes.md \
+              --prerelease
+            # Delete older nightly APK assets before uploading the new one
+            OLD_ASSETS=$(gh release view nightly --json assets --jq '.assets[].name')
+            for asset in $OLD_ASSETS; do
+              gh release delete-asset nightly "$asset" --yes || true
+            done
+            gh release upload nightly "$APK_DST" --clobber
+          else
+            gh release create nightly "$APK_DST" \
+              --target main \
+              --title "Nightly Build (${DATE_TAG})" \
+              --notes-file release_notes.md \
+              --prerelease
+          fi
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
