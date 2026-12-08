@@ -224,6 +224,7 @@ fun Profile(
 
     BackHandler(enabled = currentPage != ProfilePage.MAIN) {
         currentPage = when (currentPage) {
+            ProfilePage.FULL_PROFILE -> ProfilePage.MAIN
             ProfilePage.ABOUT -> ProfilePage.MAIN
             ProfilePage.TELEMETRY -> ProfilePage.MAIN
             ProfilePage.ACADEMIC_CALENDAR -> ProfilePage.MAIN
@@ -413,12 +414,35 @@ fun Profile(
                                 Spacer(Modifier.height(2.dp))
                                 Text(regNo, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(Modifier.height(2.dp))
+                                Text("VIT-AP University", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                                Spacer(Modifier.height(6.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("VIT-AP University", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { currentPage = ProfilePage.FULL_PROFILE }
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "View Full Profile",
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowForwardIos,
+                                            contentDescription = "View Full Profile",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(10.dp)
+                                        )
+                                    }
+
                                     Text(
                                         text = "Open VTOP ↗",
                                         color = MaterialTheme.colorScheme.primary,
@@ -1532,7 +1556,12 @@ fun Profile(
                 )
             }
         }
-
+        ProfilePage.FULL_PROFILE -> {
+            FullProfileScreen(
+                profileData = profileData,
+                onBack = { currentPage = ProfilePage.MAIN }
+            )
+        }
         ProfilePage.ABOUT -> {
             AboutScreen(
                 onBack = { currentPage = ProfilePage.MAIN },
