@@ -35,6 +35,21 @@ data class ReleaseLog(
 
 val releaseHistory = listOf(
     ReleaseLog(
+        version = "Version 1.2.7",
+        tag = "v1.2.7",
+        date = "08 Dec 2026",
+        features = listOf(
+            "Added a View Full Profile sub-view displaying complete personal, address, educational, family, parent, and proctor details with photo avatars, ID masking, and tap-to-copy fields.",
+            "Redesigned the CGPA Calculator with swipeable In Progress and Past Semesters sub-tabs, automatic detection of ungraded semesters, sequential semester-by-semester CGPA progression, per-attempt CGPA inclusion toggles, compact grade dropdowns, and a scrollable GPA trend chart.",
+            "Redesigned the Telemetry viewer to match the app's dynamic Material 3 theme with an HTTP Network Inspector, latency waterfall bars, a session picker bottom sheet, structured level/module filters, and an arrow-toggled overview header.",
+            "Replaced the Profile semester picker dialog with a year-grouped bottom sheet."
+        ),
+        fixes = listOf(
+            "Updated Timetable parsing to support VTOP's updated course table column layout.",
+            "Added persistent caching and background prefetching for Biometric Log records, normalized single-tap DatePicker selection, auto-restored sessions when needed, cancelled stale date fetches on rapid date changes, and fixed pull-to-refresh handling."
+        )
+    ),
+    ReleaseLog(
         version = "Version 1.2.6",
         tag = "v1.2.6",
         date = "06 Dec 2026",
