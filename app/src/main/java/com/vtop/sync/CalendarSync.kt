@@ -1,13 +1,13 @@
 package com.vtop.sync
 
 import android.annotation.SuppressLint
+import android.content.ContentProviderOperation
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Color
 import android.provider.CalendarContract
 import android.widget.Toast
-import android.content.ContentProviderOperation
-import android.content.ContentUris
 import com.vtop.models.ExamScheduleModel
 import com.vtop.models.TimetableModel
 import com.vtop.ui.screens.main.processAndMergeCourses
@@ -119,7 +119,6 @@ object CalendarSync {
 
                 val title = event.particulars.lowercase(Locale.ENGLISH)
 
-                // Exclude LAB FAT from blocked dates so normal classes continue to sync
                 if (!title.contains("lab fat") && (
                             title.contains("holiday") || title.contains("festival") || title.contains("break") ||
                                     title.contains("exam") || title.contains("cat") || title.contains("fat") ||
@@ -135,11 +134,9 @@ object CalendarSync {
                     }
                 }
 
-                // [OPTION A]: Look for an explicit "Last Instructional Day" mention
                 if (title.contains("last instructional day")) {
                     explicitLastInstructionalDay = dateObj
                 }
-                // Track the earliest FAT date for Option B fallback (ignoring Lab FATs)
                 if (title.contains("final assessment") || (title.contains("fat") && !title.contains("lab fat"))) {
                     if (earliestFatDate == null || dateObj.before(earliestFatDate)) {
                         earliestFatDate = dateObj
@@ -147,16 +144,15 @@ object CalendarSync {
                 }
             }
 
-            // Calculation of the date of last instructional day
             if (explicitLastInstructionalDay != null) {
                 lastDay = outputSdf.format(explicitLastInstructionalDay!!)
             } else if (earliestFatDate != null) {
-                // [OPTION B]: Step backward from FAT to find the last valid working day
                 val cal = Calendar.getInstance().apply { time = earliestFatDate!! }
                 cal.add(Calendar.DAY_OF_YEAR, -1)
 
                 var foundInstructionalDay = false
-                while (!foundInstructionalDay) {
+                var guard = 0
+                while (!foundInstructionalDay && guard++ < 60) {
                     val isSunday = cal.get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY
 
                     val isBlocked = blockedDates.keys.any {
@@ -178,6 +174,27 @@ object CalendarSync {
         }
 
         return BunkCacheData(lastDay, blockedDates, examStartDates)
+    }
+
+    private fun parseFlexibleEndDate(rawDate: String): Date? {
+        val trimmed = rawDate.trim()
+        if (trimmed.isEmpty()) return null
+        val formats = listOf(
+            "dd-MMM-yyyy",
+            "MMM dd, yyyy",
+            "MMMM dd, yyyy",
+            "yyyy-MM-dd",
+            "dd/MM/yyyy",
+            "dd-MM-yyyy"
+        )
+        for (pattern in formats) {
+            try {
+                val sdf = SimpleDateFormat(pattern, Locale.ENGLISH).apply { isLenient = false }
+                val parsed = sdf.parse(trimmed)
+                if (parsed != null) return parsed
+            } catch (_: Exception) { }
+        }
+        return null
     }
 
     private fun getSyncAdapterUri(context: Context, calendarId: Long): android.net.Uri {
@@ -229,23 +246,25 @@ object CalendarSync {
         try {
             val cacheData = parseAcademicTimeline(context)
 
-            var safeEndDateStr = ""
-            try {
-                val inputSdf = SimpleDateFormat("dd-MMM-yyyy", Locale.ENGLISH)
-                val parsedEnd = inputSdf.parse(endDateString)
-                if (parsedEnd != null) {
-                    val endCal = Calendar.getInstance().apply { time = parsedEnd }
-                    endCal.set(Calendar.HOUR_OF_DAY, 23)
-                    safeEndDateStr = rruleUtcFormat.format(endCal.time)
-                }
-            } catch (_: Exception) { }
+            // Parse endDateString across all UI/ISO formats; never leave UNTIL empty
+            val resolvedEndDate: Date = parseFlexibleEndDate(endDateString)
+                ?: parseFlexibleEndDate(getDefaultEndDate(context))
+                ?: Calendar.getInstance().apply { add(Calendar.MONTH, 4) }.time
+
+            val endBoundaryCal = Calendar.getInstance().apply {
+                time = resolvedEndDate
+                set(Calendar.HOUR_OF_DAY, 23)
+                set(Calendar.MINUTE, 59)
+                set(Calendar.SECOND, 59)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val safeEndDateStr = rruleUtcFormat.format(endBoundaryCal.time)
 
             val currentTimeMs = System.currentTimeMillis()
             val colorBlue = Color.parseColor("#4285F4")
             val colorGreen = Color.parseColor("#34A853")
             val colorOrange = Color.parseColor("#F9AB00")
 
-            // Map to hold all our newly generated target events
             val targetEvents = mutableMapOf<String, ContentValues>()
 
             // 1. GENERATE WEEKLY TIMETABLE VALUES
@@ -266,6 +285,10 @@ object CalendarSync {
                     startCal.set(Calendar.HOUR_OF_DAY, startHour)
                     startCal.set(Calendar.MINUTE, startMinute)
                     startCal.set(Calendar.SECOND, 0)
+                    startCal.set(Calendar.MILLISECOND, 0)
+
+                    // Skip if the semester end date has already passed before the next occurrence
+                    if (startCal.timeInMillis > endBoundaryCal.timeInMillis) return@forEach
 
                     val endCal = startCal.clone() as Calendar
                     val parsedEndTime = tryParseTime(times[1]) ?: return@forEach
@@ -303,8 +326,7 @@ object CalendarSync {
                         }
                     }
 
-                    var rrule = "FREQ=WEEKLY;BYDAY=${dayName.take(2).uppercase(Locale.ENGLISH)}"
-                    if (safeEndDateStr.isNotEmpty()) rrule += ";UNTIL=$safeEndDateStr"
+                    val rrule = "FREQ=WEEKLY;BYDAY=${dayName.take(2).uppercase(Locale.ENGLISH)};UNTIL=$safeEndDateStr"
 
                     val isLab = course.courseType?.contains("L", true) == true || course.courseType?.contains("P", true) == true
                     val eventColor = if (isLab) colorGreen else colorBlue
@@ -327,8 +349,7 @@ object CalendarSync {
 
                     val values = ContentValues().apply {
                         put(CalendarContract.Events.DTSTART, startCal.timeInMillis)
-
-                        val durationSeconds = (endCal.timeInMillis - startCal.timeInMillis) / 1000
+                        val durationSeconds = ((endCal.timeInMillis - startCal.timeInMillis) / 1000).coerceAtLeast(300L)
                         put(CalendarContract.Events.DURATION, "P${durationSeconds}S")
                         putNull(CalendarContract.Events.DTEND)
                         put(CalendarContract.Events.TITLE, parsedTitle)
@@ -403,7 +424,7 @@ object CalendarSync {
                 }
 
                 val finalSeatDesc = if (cleanLoc.isNotBlank() && cleanSeat.isNotBlank()) "$cleanLoc ($cleanSeat)" else if (cleanLoc.isNotBlank()) cleanLoc else cleanSeat
-                val parsedDesc = "${exam.courseTitle.cleanStr()}\nFaculty: $faculty\nType: $cleanExamType\nClass ID: ${exam.classId.cleanStr()}\nVenue: $cleanVenue\nSeat: $finalSeatDesc$VTOP_SYNC_FOOTPRINT\n[VTOP_ID: $vtopId]"
+                val parsedDesc = "${exam.courseTitle.cleanStr()}\nFaculty: $faculty\nType: $cleanExamType\nClass ID: ${exam.classId.cleanStr()}\nVenue: $cleanVenue\nSeat: $finalSeatDesc\n\n$VTOP_SYNC_FOOTPRINT\n[VTOP_ID: $vtopId]"
                 val parsedLoc = cleanVenue
 
                 val values = ContentValues().apply {
@@ -421,9 +442,7 @@ object CalendarSync {
                 targetEvents[vtopId] = values
             }
 
-            // ==============================================
             // 3. GENERATE ACADEMIC CALENDAR EVENTS
-            // ==============================================
             cacheData.blockedDates.forEach { (blockedCal, eventName) ->
                 if (blockedCal.timeInMillis > currentTimeMs - (2 * 86400000L)) {
                     val startOfDayUtc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
@@ -452,9 +471,7 @@ object CalendarSync {
                 }
             }
 
-            // ==============================================
-            // 4. DIFFING ENGINE: APPLY BATCH OPERATIONS
-            // ==============================================
+            // 4. DIFFING ENGINE: APPLY BATCH OPERATIONS ONCE
             val existingEvents = mutableMapOf<String, Long>()
             val selection = "(${CalendarContract.Events.CALENDAR_ID} = ?) AND (${CalendarContract.Events.DESCRIPTION} LIKE ?)"
             val selectionArgs = arrayOf(calendarId.toString(), "%$VTOP_SYNC_FOOTPRINT%")
@@ -472,11 +489,8 @@ object CalendarSync {
 
             val operations = ArrayList<ContentProviderOperation>()
             val processedVtopIds = mutableSetOf<String>()
-
-            // Generate the Sync Adapter URI to bypass delete limits
             val syncUri = getSyncAdapterUri(context, calendarId)
 
-            // Insert or Update Target Events
             targetEvents.forEach { (vtopId, values) ->
                 val existingId = existingEvents[vtopId]
                 if (existingId != null) {
@@ -489,7 +503,6 @@ object CalendarSync {
                     val eventIndex = operations.size
                     operations.add(ContentProviderOperation.newInsert(syncUri).withValues(values).build())
 
-                    // Attach Reminders using BackReference for Inserts (Leave this as Reminders.CONTENT_URI)
                     val isExam = vtopId.startsWith("EXAM_")
                     val isClass = vtopId.startsWith("CLASS_")
                     if ((isExam && reminderMinutes > 0) || (isClass && reminderMinutes > 0)) {
@@ -504,45 +517,26 @@ object CalendarSync {
                 }
             }
 
-            // Delete missing events (using the bypass URI)
             existingEvents.forEach { (vtopId, existingId) ->
                 if (!processedVtopIds.contains(vtopId)) {
                     operations.add(ContentProviderOperation.newDelete(ContentUris.withAppendedId(syncUri, existingId)).build())
                 }
             }
 
-            resolver.applyBatch(CalendarContract.AUTHORITY, operations)
-            Toast.makeText(context, "Calendar synced successfully.", Toast.LENGTH_SHORT).show()
-
-            // Delete missing events
-            existingEvents.forEach { (vtopId, existingId) ->
-                if (!processedVtopIds.contains(vtopId)) {
-                    operations.add(ContentProviderOperation.newDelete(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, existingId)).build())
-                }
+            if (operations.isNotEmpty()) {
+                resolver.applyBatch(CalendarContract.AUTHORITY, operations)
             }
-
-            resolver.applyBatch(CalendarContract.AUTHORITY, operations)
             Toast.makeText(context, "Calendar synced successfully.", Toast.LENGTH_SHORT).show()
 
         } catch (e: Exception) {
-            android.util.Log.e("CALENDAR_SYNC", e.localizedMessage)
+            android.util.Log.e("CALENDAR_SYNC", e.localizedMessage ?: "Error")
             Toast.makeText(context, "Calendar Sync Failed: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun insertReminder(context: Context, eventId: Long, minutes: Int) {
-        val reminderValues = ContentValues().apply {
-            put(CalendarContract.Reminders.EVENT_ID, eventId)
-            put(CalendarContract.Reminders.MINUTES, minutes)
-            put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
-        }
-        context.contentResolver.insert(CalendarContract.Reminders.CONTENT_URI, reminderValues)
-    }
-
     private fun tryParseTime(timeStr: String): Date? {
-        // Strip invisible HTML spaces, fix AM/PM gaps, and normalize
         val cleanStr = timeStr.trim().uppercase(Locale.ENGLISH)
-            .replace("\u00A0", " ") // Destroys VTOP non-breaking spaces
+            .replace("\u00A0", " ")
             .replace("NOON", "PM")
             .replace(".", ":")
             .replace(Regex("(?<=\\d)(AM|PM)"), " $1")
@@ -558,6 +552,7 @@ object CalendarSync {
         }
         return null
     }
+
     private fun getNextOccurrenceOfDay(dayOfWeek: Int): Calendar {
         val cal = Calendar.getInstance()
         while (cal.get(Calendar.DAY_OF_WEEK) != dayOfWeek) { cal.add(Calendar.DAY_OF_YEAR, 1) }
