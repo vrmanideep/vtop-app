@@ -6,28 +6,29 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import com.vtop.core.EventBus
 import com.vtop.core.AppEvent
-import com.vtop.core.SessionManager
-import com.vtop.core.SessionType
+import com.vtop.core.CalendarRepository
+import com.vtop.core.EventBus
 import com.vtop.core.ExamsRepository
+import com.vtop.core.FacultyStorage
 import com.vtop.core.MarksRepository
 import com.vtop.core.OutingsRepository
-import com.vtop.core.CalendarRepository
-import com.vtop.core.FacultyStorage
+import com.vtop.core.SessionManager
+import com.vtop.core.SessionType
+import com.vtop.logic.*
 import com.vtop.models.AcademicCalendarEvent
 import com.vtop.models.ExamScheduleModel
 import com.vtop.models.OutingModel
+import com.vtop.network.FacultyScraper
 import com.vtop.network.VtopClient
 import com.vtop.network.VtopException
-import com.vtop.network.FacultyScraper
-import com.vtop.utils.*
-import com.vtop.logic.*
 import com.vtop.telemetry.Telemetry
 import com.vtop.telemetry.model.TelemetryModule
 import com.vtop.telemetry.model.TelemetryStatus
+import com.vtop.utils.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,6 +44,7 @@ class VtopSyncWorker(
 
     private val maxRetry = 3
     private val tag = "VTOP_WORKER"
+    private val facultyTtlMs = 7L * 24 * 60 * 60 * 1000
 
     private fun String?.clean(): String {
         if (this.isNullOrBlank() || this.trim() == "-" || this.trim().equals("TBD", ignoreCase = true) || this.trim().equals("N/A", ignoreCase = true) || this.trim().equals("null", ignoreCase = true)) {
@@ -56,6 +58,12 @@ class VtopSyncWorker(
             androidx.work.WorkManager.getInstance(context).cancelUniqueWork("VTOP_BACKGROUND_SYNC")
             return@withContext Result.success()
         }
+
+        if (SyncManager.isSyncing.value) {
+            Log.i(tag, "Skipping worker run because foreground sync is already active.")
+            return@withContext Result.success()
+        }
+
         val workerStart = SystemClock.elapsedRealtime()
 
         Telemetry.log(
@@ -69,40 +77,46 @@ class VtopSyncWorker(
 
         try {
             val creds = Vault.getCredentials(context)
-            val username = creds[0]
-            val password = creds[1]
+            val username = creds.getOrNull(0).orEmpty()
+            val password = creds.getOrNull(1).orEmpty()
 
-            if (username.isNullOrBlank() || password.isNullOrBlank()) {
+            if (username.isBlank() || password.isBlank()) {
                 Telemetry.log(TelemetryStatus.FAILURE, "VTOP_WORKER", "Credentials missing", TelemetryModule.WORK)
                 return@withContext Result.failure()
             }
 
-            val client = SessionManager.getSyncClient() ?: SessionManager.createClient(context, SessionType.SYNC).first
+            val client = SessionManager.getSyncClient()
+                ?: SessionManager.createClient(context, SessionType.SYNC).first.also {
+                    SessionManager.setSyncClient(it)
+                }
 
             var loginSuccess = false
             var otpTriggered = false
             var attempts = 0
+            var otpJob: Job? = null
 
             while (attempts < maxRetry && !loginSuccess && !otpTriggered) {
                 try {
+                    val loginAttemptStartedAt = System.currentTimeMillis()
                     loginSuccess = client.autoLogin(context, object : VtopClient.LoginListener {
                         override fun onStatusUpdate(message: String) {}
                         override fun onOtpRequired(resolver: VtopClient.OtpResolver) {
-                            CoroutineScope(Dispatchers.IO).launch {
-                                val otpRequestedTime = System.currentTimeMillis()
+                            otpJob?.cancel()
+                            otpJob = CoroutineScope(Dispatchers.IO).launch {
                                 val savedEmail = Vault.getGoogleEmail(context)
 
                                 if (savedEmail.isNotBlank()) {
                                     var extractedOtp: String? = null
-                                    for (attempt in 1..6) {
-                                        delay(3.seconds)
-                                        extractedOtp = GmailOtpExtractor.getLatestVtopOtp(
-                                            context = context,
-                                            emailAddress = savedEmail,
-                                            otpRequestedTime = otpRequestedTime,
-                                            expectedLength = resolver.expectedLength
-                                        )
-                                        if (extractedOtp != null) break
+                                    repeat(6) {
+                                        if (extractedOtp == null) {
+                                            delay(3.seconds)
+                                            extractedOtp = GmailOtpExtractor.getLatestVtopOtp(
+                                                context = context,
+                                                emailAddress = savedEmail,
+                                                otpRequestedTime = loginAttemptStartedAt,
+                                                expectedLength = resolver.expectedLength
+                                            )
+                                        }
                                     }
 
                                     if (extractedOtp != null) {
@@ -133,11 +147,10 @@ class VtopSyncWorker(
                     if (!loginSuccess) {
                         attempts++
                         client.reinitializeSession(context)
-                        delay(2.seconds)
+                        delay(1.seconds)
                     }
                 } catch (_: VtopException.InvalidCredentials) {
-                    // WIPE STATE COMPLETELY TO PREVENT AUTO-LOGIN
-                    Vault.saveCredentials(context, "", "") // Nuke password
+                    Vault.saveCredentials(context, "", "")
                     com.vtop.core.SharedVaultBridge.putBoolean(context, "VTOP_PREFS", "IS_EXPLICITLY_LOGGED_OUT", true)
 
                     NotificationHelper.showInvalidCredentialsNotification(context)
@@ -148,7 +161,10 @@ class VtopSyncWorker(
                 } catch (_: Exception) {
                     attempts++
                     client.reinitializeSession(context)
-                    delay(2000L) // <-- 2-second back-off
+                    delay(1.seconds)
+                } finally {
+                    otpJob?.cancel()
+                    otpJob = null
                 }
             }
 
@@ -160,7 +176,7 @@ class VtopSyncWorker(
 
             client.authorizedId = authorizedId
             val semInfo = Vault.getSelectedSemester(context)
-            val semId = semInfo[0] ?: ""
+            val semId = semInfo.getOrNull(0).orEmpty()
 
             AttendanceSyncEngine.sync(
                 context = context,
@@ -205,7 +221,6 @@ class VtopSyncWorker(
                     }
                     ExamsRepository.update(context, newExams)
 
-                    // --- LOCAL BACKGROUND CALENDAR SYNC ---
                     val savedCalId = com.vtop.core.SharedVaultBridge.getLong(context, "VTOP_PREFS", "CALENDAR_ID", -1L)
 
                     if (savedCalId != -1L) {
@@ -228,6 +243,7 @@ class VtopSyncWorker(
                     }
                 }
             }
+
             val oldMarks = Vault.getMarks(context) ?: emptyList()
             val marksHtml = client.fetchMarksRawHtml(semId, null) ?: ""
             val newMarks = MarksParser.parseMarks(marksHtml)
@@ -265,36 +281,43 @@ class VtopSyncWorker(
                 OutingsRepository.update(context, newOutings)
             }
 
-            // --- BACKGROUND CALENDAR SYNC ---
             try {
                 val monthsHtml = client.fetchCalendarMonthsRawHtml(semId, "ALL")
                 val availableDates = AcademicCalendarParser.parseMonths(monthsHtml)
                 if (availableDates.isNotEmpty()) {
                     val allEvents = mutableListOf<AcademicCalendarEvent>()
-                    availableDates.forEach { dateStr ->
-                        val html = client.fetchCalendarRawHtml(semId, dateStr, "ALL")
+                    availableDates.forEachIndexed { idx, dateStr ->
+                        val html = client.fetchCalendarRawHtml(semId, dateStr, "ALL", idx == 0)
                         if (!html.isNullOrBlank()) allEvents.addAll(CalendarParser.parseCalendarHtml(html))
                     }
                     if (allEvents.isNotEmpty()) {
                         CalendarRepository.update(context, semId, allEvents)
-                        // Alert the rest of the app (including Bunk Simulator) to recalculate
                         EventBus.emit(AppEvent.CalendarUpdated)
                     }
                 }
-            } catch (e: Exception) { Log.e(tag, "Background Calendar Sync Failed", e) }
+            } catch (e: Exception) {
+                Log.e(tag, "Background Calendar Sync Failed", e)
+            }
 
-            // --- BACKGROUND FACULTY SYNC ---
             try {
-                val faculties = FacultyScraper.download(client)
-                if (faculties.isNotEmpty()) {
-                    FacultyStorage.saveFaculty(context, faculties)
-                    // Disk-Save registered faculty details instantly
-                    val tt = Vault.getTimetable(context)
-                    if (tt != null) FacultyScraper.syncRegisteredFacultyDetails(context, client, tt)
-                }
-            } catch (e: Exception) { Log.e(tag, "Background Faculty Sync Failed", e) }
+                val prefs = context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
+                val lastFacultySync = prefs.getLong("LAST_FACULTY_SYNC_MS", 0L)
+                val isCacheFresh = FacultyStorage.hasFaculty(context) &&
+                        (System.currentTimeMillis() - lastFacultySync) < facultyTtlMs
 
-            // --- AUTOMATED BACKGROUND UPDATE CHECK ---
+                if (!isCacheFresh) {
+                    val faculties = FacultyScraper.download(client)
+                    if (faculties.isNotEmpty()) {
+                        FacultyStorage.saveFaculty(context, faculties)
+                        prefs.edit().putLong("LAST_FACULTY_SYNC_MS", System.currentTimeMillis()).apply()
+                        val tt = Vault.getTimetable(context)
+                        if (tt != null) FacultyScraper.syncRegisteredFacultyDetails(context, client, tt)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(tag, "Background Faculty Sync Failed", e)
+            }
+
             try {
                 val updateInfo = UpdateManager.checkForUpdates()
                 if (updateInfo.isUpdateAvailable) {
@@ -303,6 +326,7 @@ class VtopSyncWorker(
             } catch (e: Exception) {
                 Log.e(tag, "Background Update Check Failed", e)
             }
+
             Vault.saveLastSyncTime(context)
             val duration = SystemClock.elapsedRealtime() - workerStart
             Telemetry.log(TelemetryStatus.SUCCESS, "VTOP_WORKER", "Worker completed", TelemetryModule.WORK, mapOf("worker" to javaClass.simpleName, "durationMs" to duration))

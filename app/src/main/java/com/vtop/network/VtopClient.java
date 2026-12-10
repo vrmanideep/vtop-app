@@ -25,7 +25,6 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -44,7 +43,6 @@ import okhttp3.Cookie;
 import okhttp3.CookieJar;
 import okhttp3.FormBody;
 import okhttp3.HttpUrl;
-import okhttp3.MediaType;
 import okhttp3.MultipartBody;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -64,6 +62,7 @@ public class VtopClient {
     private static final long OTP_WAIT_TIMEOUT_SEC = 120;
 
     private static volatile OkHttpClient sharedClient = null;
+    private static final Object AUTH_LOCK = new Object();
 
     private final OkHttpClient client;
     private final String username;
@@ -172,14 +171,16 @@ public class VtopClient {
                 ed.putString(cookieKey(c), s);
             }
 
-            Iterator<Map.Entry<String, Cookie>> iter = memory.entrySet().iterator();
-            while (iter.hasNext()) {
-                Map.Entry<String, Cookie> entry = iter.next();
+            List<String> expiredKeys = new ArrayList<>();
+            for (Map.Entry<String, Cookie> entry : memory.entrySet()) {
                 Cookie c = entry.getValue();
                 if (c.expiresAt() != Long.MIN_VALUE && c.expiresAt() < now) {
                     ed.remove(entry.getKey());
-                    iter.remove();
+                    expiredKeys.add(entry.getKey());
                 }
+            }
+            for (String k : expiredKeys) {
+                memory.remove(k);
             }
             ed.apply();
         }
@@ -275,14 +276,20 @@ public class VtopClient {
         if (html == null) return;
         Matcher m1 = Pattern.compile("id=\"authorizedIDX\" value=\"([^\"]+)\"").matcher(html);
         if (m1.find()) {
-            this.authorizedId = m1.group(1).trim().toUpperCase(Locale.ENGLISH);
-            return;
+            String g1 = m1.group(1);
+            if (g1 != null) {
+                this.authorizedId = g1.trim().toUpperCase(Locale.ENGLISH);
+                return;
+            }
         }
 
         Matcher m2 = Pattern.compile("(?:let|var)\\s+id\\s*=\\s*['\"]([^'\"]+)['\"]").matcher(html);
         if (m2.find()) {
-            this.authorizedId = m2.group(1).trim().toUpperCase(Locale.ENGLISH);
-            return;
+            String g2 = m2.group(1);
+            if (g2 != null) {
+                this.authorizedId = g2.trim().toUpperCase(Locale.ENGLISH);
+                return;
+            }
         }
 
         Matcher m3 = Pattern.compile("\\b\\d{2}[a-zA-Z]{3}\\d{4}\\b").matcher(html);
@@ -309,6 +316,7 @@ public class VtopClient {
 
     public boolean autoLogin(Context context, LoginListener listener) throws Exception {
         if (listener != null) listener.onStatusUpdate("Checking session...");
+        String loginRedirectHtml;
         Request req = new Request.Builder().url(BASE_URL + "/content").get().build();
         try (Response res = client.newCall(req).execute()) {
             String body = res.body() != null ? res.body().string() : "";
@@ -323,11 +331,12 @@ public class VtopClient {
                     return true;
                 }
             }
+            loginRedirectHtml = body;
         } catch (Exception e) {
             Log.e(TAG, "[AUTH] Network error during autoLogin GET /vtop/content", e);
             throw new VtopException.SessionExpired("Network error.");
         }
-        return performLogin(context, listener);
+        return performLogin(context, listener, loginRedirectHtml);
     }
 
     private String resolvePostOtpContent(String rawRedirectUrl) throws Exception {
@@ -341,7 +350,7 @@ public class VtopClient {
             targetUrl = BASE_URL + "/content";
         }
 
-        String contentHtml = "";
+        String contentHtml;
         try (Response finalRes = client.newCall(new Request.Builder().url(targetUrl).get().build()).execute()) {
             contentHtml = finalRes.body() != null ? finalRes.body().string() : "";
             Log.d(TAG, "[ENDPOINT] GET " + targetUrl + " -> HTTP " + finalRes.code() + " | finalUrl=" + finalRes.request().url() + " | len=" + contentHtml.length());
@@ -369,7 +378,7 @@ public class VtopClient {
 
         int detectedOtpLen = 8;
         try {
-            Element otpInput = parsedResp.selectFirst("input#otpCode, input[name=otpCode]");
+            Element otpInput = parsedResp.selectFirst("input#securityOtpCode, input#otpCode, input[name=otpCode]");
             if (otpInput != null && otpInput.hasAttr("maxlength")) {
                 int parsedLen = Integer.parseInt(otpInput.attr("maxlength").trim());
                 if (parsedLen >= 4 && parsedLen <= 16) detectedOtpLen = parsedLen;
@@ -408,7 +417,6 @@ public class VtopClient {
             throw new VtopException.SessionExpired("OTP cancelled");
         }
 
-
         String otpCsrf = extractToken(loginHtml);
         if (otpCsrf.isEmpty()) {
             otpCsrf = this.csrfToken;
@@ -442,7 +450,6 @@ public class VtopClient {
                 );
             }
 
-
             String contentHtml = resolvePostOtpContent(json.optString("redirectUrl", ""));
             persistCsrf(context, extractToken(contentHtml));
             extractAndSetAuthorizedId(contentHtml);
@@ -452,32 +459,42 @@ public class VtopClient {
         }
     }
 
-    private boolean performLogin(Context context, LoginListener listener) throws Exception {
-        if (listener != null) listener.onStatusUpdate("Opening VTOP...");
-        Request initReq = new Request.Builder().url(BASE_URL + "/open/page").get().build();
-        try (Response res = client.newCall(initReq).execute()) {
-            String initHtml = res.body() != null ? res.body().string() : "";
-            Log.d(TAG, "[ENDPOINT] GET /vtop/open/page -> HTTP " + res.code() + " | finalUrl=" + res.request().url() + " | len=" + initHtml.length());
-            if (!res.isSuccessful())
-                throw new VtopException.SessionExpired("VTOP Server Error on init");
-            csrfToken = extractToken(initHtml);
-            if (csrfToken.isEmpty())
-                throw new VtopException.SessionExpired("CSRF token not found on open/page");
-            persistCsrf(context, csrfToken);
+    private boolean performLogin(Context context, LoginListener listener, String initialLoginHtml) throws Exception {
+        String loginHtml = initialLoginHtml != null ? initialLoginHtml : "";
+        String base64Captcha = extractCaptchaBase64(loginHtml);
+        String existingCsrf = extractToken(loginHtml);
+
+        if (base64Captcha.isEmpty()) {
+            if (existingCsrf.isEmpty()) {
+                if (listener != null) listener.onStatusUpdate("Opening VTOP...");
+                Request initReq = new Request.Builder().url(BASE_URL + "/open/page").get().build();
+                try (Response res = client.newCall(initReq).execute()) {
+                    String initHtml = res.body() != null ? res.body().string() : "";
+                    Log.d(TAG, "[ENDPOINT] GET /vtop/open/page -> HTTP " + res.code() + " | finalUrl=" + res.request().url() + " | len=" + initHtml.length());
+                    if (!res.isSuccessful())
+                        throw new VtopException.SessionExpired("VTOP Server Error on init");
+                    csrfToken = extractToken(initHtml);
+                    if (csrfToken.isEmpty())
+                        throw new VtopException.SessionExpired("CSRF token not found on open/page");
+                    persistCsrf(context, csrfToken);
+                }
+            } else {
+                persistCsrf(context, existingCsrf);
+            }
+
+            if (listener != null) listener.onStatusUpdate("Fetching captcha...");
+            RequestBody setupBody = new FormBody.Builder().add("_csrf", csrfToken).add("flag", "VTOP").build();
+            Request setupReq = new Request.Builder().url(BASE_URL + "/prelogin/setup").post(setupBody).build();
+            try (Response res = client.newCall(setupReq).execute()) {
+                loginHtml = res.body() != null ? res.body().string() : "";
+                Log.d(TAG, "[ENDPOINT] POST /vtop/prelogin/setup -> HTTP " + res.code() + " | finalUrl=" + res.request().url() + " | len=" + loginHtml.length());
+                if (!res.isSuccessful())
+                    throw new VtopException.SessionExpired("Prelogin setup failed");
+            }
+        } else if (!existingCsrf.isEmpty()) {
+            persistCsrf(context, existingCsrf);
         }
 
-        if (listener != null) listener.onStatusUpdate("Fetching captcha...");
-        RequestBody setupBody = new FormBody.Builder().add("_csrf", csrfToken).add("flag", "VTOP").build();
-        Request setupReq = new Request.Builder().url(BASE_URL + "/prelogin/setup").post(setupBody).build();
-        String loginHtml;
-        try (Response res = client.newCall(setupReq).execute()) {
-            loginHtml = res.body() != null ? res.body().string() : "";
-            Log.d(TAG, "[ENDPOINT] POST /vtop/prelogin/setup -> HTTP " + res.code() + " | finalUrl=" + res.request().url() + " | len=" + loginHtml.length());
-            if (!res.isSuccessful())
-                throw new VtopException.SessionExpired("Prelogin setup failed");
-        }
-
-        String base64Captcha = "";
         String newCsrf = "";
         int attempts = 0;
         while (attempts < 5) {
@@ -485,7 +502,7 @@ public class VtopClient {
             newCsrf = extractToken(loginHtml);
             if (!base64Captcha.isEmpty()) break;
             attempts++;
-            Thread.sleep(1000);
+            Thread.sleep(350);
             try (Response retryRes = client.newCall(new Request.Builder().url(BASE_URL + "/login").get().build()).execute()) {
                 loginHtml = retryRes.body() != null ? retryRes.body().string() : "";
                 Log.d(TAG, "[ENDPOINT] GET /vtop/login (attempt " + attempts + ") -> HTTP " + retryRes.code() + " | len=" + loginHtml.length());
@@ -529,27 +546,18 @@ public class VtopClient {
                 if (listener != null) listener.onStatusUpdate("LOGIN_SUCCESS");
                 return true;
             }
-
             Document parsedResp = Jsoup.parse(resp);
-            boolean isOtpActive = Pattern.compile("securityOtpPending\\s*=\\s*['\"]?true['\"]?", Pattern.CASE_INSENSITIVE).matcher(resp).find()
-                    || parsedResp.selectFirst("input#otpCode, input[name=otpCode]") != null
-                    || resp.contains("validateSecurityOtp");
-
-            if (isOtpActive) {
-                return handleSecurityOtpFlow(context, resp, parsedResp, listener);
-            }
 
             StringBuilder alertBuilder = new StringBuilder();
             for (Element el : parsedResp.select(".alert, .alert-danger, .text-danger, #errorMsg, .error-message, span[style*=red], p[style*=red]")) {
                 alertBuilder.append(' ').append(el.text());
             }
             String alertText = alertBuilder.toString().replaceAll("\\s+", " ").trim().toLowerCase(Locale.ENGLISH);
-            Element bodyEl = parsedResp.body();
-            String bodyText = bodyEl != null
-                    ? bodyEl.text().replaceAll("\\s+", " ").trim().toLowerCase(Locale.ENGLISH)
-                    : "";
+            String bodyText = parsedResp.body().text().replaceAll("\\s+", " ").trim().toLowerCase(Locale.ENGLISH);
 
-            Log.w(TAG, "[AUTH] Non-authenticated login response | finalUrl=" + finalUrl + " | alertText=\"" + alertText + "\" | bodySnippet=\"" + snippet(bodyText, 260) + "\"");
+            if (alertText.contains("invalid captcha") || bodyText.contains("invalid captcha")) {
+                throw new VtopException.CaptchaFailed("Invalid captcha.");
+            }
 
             if (alertText.contains("invalid login") || alertText.contains("invalid password") || alertText.contains("invalid username") || alertText.contains("invalid userid")
                     || bodyText.contains("invalid login") || bodyText.contains("invalid password") || bodyText.contains("invalid username") || bodyText.contains("invalid userid")) {
@@ -561,9 +569,20 @@ public class VtopClient {
                 throw new VtopException.AuthenticationFailed("Account locked. Maximum failed attempts reached.");
             }
 
-            if (alertText.contains("invalid captcha") || bodyText.contains("invalid captcha")) {
-                throw new VtopException.CaptchaFailed("Invalid captcha.");
+            Element otpInputEl = parsedResp.selectFirst("input#securityOtpCode, input#otpCode, input[name=otpCode]");
+            Element bodyContentEl = parsedResp.selectFirst("#bodyContent");
+            boolean isLoginFormHidden = bodyContentEl != null
+                    && bodyContentEl.attr("style").replaceAll("\\s+", "").toLowerCase(Locale.ENGLISH).contains("display:none");
+            boolean isOtpPendingFlag = Pattern.compile("securityOtpPending\\s*=\\s*['\"]?true['\"]?", Pattern.CASE_INSENSITIVE).matcher(resp).find();
+            boolean isOtpInputVisible = otpInputEl != null
+                    && !otpInputEl.attr("style").replaceAll("\\s+", "").toLowerCase(Locale.ENGLISH).contains("display:none")
+                    && (isLoginFormHidden || parsedResp.selectFirst("form#vtopLoginForm") == null);
+
+            if (isOtpPendingFlag || isOtpInputVisible) {
+                return handleSecurityOtpFlow(context, resp, parsedResp, listener);
             }
+
+            Log.w(TAG, "[AUTH] Non-authenticated login response | finalUrl=" + finalUrl + " | alertText=\"" + alertText + "\" | bodySnippet=\"" + snippet(bodyText, 260) + "\"");
 
             boolean explicitLock = alertText.contains("locked") || alertText.contains("suspended")
                     || bodyText.contains("account is locked")
@@ -613,9 +632,12 @@ public class VtopClient {
         try (Response res = client.newCall(req).execute()) {
             String html = res.body() != null ? res.body().string() : "";
             long elapsed = SystemClock.elapsedRealtime() - start;
-            boolean sessionRedirect = html.contains("VTOP Login") || html.contains("captchaStr");
-            Log.d(TAG, "[ENDPOINT] POST /vtop" + endpoint + " -> HTTP " + res.code() + " | duration=" + elapsed + "ms | len=" + html.length() + " | expired=" + sessionRedirect);
-            if (sessionRedirect) return null;
+            boolean invalidPage = res.code() == 404
+                    || html.contains("Whitelabel Error Page")
+                    || html.contains("VTOP Login")
+                    || html.contains("captchaStr");
+            Log.d(TAG, "[ENDPOINT] POST /vtop" + endpoint + " -> HTTP " + res.code() + " | duration=" + elapsed + "ms | len=" + html.length() + " | invalid=" + invalidPage);
+            if (invalidPage) return null;
             return html;
         } catch (Exception e) {
             long elapsed = SystemClock.elapsedRealtime() - start;
@@ -655,8 +677,8 @@ public class VtopClient {
         return executeWafFetch("/studentsRecord/StudentProfileAllView", body, "/content");
     }
 
-    public List<Map<String, String>> fetchSemesters() {
-        List<Map<String, String>> semesterList = new ArrayList<>();
+    public List< Map<String, String> > fetchSemesters() {
+        List< Map<String, String> > semesterList = new ArrayList<>();
         try {
             RequestBody body = new FormBody.Builder()
                     .add("_csrf", csrfToken)
@@ -1147,14 +1169,20 @@ public class VtopClient {
     }
 
     public String fetchCalendarRawHtml(String semId, String calDate, String classGroupId) {
+        return fetchCalendarRawHtml(semId, calDate, classGroupId, true);
+    }
+
+    public String fetchCalendarRawHtml(String semId, String calDate, String classGroupId, boolean activateFirst) {
         try {
-            RequestBody previewBody = new FormBody.Builder()
-                    .add("verifyMenu", "true")
-                    .add("authorizedID", authorizedId)
-                    .add("_csrf", csrfToken)
-                    .add("nocache", "@(new Date().getTime())")
-                    .build();
-            executeWafFetch("/academics/common/CalendarPreview", previewBody, "/content?");
+            if (activateFirst) {
+                RequestBody previewBody = new FormBody.Builder()
+                        .add("verifyMenu", "true")
+                        .add("authorizedID", authorizedId)
+                        .add("_csrf", csrfToken)
+                        .add("nocache", "@(new Date().getTime())")
+                        .build();
+                executeWafFetch("/academics/common/CalendarPreview", previewBody, "/content?");
+            }
 
             RequestBody calendarBody = new FormBody.Builder()
                     .add("_csrf", csrfToken)
@@ -1355,7 +1383,10 @@ public class VtopClient {
                 String fileName = null;
                 if (disposition != null) {
                     Matcher m = Pattern.compile("filename=\"?([^\";]+)\"?").matcher(disposition);
-                    if (m.find()) fileName = m.group(1).trim();
+                    if (m.find()) {
+                        String captured = m.group(1);
+                        if (captured != null) fileName = captured.trim();
+                    }
                 }
 
                 byte[] bytes = res.body().bytes();
@@ -1372,6 +1403,19 @@ public class VtopClient {
             Log.e(TAG, "downloadCourseMaterial exception", e);
             return new DownloadResult(false, null, null, e.getMessage());
         }
+    }
+
+    private static String buildFormPayload(FormBody fb) {
+        StringBuilder payloadSb = new StringBuilder();
+        for (int idx = 0; idx < fb.size(); idx++) {
+            if (idx > 0) payloadSb.append("&");
+            String k = fb.name(idx);
+            String v = (k.toLowerCase(Locale.ENGLISH).contains("pass") || k.toLowerCase(Locale.ENGLISH).contains("otp"))
+                    ? "***"
+                    : fb.value(idx);
+            payloadSb.append(k).append("=").append(v);
+        }
+        return payloadSb.toString();
     }
 
     @SuppressLint("CustomX509TrustManager")
@@ -1430,6 +1474,16 @@ public class VtopClient {
                     Map<String, Object> meta = new HashMap<>();
                     meta.put("method", request.method());
                     meta.put("url", request.url().toString());
+                    String query = request.url().encodedQuery();
+                    if (query != null && !query.isEmpty()) {
+                        meta.put("query", query);
+                    }
+                    RequestBody reqBody = request.body();
+                    if (reqBody instanceof FormBody) {
+                        meta.put("requestPayload", buildFormPayload((FormBody) reqBody));
+                    } else if (reqBody != null && reqBody.contentType() != null) {
+                        meta.put("requestContentType", String.valueOf(reqBody.contentType()));
+                    }
                     Telemetry.INSTANCE.log(TelemetryStatus.INFO, "HTTP", request.method() + " " + request.url().encodedPath(), TelemetryModule.NETWORK, meta);
                 }
 
@@ -1443,6 +1497,22 @@ public class VtopClient {
                         meta.put("url", request.url().toString());
                         meta.put("status", response.code());
                         meta.put("durationMs", duration);
+                        meta.put("finalUrl", response.request().url().toString());
+                        String cType = response.header("Content-Type");
+                        if (cType != null) meta.put("contentType", cType);
+                        String cLen = response.header("Content-Length");
+                        if (cLen != null) meta.put("contentLength", cLen);
+                        String loc = response.header("Location");
+                        if (loc != null) meta.put("redirectLocation", loc);
+                        if (cType != null && (cType.contains("text") || cType.contains("json") || cType.contains("xml") || cType.contains("html"))) {
+                            try {
+                                String bodyPreview = response.peekBody(4096).string();
+                                if (!bodyPreview.isEmpty()) {
+                                    meta.put("responseBody", bodyPreview);
+                                }
+                            } catch (Exception ignored) {
+                            }
+                        }
                         Telemetry.INSTANCE.log(response.isSuccessful() ? TelemetryStatus.SUCCESS : TelemetryStatus.WARNING, "HTTP", request.method() + " " + request.url().encodedPath(), TelemetryModule.NETWORK, meta);
                     }
                     return response;

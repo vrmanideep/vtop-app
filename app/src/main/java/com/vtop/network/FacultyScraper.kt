@@ -37,10 +37,22 @@ object FacultyScraper {
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
+    private val TITLE_REGEX = Regex("(?i)\\b(dr|mr|ms|mrs|prof)\\b\\.?")
+    private val NON_ALNUM_REGEX = Regex("[^a-zA-Z0-9 ]")
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
+    private fun normalizeFacultyName(raw: String): String {
+        return raw.replace(TITLE_REGEX, "")
+            .replace(NON_ALNUM_REGEX, "")
+            .replace(WHITESPACE_REGEX, " ")
+            .trim()
+            .lowercase()
+    }
+
     private fun cleanWords(s: String): List<String> {
         return s.lowercase()
             .replace(Regex("[^a-z\\s]"), " ")
-            .split(Regex("\\s+"))
+            .split(WHITESPACE_REGEX)
             .filter { it.isNotBlank() && it !in listOf("dr", "prof", "mr", "mrs", "ms") }
     }
 
@@ -103,7 +115,7 @@ object FacultyScraper {
         // Automatically bypassed: The timetable now reads directly from the API JSON saved to disk!
     }
 
-    // 1. Base Scrape: Pulls names from HTML and merges with full API JSON
+    // 1. Base Scrape: Pulls names from HTML and merges with full API JSON in parallel
     suspend fun download(vtopClient: VtopClient): List<FacultyEntity> = withContext(Dispatchers.IO) {
         Telemetry.log(TelemetryStatus.INFO, "Faculty", "Hybrid scrape started.", TelemetryModule.NETWORK)
 
@@ -119,6 +131,9 @@ object FacultyScraper {
 
         val html = htmlDeferred.await() ?: throw IOException("Failed to fetch HTML payload")
         val apiDataMap = apiDeferred.await()
+        val precomputedApiEntries = apiDataMap.entries.map { (k, v) ->
+            Triple(k, k.split(" ").filter { it.length > 2 }.toSet(), v)
+        }
 
         val allFaculty = mutableListOf<FacultyEntity>()
         val rows = Jsoup.parse(html).select("div#4a table tr")
@@ -127,24 +142,20 @@ object FacultyScraper {
             val cols = rows[i].select("td")
             if (cols.size >= 4) {
                 val name = cols[0].text().trim()
-
-                // Normalize name to map with the API
-                val normName = name.replace(Regex("(?i)\\b(dr|mr|ms|mrs|prof)\\b\\.?"), "")
-                    .replace(Regex("[^a-zA-Z0-9 ]"), "").replace(Regex("\\s+"), " ").trim().lowercase()
-
                 val id = cols[3].select("button").attr("id").toIntOrNull() ?: continue
+                val normName = normalizeFacultyName(name)
+
                 // 1. Strict Match or Substring
-                var apiData = apiDataMap[normName] ?: apiDataMap.entries.firstOrNull { it.key.contains(normName) || normName.contains(it.key) }?.value
+                var apiData = apiDataMap[normName]
+                    ?: precomputedApiEntries.firstOrNull { (k, _, _) -> k.contains(normName) || normName.contains(k) }?.third
 
                 // 2. Aggressive Fallback: Check if they share at least 2 significant words
                 if (apiData == null) {
-                    val htmlWords = normName.split(" ").filter { it.length > 2 } // Avoid matching on initials alone
+                    val htmlWords = normName.split(" ").filter { it.length > 2 }
                     if (htmlWords.size >= 2) {
-                        apiData = apiDataMap.entries.firstOrNull { (apiKey, _) ->
-                            val apiWords = apiKey.split(" ")
-                            val matchCount = htmlWords.count { apiWords.contains(it) }
-                            matchCount >= 2
-                        }?.value
+                        apiData = precomputedApiEntries.firstOrNull { (_, apiWordSet, _) ->
+                            htmlWords.count { apiWordSet.contains(it) } >= 2
+                        }?.third
                     }
                 }
 
@@ -181,7 +192,7 @@ object FacultyScraper {
 
         val tables = doc.select("table")
         for (table in tables) {
-            val text = table.text().lowercase().replace(Regex("\\s+"), " ")
+            val text = table.text().lowercase().replace(WHITESPACE_REGEX, " ")
 
             if (text.contains("e-mail") || text.contains("email") || text.contains("cabin")) {
                 table.select("tr").forEach { row ->
@@ -221,49 +232,61 @@ object FacultyScraper {
         details
     }
 
-    private fun fetchApiDataMap(): Map<String, ApiFacultyData> {
-        val apiMap = mutableMapOf<String, ApiFacultyData>()
-        var currentPage = 1
-        var totalPages = 1
+    private fun parseStrapiPage(bodyStr: String, targetMap: MutableMap<String, ApiFacultyData>): Int {
+        val root = JSONObject(bodyStr)
+        val pageCount = root.optJSONObject("meta")?.optJSONObject("pagination")?.optInt("pageCount", 1) ?: 1
+        val data = root.optJSONArray("data") ?: return pageCount
+        val baseDomain = ApiConstants.FACULTY_API.toHttpUrl().let { "${it.scheme}://${it.host}" }
 
-        while (currentPage <= totalPages) {
+        for (i in 0 until data.length()) {
+            val attrs = data.optJSONObject(i)?.optJSONObject("attributes") ?: continue
+
+            var photoUrl = attrs.optJSONObject("Photo")?.optJSONObject("data")?.optJSONObject("attributes")?.optString("url")
+            if (photoUrl?.startsWith("/") == true) {
+                photoUrl = baseDomain + photoUrl
+            }
+            val email = attrs.optString("EMAIL").ifBlank { null }
+            val office = attrs.optString("Office_Address").ifBlank { null }
+            val research = attrs.optString("Research_area_of_specialization").ifBlank { null }
+            val name = attrs.optString("Name", "")
+
+            if (name.isNotBlank()) {
+                targetMap[normalizeFacultyName(name)] = ApiFacultyData(photoUrl, email, office, research)
+            }
+        }
+        return pageCount
+    }
+
+    private suspend fun fetchApiDataMap(): Map<String, ApiFacultyData> = coroutineScope {
+        val apiMap = ConcurrentHashMap<String, ApiFacultyData>()
+
+        fun fetchPage(page: Int): String? {
             val url = ApiConstants.FACULTY_API.toHttpUrl().newBuilder()
                 .addQueryParameter("populate[Photo][populate]", "*")
-                .addQueryParameter("pagination[page]", currentPage.toString())
+                .addQueryParameter("pagination[page]", page.toString())
                 .addQueryParameter("pagination[pageSize]", "100")
                 .build()
-            val request = Request.Builder().url(url).header("Authorization", "Bearer ${ApiConstants.FACULTY_BEARER}").build()
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer ${ApiConstants.FACULTY_BEARER}")
+                .build()
 
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use
-                val root = JSONObject(response.body?.string() ?: return@use)
-                totalPages = root.optJSONObject("meta")?.optJSONObject("pagination")?.optInt("pageCount", 1) ?: 1
-
-                val data = root.optJSONArray("data") ?: return@use
-                for (i in 0 until data.length()) {
-                    val attrs = data.optJSONObject(i)?.optJSONObject("attributes") ?: continue
-
-                    var photoUrl = attrs.optJSONObject("Photo")?.optJSONObject("data")?.optJSONObject("attributes")?.optString("url")
-                    if (photoUrl?.startsWith("/") == true) {
-                        val baseDomain = ApiConstants.FACULTY_API.toHttpUrl().let { "${it.scheme}://${it.host}" }
-                        photoUrl = baseDomain + photoUrl
-                    }
-                    val email = attrs.optString("EMAIL").ifBlank { null }
-                    val office = attrs.optString("Office_Address").ifBlank { null }
-                    val research = attrs.optString("Research_area_of_specialization").ifBlank { null }
-                    val name = attrs.optString("Name", "")
-
-                    if (name.isNotBlank()) {
-                        // Normalize API name to match with HTML base scrape
-                        val normName = name.replace(Regex("(?i)\\b(dr|mr|ms|mrs|prof)\\b\\.?"), "")
-                            .replace(Regex("[^a-zA-Z0-9 ]"), "").replace(Regex("\\s+"), " ").trim().lowercase()
-
-                        apiMap[normName] = ApiFacultyData(photoUrl, email, office, research)
-                    }
-                }
+                if (!response.isSuccessful) return null
+                return response.body?.string()
             }
-            currentPage++
         }
-        return apiMap
+
+        val firstBody = fetchPage(1) ?: return@coroutineScope apiMap
+        val totalPages = parseStrapiPage(firstBody, apiMap)
+
+        if (totalPages > 1) {
+            (2..totalPages).map { page ->
+                async(Dispatchers.IO) {
+                    fetchPage(page)?.let { parseStrapiPage(it, apiMap) }
+                }
+            }.forEach { it.await() }
+        }
+        apiMap
     }
 }
