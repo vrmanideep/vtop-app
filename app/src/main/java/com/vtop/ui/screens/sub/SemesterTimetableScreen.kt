@@ -4,8 +4,6 @@ package com.vtop.ui.screens.sub
 
 import android.content.Context
 import android.content.Intent
-import com.composables.icons.lucide.ArrowDownToLine
-import com.vtop.services.TTExport
 import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -43,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.composables.icons.lucide.ArrowDownToLine
 import com.composables.icons.lucide.BookOpen
 import com.composables.icons.lucide.CalendarDays
 import com.composables.icons.lucide.Clock
@@ -54,6 +53,7 @@ import com.vtop.models.CourseSession
 import com.vtop.models.SemesterOption
 import com.vtop.models.TimetableModel
 import com.vtop.network.VtopClient
+import com.vtop.services.TTExport
 import com.vtop.ui.components.InlineSemesterPicker
 import com.vtop.ui.screens.main.DetailRow
 import com.vtop.ui.screens.main.ExpandableFacultyRow
@@ -66,6 +66,7 @@ import com.vtop.utils.Vault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Calendar
 import java.util.Locale
 
 private fun formatCourseTypeLabel(rawType: String): String {
@@ -77,6 +78,19 @@ private fun formatCourseTypeLabel(rawType: String): String {
         "PJT" -> "Project"
         "EPJ" -> "Embedded Project"
         else -> rawType.trim()
+    }
+}
+
+private fun getCurrentDayName(): String {
+    return when (Calendar.getInstance().get(Calendar.DAY_OF_WEEK)) {
+        Calendar.MONDAY -> "Monday"
+        Calendar.TUESDAY -> "Tuesday"
+        Calendar.WEDNESDAY -> "Wednesday"
+        Calendar.THURSDAY -> "Thursday"
+        Calendar.FRIDAY -> "Friday"
+        Calendar.SATURDAY -> "Saturday"
+        Calendar.SUNDAY -> "Sunday"
+        else -> "Monday"
     }
 }
 
@@ -115,7 +129,7 @@ fun SemesterTimetableScreen(
     var isExporting by remember { mutableStateOf(false) }
     var semCacheVersion by remember { mutableIntStateOf(0) }
     var selectedSectionTab by remember { mutableIntStateOf(0) } // 0 = Schedule, 1 = Courses
-    var selectedDay by remember { mutableStateOf("Monday") }
+    var selectedDay by remember { mutableStateOf(getCurrentDayName()) }
     var selectedCourseDetail by remember { mutableStateOf<ProcessedCourse?>(null) }
 
     val timetable = remember(activeSemId, semCacheVersion) {
