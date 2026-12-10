@@ -8,19 +8,12 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -42,7 +35,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -66,6 +58,7 @@ import com.vtop.telemetry.viewer.TelemetryViewModel
 import kotlinx.coroutines.launch
 import java.io.File
 import java.net.URI
+import java.net.URLDecoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -83,6 +76,16 @@ private enum class QuickSeverityFilter(val label: String) {
     SLOW("Slow >2s")
 }
 
+private data class PendingHttpRequest(
+    val key: String,
+    val event: TelemetryEvent
+)
+
+private data class ModuleFilterOption(
+    val module: TelemetryModule?,
+    val label: String
+)
+
 private data class PairedHttpCall(
     val uid: String,
     val method: String,
@@ -98,8 +101,7 @@ private data class PairedHttpCall(
 )
 
 private fun extractDurationMs(event: TelemetryEvent): Long? {
-    val metaVal = event.metadata["durationMs"]
-    when (metaVal) {
+    when (val metaVal = event.metadata["durationMs"]) {
         is Number -> return metaVal.toLong()
         is String -> metaVal.toLongOrNull()?.let { return it }
     }
@@ -108,8 +110,7 @@ private fun extractDurationMs(event: TelemetryEvent): Long? {
 }
 
 private fun extractStatusCode(event: TelemetryEvent): Int? {
-    val metaVal = event.metadata["status"]
-    when (metaVal) {
+    when (val metaVal = event.metadata["status"]) {
         is Number -> return metaVal.toInt()
         is String -> metaVal.toIntOrNull()?.let { return it }
     }
@@ -126,11 +127,26 @@ private fun extractEndpointPath(urlOrMsg: String): String {
     }
 }
 
+private fun formatFormEncodedBlock(raw: String): String {
+    if (!raw.contains("=")) return raw
+    return raw.split("&").joinToString("\n") { pair ->
+        val idx = pair.indexOf('=')
+        if (idx > 0) {
+            val k = runCatching { URLDecoder.decode(pair.substring(0, idx), "UTF-8") }.getOrDefault(pair.substring(0, idx))
+            val v = runCatching { URLDecoder.decode(pair.substring(idx + 1), "UTF-8") }.getOrDefault(pair.substring(idx + 1))
+            "$k = $v"
+        } else {
+            pair
+        }
+    }
+}
+
 private fun buildPairedHttpCalls(events: List<TelemetryEvent>): List<PairedHttpCall> {
-    val pendingByKey = ArrayDeque<Pair<String, TelemetryEvent>>()
+    val chronological = events.sortedBy { it.timestamp }
+    val pendingQueue = ArrayDeque<PendingHttpRequest>()
     val calls = mutableListOf<PairedHttpCall>()
 
-    events.forEachIndexed { idx, ev ->
+    chronological.forEachIndexed { idx, ev ->
         val isHttpTag = ev.tag.equals("HTTP", ignoreCase = true) ||
                 ev.message.startsWith("-->") ||
                 ev.message.startsWith("<--")
@@ -147,17 +163,27 @@ private fun buildPairedHttpCalls(events: List<TelemetryEvent>): List<PairedHttpC
         }
         val key = "$method|$path"
 
-        if (ev.message.startsWith("-->")) {
-            pendingByKey.addLast(key to ev)
-        } else if (ev.message.startsWith("<--")) {
-            val matchedEntry = pendingByKey.firstOrNull { it.first == key }
+        val isResponseOrError = ev.message.startsWith("<--") ||
+                ev.metadata["status"] != null ||
+                ev.metadata["exception"] != null ||
+                ev.level.name.equals("ERROR", true) ||
+                ev.level.name.equals("FAILURE", true)
+
+        if (!isResponseOrError) {
+            pendingQueue.addLast(PendingHttpRequest(key, ev))
+        } else {
+            val matchedEntry = pendingQueue.firstOrNull { it.key == key }
             if (matchedEntry != null) {
-                pendingByKey.remove(matchedEntry)
+                pendingQueue.remove(matchedEntry)
             }
-            val reqEv = matchedEntry?.second
+            val reqEv = matchedEntry?.event
             val status = extractStatusCode(ev)
             val duration = extractDurationMs(ev) ?: reqEv?.let { (ev.timestamp - it.timestamp).coerceAtLeast(0L) }
-            val isErr = ev.level.name.equals("ERROR", true) || (status != null && status >= 400) || ev.message.contains("ERR")
+            val isErr = ev.level.name.equals("ERROR", true) ||
+                    ev.level.name.equals("FAILURE", true) ||
+                    (status != null && status >= 400) ||
+                    ev.message.contains("ERR") ||
+                    ev.metadata["exception"] != null
 
             calls.add(
                 PairedHttpCall(
@@ -177,7 +203,8 @@ private fun buildPairedHttpCalls(events: List<TelemetryEvent>): List<PairedHttpC
         }
     }
 
-    pendingByKey.forEachIndexed { idx, (_, reqEv) ->
+    pendingQueue.forEachIndexed { idx, pending ->
+        val reqEv = pending.event
         val rawUrl = reqEv.metadata["url"]?.toString().orEmpty()
         val method = reqEv.metadata["method"]?.toString().orEmpty().ifBlank { "REQ" }
         val path = if (rawUrl.isNotBlank()) extractEndpointPath(rawUrl) else reqEv.message
@@ -198,15 +225,15 @@ private fun buildPairedHttpCalls(events: List<TelemetryEvent>): List<PairedHttpC
         )
     }
 
-    return calls.sortedBy { it.startTimestamp }
+    return calls.sortedByDescending { it.startTimestamp }
 }
 
+@Suppress("UsePropertyAccessSyntax")
 private fun copyToClipboard(context: Context, label: String, text: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
     Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TelemetryScreen(
@@ -229,25 +256,34 @@ fun TelemetryScreen(
     var showFilterSheet by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var selectedEvent by remember { mutableStateOf<TelemetryEvent?>(null) }
+    var selectedPairedCall by remember { mutableStateOf<PairedHttpCall?>(null) }
     var activeModule by remember { mutableStateOf<TelemetryModule?>(null) }
     var activeSeverityFilter by remember { mutableStateOf(QuickSeverityFilter.ALL) }
     var selectedViewTab by remember { mutableIntStateOf(0) } // 0 = All Events, 1 = HTTP Inspector
 
-    // Arrow-controlled minimize/maximize for search + summary metrics
-    var isOverviewExpanded by remember { mutableStateOf(true) }
-    val overviewArrowRotation by animateFloatAsState(
-        targetValue = if (isOverviewExpanded) 180f else 0f,
-        label = "overviewArrow"
-    )
-
-    // Reset scroll safely when switching sessions
     LaunchedEffect(selectedSession?.sessionId) {
         runCatching { eventsListState.scrollToItem(0) }
         runCatching { httpListState.scrollToItem(0) }
     }
+    LaunchedEffect(selectedSession?.sessionId) {
+        val session = selectedSession ?: return@LaunchedEffect
+        val logFile = File(context.filesDir, "telemetry/${session.sessionId}.jsonl")
+        var lastLength = if (logFile.exists()) logFile.length() else -1L
+        while (true) {
+            kotlinx.coroutines.delay(1000L)
+            if (logFile.exists()) {
+                val currentLength = logFile.length()
+                if (currentLength != lastLength) {
+                    lastLength = currentLength
+                    vm.refreshSessions()
+                    vm.openSession(session)
+                }
+            }
+        }
+    }
 
     val displayedEvents = remember(events, activeSeverityFilter) {
-        when (activeSeverityFilter) {
+        val filtered = when (activeSeverityFilter) {
             QuickSeverityFilter.ALL -> events
             QuickSeverityFilter.ERRORS -> events.filter {
                 it.level.name.equals("ERROR", true) || it.level.name.equals("FATAL", true)
@@ -259,6 +295,16 @@ fun TelemetryScreen(
                 (extractDurationMs(it) ?: 0L) >= 2000L
             }
         }
+        filtered.mapIndexed { index, event -> index to event }
+            .sortedWith(
+                compareByDescending<Pair<Int, TelemetryEvent>> { it.second.timestamp }
+                    .thenByDescending { it.first }
+            )
+            .map { it.second }
+    }
+
+    val allSessionHttpCalls = remember(events) {
+        buildPairedHttpCalls(events)
     }
 
     val pairedHttpCalls = remember(displayedEvents) {
@@ -315,7 +361,10 @@ fun TelemetryScreen(
                         Icon(Icons.Default.Share, contentDescription = "Share Session")
                     }
 
-                    IconButton(onClick = { vm.refreshSessions() }) {
+                    IconButton(onClick = {
+                        vm.refreshSessions()
+                        selectedSession?.let { vm.openSession(it) }
+                    }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh Sessions")
                     }
 
@@ -342,70 +391,46 @@ fun TelemetryScreen(
                 .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Session Selector Pill + Arrow Minimize/Maximize Toggle
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(MaterialTheme.colorScheme.surface)
                     .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
-                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .clickable(enabled = sessions.isNotEmpty()) { showSessionSheet = true }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(enabled = sessions.isNotEmpty()) { showSessionSheet = true }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = Lucide.Activity,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
+                Icon(
+                    imageVector = Lucide.Activity,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = selectedSession?.sessionId ?: "No Captured Sessions",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Column(modifier = Modifier.weight(1f)) {
+                    selectedSession?.let { s ->
                         Text(
-                            text = selectedSession?.sessionId ?: "No Captured Sessions",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        selectedSession?.let { s ->
-                            Text(
-                                text = "${s.eventCount} events · ${s.readableSize} · ${formatTimestampOnly(s.lastModified)}",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Icon(
-                        imageVector = Lucide.ChevronDown,
-                        contentDescription = "Switch Session",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-
-                if (statistics != null) {
-                    Spacer(Modifier.width(4.dp))
-                    IconButton(
-                        onClick = { isOverviewExpanded = !isOverviewExpanded },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = if (isOverviewExpanded) "Minimize Overview" else "Maximize Overview",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.rotate(overviewArrowRotation)
+                            text = "${s.eventCount} events · ${s.readableSize} · ${formatTimestampOnly(s.lastModified)}",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
+                Icon(
+                    imageVector = Lucide.ChevronDown,
+                    contentDescription = "Switch Session",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
             }
 
             if (statistics == null) {
@@ -437,129 +462,62 @@ fun TelemetryScreen(
 
             val stats = statistics!!
 
-            // Arrow-togglable Search + Summary Metrics Card
-            AnimatedVisibility(
-                visible = isOverviewExpanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = search,
-                        onValueChange = {
-                            search = it
-                            vm.setSearchQuery(it)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("Search events, tags, endpoints...", fontSize = 13.sp) },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.Search,
-                                contentDescription = "Search",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        },
-                        trailingIcon = {
-                            if (search.isNotEmpty()) {
-                                IconButton(onClick = {
-                                    search = ""
-                                    vm.setSearchQuery("")
-                                }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surface,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)
-                        )
+            OutlinedTextField(
+                value = search,
+                onValueChange = {
+                    search = it
+                    vm.setSearchQuery(it)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Search events, tags, endpoints...", fontSize = 13.sp) },
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = "Search",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
                     )
-
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                TelemetryStatPill("EVENTS", stats.totalEvents.toString(), MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
-                                TelemetryStatPill("SUCCESS", stats.successCount.toString(), StatusSuccessColor, Modifier.weight(1f))
-                                TelemetryStatPill("WARNINGS", stats.warningCount.toString(), StatusWarnColor, Modifier.weight(1f))
-                                TelemetryStatPill("ERRORS", stats.errorCount.toString(), StatusErrorColor, Modifier.weight(1f))
-                                TelemetryStatPill("DURATION", formatDuration(stats.durationMillis), MaterialTheme.colorScheme.primary, Modifier.weight(1.15f))
-                            }
-
-                            if (stats.moduleCounts.isNotEmpty()) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    stats.moduleCounts.entries.forEachIndexed { index, entry ->
-                                        val palette = listOf(
-                                            MaterialTheme.colorScheme.primary,
-                                            StatusSuccessColor,
-                                            StatusWarnColor,
-                                            Color(0xFFA855F7),
-                                            Color(0xFF2DD4BF)
-                                        )
-                                        val barColor = palette[index % palette.size]
-                                        val fraction = (entry.value.toFloat() / stats.totalEvents.coerceAtLeast(1)).coerceIn(0.05f, 1f)
-
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = entry.key.name,
-                                                fontSize = 11.sp,
-                                                fontFamily = FontFamily.Monospace,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.width(84.dp)
-                                            )
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxHeight()
-                                                        .fillMaxWidth(fraction)
-                                                        .clip(CircleShape)
-                                                        .background(barColor)
-                                                )
-                                            }
-                                            Text(
-                                                text = "${entry.value} evts",
-                                                fontSize = 11.sp,
-                                                fontFamily = FontFamily.Monospace,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                textAlign = TextAlign.End,
-                                                modifier = Modifier.width(64.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                },
+                trailingIcon = {
+                    if (search.isNotEmpty()) {
+                        IconButton(onClick = {
+                            search = ""
+                            vm.setSearchQuery("")
+                        }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
                         }
                     }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)
+                )
+            )
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    TelemetryStatPill("EVENTS", stats.totalEvents.toString(), MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                    TelemetryStatPill("SUCCESS", stats.successCount.toString(), StatusSuccessColor, Modifier.weight(1f))
+                    TelemetryStatPill("WARNINGS", stats.warningCount.toString(), StatusWarnColor, Modifier.weight(1f))
+                    TelemetryStatPill("ERRORS", stats.errorCount.toString(), StatusErrorColor, Modifier.weight(1f))
+                    TelemetryStatPill("DURATION", formatDuration(stats.durationMillis), MaterialTheme.colorScheme.primary, Modifier.weight(1.15f))
                 }
             }
 
-            // View Mode Tabs: All Events vs. HTTP Network Inspector
             TabRow(
                 selectedTabIndex = selectedViewTab,
                 containerColor = Color.Transparent,
@@ -602,7 +560,6 @@ fun TelemetryScreen(
                 )
             }
 
-            // Clean Compact Filter Bar (opens structured Filter Bottom Sheet + Jump to Error)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -695,7 +652,6 @@ fun TelemetryScreen(
                 }
             }
 
-            // Content Stream: All Events OR Paired HTTP Waterfall
             if (selectedViewTab == 0) {
                 LazyColumn(
                     state = eventsListState,
@@ -711,6 +667,9 @@ fun TelemetryScreen(
                     ) { _, event ->
                         TelemetryEventCard(event = event) {
                             selectedEvent = event
+                            selectedPairedCall = allSessionHttpCalls.find {
+                                it.requestEvent?.id == event.id || it.responseEvent.id == event.id
+                            }
                         }
                     }
                 }
@@ -753,7 +712,10 @@ fun TelemetryScreen(
                                 call = call,
                                 sessionStartMs = sessionStartMs,
                                 sessionSpanMs = sessionSpanMs,
-                                onClick = { selectedEvent = call.responseEvent }
+                                onClick = {
+                                    selectedPairedCall = call
+                                    selectedEvent = call.responseEvent
+                                }
                             )
                         }
                     }
@@ -762,7 +724,6 @@ fun TelemetryScreen(
         }
     }
 
-    // Structured Filter Bottom Sheet
     if (showFilterSheet && statistics != null) {
         val stats = statistics!!
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -843,12 +804,11 @@ fun TelemetryScreen(
                         letterSpacing = 1.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    val moduleOptions: List<Pair<TelemetryModule?, String>> =
-                        listOf(null to "All Modules (${stats.totalEvents})") +
-                                stats.moduleCounts.entries.map { it.key to "${it.key.name} (${it.value})" }
+                    val moduleOptions = listOf(ModuleFilterOption(null, "All Modules (${stats.totalEvents})")) +
+                            stats.moduleCounts.entries.map { ModuleFilterOption(it.key, "${it.key.name} (${it.value})") }
 
-                    moduleOptions.forEach { (mod, label) ->
-                        val isSelected = activeModule == mod
+                    moduleOptions.forEach { option ->
+                        val isSelected = activeModule == option.module
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -858,8 +818,8 @@ fun TelemetryScreen(
                                     else Color.Transparent
                                 )
                                 .clickable {
-                                    activeModule = mod
-                                    vm.setFilter(if (mod == null) TelemetryFilter.NONE else TelemetryFilter(module = mod))
+                                    activeModule = option.module
+                                    vm.setFilter(if (option.module == null) TelemetryFilter.NONE else TelemetryFilter(module = option.module))
                                     showFilterSheet = false
                                 }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -867,7 +827,7 @@ fun TelemetryScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = label,
+                                text = option.label,
                                 fontSize = 14.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                 color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
@@ -887,7 +847,6 @@ fun TelemetryScreen(
         }
     }
 
-    // Session Picker Bottom Sheet
     if (showSessionSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
         ModalBottomSheet(
@@ -946,9 +905,15 @@ fun TelemetryScreen(
         }
     }
 
-    // Event Detail Bottom Sheet
     selectedEvent?.let { event ->
-        EventDetailSheet(event = event, onDismiss = { selectedEvent = null })
+        EventDetailSheet(
+            event = event,
+            pairedCall = selectedPairedCall,
+            onDismiss = {
+                selectedEvent = null
+                selectedPairedCall = null
+            }
+        )
     }
 }
 
@@ -1150,24 +1115,27 @@ private fun HttpInspectorCallCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
-
-            BoxWithConstraints(
+            val trailingFraction = (1f - offsetFraction - widthFraction).coerceAtLeast(0f)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             ) {
-                val barOffset = maxWidth * offsetFraction
-                val barWidth = maxWidth * widthFraction
+                if (offsetFraction > 0f) {
+                    Spacer(modifier = Modifier.weight(offsetFraction))
+                }
                 Box(
                     modifier = Modifier
-                        .offset(x = barOffset)
-                        .width(barWidth)
+                        .weight(widthFraction)
                         .fillMaxHeight()
                         .clip(CircleShape)
                         .background(latencyColor)
                 )
+                if (trailingFraction > 0f) {
+                    Spacer(modifier = Modifier.weight(trailingFraction))
+                }
             }
         }
     }
@@ -1273,16 +1241,37 @@ private fun TelemetryEventCard(event: TelemetryEvent, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EventDetailSheet(event: TelemetryEvent, onDismiss: () -> Unit) {
+private fun EventDetailSheet(
+    event: TelemetryEvent,
+    pairedCall: PairedHttpCall? = null,
+    onDismiss: () -> Unit
+) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var expandJson by remember { mutableStateOf(false) }
+    var expandRequestBlock by remember { mutableStateOf(true) }
+    var expandResponseBlock by remember { mutableStateOf(true) }
+    val gson = remember { com.google.gson.GsonBuilder().setPrettyPrinting().create() }
+
     val levelColor = getLevelColor(event.level.name)
-    val prettyJson = remember(event) {
-        com.google.gson.GsonBuilder().setPrettyPrinting().create().toJson(event)
+    val prettyResponseJson = remember(event) { gson.toJson(event) }
+    val prettyRequestJson = remember(pairedCall) {
+        pairedCall?.requestEvent?.let { gson.toJson(it) }
     }
-    val endpointUrl = remember(event) {
-        event.metadata["url"]?.toString()?.takeIf { it.isNotBlank() }
+    val requestFormPayload = remember(event, pairedCall) {
+        val raw = pairedCall?.requestEvent?.metadata?.get("requestPayload")?.toString()
+            ?: event.metadata["requestPayload"]?.toString()
+            ?: pairedCall?.requestEvent?.metadata?.get("query")?.toString()
+            ?: event.metadata["query"]?.toString()
+        raw?.takeIf { it.isNotBlank() }?.let { formatFormEncodedBlock(it) }
+    }
+    val responseBodyPreview = remember(event, pairedCall) {
+        val raw = event.metadata["responseBody"]?.toString()
+            ?: pairedCall?.responseEvent?.metadata?.get("responseBody")?.toString()
+        raw?.takeIf { it.isNotBlank() }
+    }
+    val endpointUrl = remember(event, pairedCall) {
+        pairedCall?.fullUrl?.takeIf { it.isNotBlank() }
+            ?: event.metadata["url"]?.toString()?.takeIf { it.isNotBlank() }
     }
 
     ModalBottomSheet(
@@ -1330,7 +1319,7 @@ private fun EventDetailSheet(event: TelemetryEvent, onDismiss: () -> Unit) {
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = event.message,
+                    text = pairedCall?.let { "${it.method} ${it.path}" } ?: event.message,
                     fontSize = 15.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
@@ -1339,24 +1328,47 @@ private fun EventDetailSheet(event: TelemetryEvent, onDismiss: () -> Unit) {
                 Spacer(Modifier.height(10.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (requestFormPayload != null || prettyRequestJson != null) {
+                        OutlinedButton(
+                            onClick = {
+                                copyToClipboard(
+                                    context,
+                                    "Request Payload",
+                                    requestFormPayload ?: prettyRequestJson.orEmpty()
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Copy Payload", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                     OutlinedButton(
-                        onClick = { copyToClipboard(context, "Event JSON", prettyJson) },
+                        onClick = {
+                            copyToClipboard(
+                                context,
+                                if (responseBodyPreview != null) "Response Body" else "Response JSON",
+                                responseBodyPreview ?: prettyResponseJson
+                            )
+                        },
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Copy JSON", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Copy Response", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                     if (endpointUrl != null) {
                         OutlinedButton(
                             onClick = { copyToClipboard(context, "Endpoint URL", endpointUrl) },
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            Icon(Lucide.Globe, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Copy URL", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Icon(Lucide.Globe, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Copy URL", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1379,12 +1391,94 @@ private fun EventDetailSheet(event: TelemetryEvent, onDismiss: () -> Unit) {
                 DetailRowThemed("Thread", event.thread)
                 DetailRowThemed("PID", event.pid.toString())
 
+                pairedCall?.requestEvent?.metadata?.forEach { (key, value) ->
+                    if (key != "requestPayload" && !event.metadata.containsKey(key)) {
+                        DetailRowThemed("req.$key", value?.toString() ?: "null")
+                    }
+                }
+
                 event.metadata.forEach { (key, value) ->
-                    DetailRowThemed(key, value?.toString() ?: "null")
+                    if (key != "requestPayload" && key != "responseBody") {
+                        DetailRowThemed(key, value?.toString() ?: "null")
+                    }
                 }
 
                 Spacer(Modifier.height(12.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+            }
+
+            if (requestFormPayload != null || prettyRequestJson != null) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { expandRequestBlock = !expandRequestBlock }
+                            .padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (expandRequestBlock) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Request Payload",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        pairedCall?.let {
+                            Text(
+                                text = formatTimestampOnly(it.startTimestamp),
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (expandRequestBlock) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (requestFormPayload != null) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                                ) {
+                                    Text(
+                                        text = requestFormPayload,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            }
+                            if (prettyRequestJson != null) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+                                ) {
+                                    Text(
+                                        text = prettyRequestJson,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             item {
@@ -1392,38 +1486,65 @@ private fun EventDetailSheet(event: TelemetryEvent, onDismiss: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { expandJson = !expandJson }
-                        .padding(vertical = 8.dp),
+                        .clickable { expandResponseBlock = !expandResponseBlock }
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = if (expandJson) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(Modifier.width(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (expandResponseBlock) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (pairedCall != null || responseBodyPreview != null) "Response" else "Raw Payload",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                     Text(
-                        text = "Raw Payload",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        text = formatTimestampOnly(event.timestamp),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                if (expandJson) {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
-                    ) {
-                        Text(
-                            text = prettyJson,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                if (expandResponseBlock) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (responseBodyPreview != null) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.3f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f))
+                            ) {
+                                Text(
+                                    text = responseBodyPreview,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                        ) {
+                            Text(
+                                text = prettyResponseJson,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
                     }
                 }
             }
