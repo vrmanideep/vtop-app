@@ -1,6 +1,9 @@
 name: Nightly Release
 
 on:
+  push:
+    branches:
+      - main
   schedule:
     # Runs daily at 18:00 UTC (23:30 IST)
     - cron: '0 18 * * *'
@@ -31,10 +34,10 @@ jobs:
           CURRENT_SHA=$(git rev-parse HEAD)
           echo "current_sha=$CURRENT_SHA" >> $GITHUB_OUTPUT
 
-          LAST_NIGHTLY_SHA=$(gh release view nightly --json body --jq '.body' 2>/dev/null | grep -oE 'Commit: `[0-9a-f]{7,40}`' | grep -oE '[0-9a-f]{7,40}' || echo "")
+          LAST_NIGHTLY_SHA=$(gh release view nightly --json body --jq '.body' 2>/dev/null | grep -oE 'Commit:.*`[0-9a-f]{7,40}`' | grep -oE '[0-9a-f]{7,40}' | head -n 1 || echo "")
           echo "last_sha=$LAST_NIGHTLY_SHA" >> $GITHUB_OUTPUT
 
-          if [ "${{ github.event_name }}" != "workflow_dispatch" ] && [ "$CURRENT_SHA" = "$LAST_NIGHTLY_SHA" ]; then
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$CURRENT_SHA" = "$LAST_NIGHTLY_SHA" ]; then
             echo "No new commits since last nightly ($CURRENT_SHA). Skipping build."
             echo "should_build=false" >> $GITHUB_OUTPUT
           else
@@ -84,18 +87,22 @@ jobs:
           cp "$APK_SRC" "$APK_DST"
           echo "APK_DST=$APK_DST" >> $GITHUB_ENV
 
+          REPO_URL="${{ github.server_url }}/${{ github.repository }}"
+          FULL_SHA="${{ steps.check_changes.outputs.current_sha }}"
+          SHORT_SHA="${FULL_SHA:0:7}"
+
           LAST_STABLE_TAG=$(git tag -l "v*" --sort=-v:refname | head -n 1)
           if [ -n "$LAST_STABLE_TAG" ]; then
-            CHANGES=$(git log "${LAST_STABLE_TAG}..HEAD" --pretty=format:"- %s" | grep -viE '\(privileged\)' || echo "- Maintenance updates")
+            CHANGES=$(git log "${LAST_STABLE_TAG}..HEAD" --pretty=format:"- %s ([\`%h\`](${REPO_URL}/commit/%H))" | grep -viE '\(privileged\)' || echo "- Maintenance updates")
           else
-            CHANGES=$(git log -n 10 --pretty=format:"- %s" | grep -viE '\(privileged\)' || echo "- Initial nightly build")
+            CHANGES=$(git log -n 10 --pretty=format:"- %s ([\`%h\`](${REPO_URL}/commit/%H))" | grep -viE '\(privileged\)' || echo "- Initial nightly build")
           fi
 
           {
             echo "## Nightly Build (${DATE_TAG})"
             echo ""
             echo "Automated pre-release build from \`main\`."
-            echo "Commit: \`${{ steps.check_changes.outputs.current_sha }}\`"
+            echo "Commit: \`${FULL_SHA}\` ([\`${SHORT_SHA}\`](${REPO_URL}/commit/${FULL_SHA}))"
             echo ""
             echo "### Changes since ${LAST_STABLE_TAG:-start}"
             echo "$CHANGES"
@@ -107,15 +114,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view nightly >/dev/null 2>&1; then
-            gh release edit nightly \
-              --title "Nightly Build (${DATE_TAG})" \
-              --notes-file release_notes.md \
-              --prerelease
-            # Delete older nightly APK assets before uploading the new one
             OLD_ASSETS=$(gh release view nightly --json assets --jq '.assets[].name')
             for asset in $OLD_ASSETS; do
               gh release delete-asset nightly "$asset" --yes || true
             done
+            gh release edit nightly \
+              --target main \
+              --title "Nightly Build (${DATE_TAG})" \
+              --notes-file release_notes.md \
+              --prerelease
             gh release upload nightly "$APK_DST" --clobber
           else
             gh release create nightly "$APK_DST" \
