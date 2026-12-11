@@ -265,9 +265,18 @@ fun TelemetryScreen(
         runCatching { eventsListState.scrollToItem(0) }
         runCatching { httpListState.scrollToItem(0) }
     }
+    val activeSessionHeader = remember(selectedSession, sessions) {
+        selectedSession?.let { current ->
+            sessions.find { it.sessionId == current.sessionId } ?: current
+        }
+    }
+
     LaunchedEffect(selectedSession?.sessionId) {
-        val session = selectedSession ?: return@LaunchedEffect
-        val logFile = File(context.filesDir, "telemetry/${session.sessionId}.jsonl")
+        runCatching { eventsListState.scrollToItem(0) }
+        runCatching { httpListState.scrollToItem(0) }
+
+        val sessionId = selectedSession?.sessionId ?: return@LaunchedEffect
+        val logFile = File(context.filesDir, "telemetry/$sessionId.jsonl")
         var lastLength = if (logFile.exists()) logFile.length() else -1L
         while (true) {
             kotlinx.coroutines.delay(1000L)
@@ -276,7 +285,10 @@ fun TelemetryScreen(
                 if (currentLength != lastLength) {
                     lastLength = currentLength
                     vm.refreshSessions()
-                    vm.openSession(session)
+                    val latestInfo = vm.sessions.value.find { it.sessionId == sessionId } ?: selectedSession
+                    if (latestInfo != null) {
+                        vm.openSession(latestInfo)
+                    }
                 }
             }
         }
@@ -410,16 +422,17 @@ fun TelemetryScreen(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = selectedSession?.sessionId ?: "No Captured Sessions",
+                        text = activeSessionHeader?.sessionId ?: "No Captured Sessions",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    selectedSession?.let { s ->
+                    activeSessionHeader?.let { s ->
+                        val liveCount = maxOf(s.eventCount, statistics?.totalEvents ?: 0)
                         Text(
-                            text = "${s.eventCount} events · ${s.readableSize} · ${formatTimestampOnly(s.lastModified)}",
+                            text = "$liveCount events · ${s.readableSize} · ${formatTimestampOnly(s.lastModified)}",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -849,6 +862,9 @@ fun TelemetryScreen(
 
     if (showSessionSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+        val sortedSessions = remember(sessions) {
+            sessions.sortedByDescending { it.lastModified }
+        }
         ModalBottomSheet(
             onDismissRequest = { showSessionSheet = false },
             sheetState = sheetState,
