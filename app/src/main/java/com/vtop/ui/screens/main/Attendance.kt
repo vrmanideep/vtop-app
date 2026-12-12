@@ -49,13 +49,19 @@ import androidx.compose.ui.unit.sp
 import com.vtop.core.SessionManager
 import com.vtop.logic.AttendanceSyncEngine
 import com.vtop.logic.AttendanceSyncMode
+import com.vtop.models.AcademicCalendarEvent
 import com.vtop.models.AttendanceModel
+import com.vtop.models.TimetableModel
 import com.vtop.ui.components.InlineSemesterPicker
 import com.vtop.utils.AnalyticsManager
 import com.vtop.utils.Vault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -95,19 +101,251 @@ fun calculateBunkBudget(attended: Int, total: Int, weight: Int = 1, target: Floa
 
     return if (currentPct >= target) {
         var canMissSessions = 0
-        // Multiply simulated missed sessions by the course's weight
         while ((attended.toFloat() / (total + (canMissSessions + 1) * weight)) >= target) {
             canMissSessions++
         }
         BunkState.Safe(canMissSessions)
     } else {
         var mustAttendSessions = 0
-        // Multiply simulated attended sessions by the course's weight
         while (((attended + mustAttendSessions * weight).toFloat() / (total + mustAttendSessions * weight)) < target) {
             mustAttendSessions++
         }
         BunkState.AtRisk(mustAttendSessions)
     }
+}
+
+private data class AttendanceHistoryDisplayRow(
+    val dateLabel: String,
+    val timeSlotLabel: String,
+    val status: String,
+    val isNotPosted: Boolean,
+    val sortDate: LocalDate?
+)
+
+@SuppressLint("NewApi")
+private fun parseAttendanceRowDate(rawDate: String?): LocalDate? {
+    if (rawDate.isNullOrBlank()) return null
+    val clean = rawDate.substringAfter(",").trim()
+    val currentYear = LocalDate.now().year
+
+    Regex("""(\d{1,2})-(\d{1,2})""").matchEntire(clean)?.let {
+        val day = it.groupValues[1].toIntOrNull() ?: return null
+        val month = it.groupValues[2].toIntOrNull() ?: return null
+        return runCatching { LocalDate.of(currentYear, month, day) }.getOrNull()
+    }
+
+    val formatters = listOf(
+        DateTimeFormatter.ofPattern("dd-MM-yyyy", Locale.ENGLISH),
+        DateTimeFormatter.ofPattern("dd-MM-yy", Locale.ENGLISH),
+        DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH),
+        DateTimeFormatter.ISO_LOCAL_DATE
+    )
+    for (fmt in formatters) {
+        runCatching { LocalDate.parse(clean, fmt) }.getOrNull()?.let { return it }
+    }
+    return null
+}
+
+@SuppressLint("NewApi")
+private fun parseCalendarEventDate(rawDate: String): LocalDate? {
+    val parts = rawDate.trim().uppercase(Locale.ENGLISH).split("-")
+    if (parts.size != 3) return null
+    val day = parts[0].toIntOrNull() ?: return null
+    val year = parts[2].toIntOrNull() ?: return null
+    val month = when (parts[1]) {
+        "JANUARY", "JAN" -> 1
+        "FEBRUARY", "FEB" -> 2
+        "MARCH", "MAR" -> 3
+        "APRIL", "APR" -> 4
+        "MAY" -> 5
+        "JUNE", "JUN" -> 6
+        "JULY", "JUL" -> 7
+        "AUGUST", "AUG" -> 8
+        "SEPTEMBER", "SEP" -> 9
+        "OCTOBER", "OCT" -> 10
+        "NOVEMBER", "NOV" -> 11
+        "DECEMBER", "DEC" -> 12
+        else -> return null
+    }
+    return runCatching { LocalDate.of(year, month, day) }.getOrNull()
+}
+
+private fun isCourseLabType(type: String?): Boolean {
+    val t = type?.uppercase(Locale.ENGLISH).orEmpty()
+    return t.contains("LAB") || t.contains("LO") || t.contains("ELA") ||
+            t == "L" || t == "P" || t.contains("PRACTICAL")
+}
+
+private fun normalizeCode(code: String?): String {
+    return code.orEmpty().replace(Regex("[^A-Z0-9]"), "").uppercase(Locale.ENGLISH)
+}
+
+@SuppressLint("NewApi")
+private fun resolveEffectiveDayOfWeek(date: LocalDate, eventsOnDate: List<AcademicCalendarEvent>): DayOfWeek? {
+    if (date.dayOfWeek == DayOfWeek.SUNDAY) return null
+
+    var isBlocked = false
+    var overrideDay: DayOfWeek? = null
+
+    for (ev in eventsOnDate) {
+        val text = ev.particulars.uppercase(Locale.ENGLISH)
+        when {
+            text.contains("MONDAY TIMETABLE") || text.contains("MON DAY ORDER") -> overrideDay = DayOfWeek.MONDAY
+            text.contains("TUESDAY TIMETABLE") || text.contains("TUE DAY ORDER") -> overrideDay = DayOfWeek.TUESDAY
+            text.contains("WEDNESDAY TIMETABLE") || text.contains("WED DAY ORDER") -> overrideDay = DayOfWeek.WEDNESDAY
+            text.contains("THURSDAY TIMETABLE") || text.contains("THU DAY ORDER") -> overrideDay = DayOfWeek.THURSDAY
+            text.contains("FRIDAY TIMETABLE") || text.contains("FRI DAY ORDER") -> overrideDay = DayOfWeek.FRIDAY
+            text.contains("SATURDAY TIMETABLE") || text.contains("SAT DAY ORDER") -> overrideDay = DayOfWeek.SATURDAY
+            text.contains("HOLIDAY") ||
+                    text.contains("NO INSTRUCTIONAL") ||
+                    text.contains("NON INSTRUCTIONAL") ||
+                    text.contains("CAT -") ||
+                    text.contains("CAT-") ||
+                    text.contains("FINAL ASSESSMENT") ||
+                    text.contains("EXAM DAY") -> isBlocked = true
+        }
+    }
+
+    if (isBlocked) return null
+    return overrideDay ?: date.dayOfWeek
+}
+
+@SuppressLint("NewApi")
+private fun buildAttendanceHistoryWithUnposted(
+    course: AttendanceModel,
+    timetable: TimetableModel?,
+    calendarEvents: List<AcademicCalendarEvent>,
+    includeUnposted: Boolean
+): List<AttendanceHistoryDisplayRow> {
+    val rawHistory = course.history.orEmpty()
+    val postedRows = rawHistory.map { h ->
+        AttendanceHistoryDisplayRow(
+            dateLabel = h.date ?: "--",
+            timeSlotLabel = "${h.time ?: "--"} / ${h.slot ?: "--"}",
+            status = h.status ?: "--",
+            isNotPosted = false,
+            sortDate = parseAttendanceRowDate(h.date)
+        )
+    }
+
+    if (!includeUnposted || timetable == null || rawHistory.isEmpty()) {
+        android.util.Log.d(
+            "ATT_UNPOSTED",
+            "Skip ${course.courseCode}: includeUnposted=$includeUnposted, timetableNull=${timetable == null}, historySize=${rawHistory.size}"
+        )
+        return postedRows
+    }
+
+    val parsedDates = postedRows.mapNotNull { it.sortDate }
+    val earliestPostedDate = parsedDates.minOrNull() ?: return postedRows
+    val today = LocalDate.now()
+    if (earliestPostedDate.isAfter(today)) return postedRows
+
+    val cleanCode = normalizeCode(course.courseCode)
+    val targetIsLab = isCourseLabType(course.courseType)
+    if (cleanCode.isEmpty()) return postedRows
+
+    val allMatchingCourses = timetable.scheduleMap.values.flatten().filter { cls ->
+        val clsCode = normalizeCode(cls.courseCode)
+        clsCode.isNotEmpty() && (clsCode == cleanCode || clsCode.contains(cleanCode) || cleanCode.contains(clsCode))
+    }
+    val hasDistinctComponents = allMatchingCourses.map { isCourseLabType(it.courseType) }.distinct().size > 1
+
+    val calendarByDate: Map<LocalDate, List<AcademicCalendarEvent>> = calendarEvents
+        .mapNotNull { ev -> parseCalendarEventDate(ev.date)?.let { d -> Pair(d, ev) } }
+        .groupBy({ (d, _) -> d }, { (_, ev) -> ev })
+
+    val postedKeys = mutableSetOf<String>()
+    val postedDatesOnly = mutableSetOf<LocalDate>()
+    val knownTimeBySlot = mutableMapOf<String, String>()
+    for (h in rawHistory) {
+        val d = parseAttendanceRowDate(h.date) ?: continue
+        postedDatesOnly.add(d)
+        val slotPart = h.slot?.trim()?.uppercase(Locale.ENGLISH).orEmpty()
+        val timePart = h.time?.trim().orEmpty()
+        if (slotPart.isNotEmpty() && slotPart != "--") {
+            postedKeys.add("$d|$slotPart")
+            if (timePart.isNotEmpty() && timePart != "--") {
+                knownTimeBySlot.putIfAbsent(slotPart, timePart)
+            }
+        }
+    }
+
+    val unpostedRows = mutableListOf<AttendanceHistoryDisplayRow>()
+    var cursor = earliestPostedDate
+
+    while (!cursor.isAfter(today)) {
+        val eventsOnDate = calendarByDate[cursor].orEmpty()
+        val effectiveDow = resolveEffectiveDayOfWeek(cursor, eventsOnDate)
+
+        if (effectiveDow != null) {
+            val dayPrefix = effectiveDow.name.take(3).uppercase(Locale.ENGLISH)
+            val dayClasses = timetable.scheduleMap.entries
+                .firstOrNull { it.key.trim().uppercase(Locale.ENGLISH).startsWith(dayPrefix) }
+                ?.value
+                ?: timetable.scheduleMap.entries
+                    .firstOrNull { it.key.trim().uppercase(Locale.ENGLISH).contains(dayPrefix) }
+                    ?.value
+                    .orEmpty()
+
+            val scheduledClasses = dayClasses.filter { cls ->
+                val clsCode = normalizeCode(cls.courseCode)
+                val codeMatch = clsCode.isNotEmpty() &&
+                        (clsCode == cleanCode || clsCode.contains(cleanCode) || cleanCode.contains(clsCode))
+                if (!codeMatch) return@filter false
+                if (hasDistinctComponents) isCourseLabType(cls.courseType) == targetIsLab else true
+            }
+
+            for (cls in scheduledClasses) {
+                val slotUpper = cls.slot.trim().uppercase(Locale.ENGLISH)
+                val isPosted = if (slotUpper.isBlank() || slotUpper == "--") {
+                    postedDatesOnly.contains(cursor)
+                } else {
+                    postedKeys.contains("$cursor|$slotUpper") ||
+                            postedKeys.any { key ->
+                                if (!key.startsWith("$cursor|")) return@any false
+                                val postedSlot = key.substringAfter("|")
+                                postedSlot == slotUpper || postedSlot.contains(slotUpper) || slotUpper.contains(postedSlot)
+                            }
+                }
+
+                if (!isPosted) {
+                    val dayShort = cursor.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)
+                    val datePart = cursor.format(DateTimeFormatter.ofPattern("dd-MM", Locale.ENGLISH))
+                    val timeRange = knownTimeBySlot[slotUpper]
+                        ?: knownTimeBySlot.entries.firstOrNull { slotUpper.contains(it.key) || it.key.contains(slotUpper) }?.value
+                        ?: "--"
+                    val slotDisplay = cls.slot.ifBlank { "--" }
+
+                    unpostedRows.add(
+                        AttendanceHistoryDisplayRow(
+                            dateLabel = "$dayShort, $datePart",
+                            timeSlotLabel = "$timeRange / $slotDisplay",
+                            status = "Not Posted",
+                            isNotPosted = true,
+                            sortDate = cursor
+                        )
+                    )
+                }
+            }
+        }
+        cursor = cursor.plusDays(1)
+    }
+
+    android.util.Log.d(
+        "ATT_UNPOSTED",
+        "${course.courseCode} (${course.courseType}): range=$earliestPostedDate..$today, ttKeys=${timetable.scheduleMap.keys}, matchedSlots=${allMatchingCourses.size}, unposted=${unpostedRows.size}"
+    )
+
+    if (unpostedRows.isEmpty()) return postedRows
+
+    val combined = postedRows + unpostedRows
+    val indexed = combined.mapIndexed { idx, row -> Pair(idx, row) }
+    val sorted = indexed.sortedWith(
+        compareByDescending<Pair<Int, AttendanceHistoryDisplayRow>> { (_, row) -> row.sortDate ?: LocalDate.MIN }
+            .thenBy { (idx, _) -> idx }
+    )
+    return sorted.map { (_, row) -> row }
 }
 
 @Composable
@@ -119,8 +357,8 @@ fun AttendanceCard(item: AttendanceModel, showBunkChip: Boolean = true, onClick:
 
     val statusColor = when {
         percentage < 75 -> MaterialTheme.colorScheme.error
-        percentage < 80 -> Color(0xFFF59E0B) // Warning Amber
-        else -> Color(0xFF4CAF50) // Success Green
+        percentage < 80 -> Color(0xFFF59E0B)
+        else -> Color(0xFF4CAF50)
     }
 
     val historySize = item.history?.size ?: 0
@@ -140,7 +378,6 @@ fun AttendanceCard(item: AttendanceModel, showBunkChip: Boolean = true, onClick:
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left side: Title + Subtitle (Chip)
                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text(
                         text = "${item.courseCode ?: ""} - ${item.courseName ?: "Unknown Course"}",
@@ -156,7 +393,6 @@ fun AttendanceCard(item: AttendanceModel, showBunkChip: Boolean = true, onClick:
                     }
                 }
 
-                // Right side: Percentage + Fraction
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
                         text = "$percentage%",
@@ -176,7 +412,6 @@ fun AttendanceCard(item: AttendanceModel, showBunkChip: Boolean = true, onClick:
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Bottom Anchor: Progress Bar
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -348,7 +583,6 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
         return
     }
 
-    // Evaluate Risk using the True Count engine
     val atRiskCount = remember(displayedAttendance) {
         displayedAttendance.count { item ->
             val (attended, total) = getRealAttendanceCounts(item)
@@ -356,7 +590,6 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
         }
     }
 
-    // Group courses by type
     val groupedCourses = remember(displayedAttendance) {
         val theory = mutableListOf<AttendanceModel>()
         val lab = mutableListOf<AttendanceModel>()
@@ -390,19 +623,17 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
         selectedTabIndex = pagerState.currentPage
     }
 
-    // Binary Banner Visibility Logic
     var isBannerVisible by remember { mutableStateOf(true) }
 
     val nestedScrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                // Hide on scroll down, show on scroll up. The thresholds prevent jitter.
                 if (available.y < -10f) {
                     isBannerVisible = false
                 } else if (available.y > 15f) {
                     isBannerVisible = true
                 }
-                return Offset.Zero // Do not consume scroll, just observe it
+                return Offset.Zero
             }
         }
     }
@@ -429,7 +660,6 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
                 .padding(bottom = 12.dp)
         )
 
-        // 1. Monochromatic Status Banner with Semantic Accent
         AnimatedVisibility(
             visible = isBannerVisible,
             enter = expandVertically() + fadeIn(),
@@ -456,7 +686,6 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
                             .fillMaxWidth()
                             .height(IntrinsicSize.Min)
                     ) {
-                        // Semantic Accent Bar
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
@@ -471,7 +700,6 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            // Left: Risk Status Text
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                 Text(
                                     text = when {
@@ -498,7 +726,6 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
                                 )
                             }
 
-                            // Right: Bunk Simulator Action Pill (active global semester only)
                             if (isGlobalSem) {
                                 Surface(
                                     color = Color.Transparent,
@@ -536,7 +763,6 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
             }
         }
 
-        // 2. TabRow (Standard Underline)
         val safeTabIndex = selectedTabIndex.coerceIn(0, (categories.size - 1).coerceAtLeast(0))
         TabRow(
             selectedTabIndex = safeTabIndex,
@@ -579,7 +805,6 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
             }
         }
 
-        // 3. Horizontal Pager for Category Swiping
         HorizontalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize()
@@ -785,7 +1010,7 @@ fun AttendanceDetailCore(
                 AnimatedVisibility(showHistory) {
                     Column {
                         Spacer(Modifier.height(8.dp))
-                        DetailedAttendanceHistoryView(course)
+                        DetailedAttendanceHistoryView(course, includeUnposted = showPredictions)
                     }
                 }
             }
@@ -795,25 +1020,51 @@ fun AttendanceDetailCore(
 
 // ── Filterable History View ──────────────────────────────────────────────
 @Composable
-fun DetailedAttendanceHistoryView(item: AttendanceModel) {
-    val history = item.history ?: return
+fun DetailedAttendanceHistoryView(
+    item: AttendanceModel,
+    includeUnposted: Boolean = true
+) {
+    if (item.history == null) return
+
+    val context = LocalContext.current
+    val semId = remember(context) { Vault.getSelectedSemester(context)[0] ?: "" }
+    val timetable = remember(context, semId) {
+        (if (semId.isNotBlank()) Vault.getTimetableForSem(context, semId) else null)
+            ?: Vault.getTimetable(context)
+    }
+    val calendarEvents = remember(context, semId) {
+        if (semId.isNotBlank()) Vault.getAcademicCalendar(context, semId) else emptyList()
+    }
+
+    val mergedHistory = remember(item, timetable, calendarEvents, includeUnposted) {
+        buildAttendanceHistoryWithUnposted(
+            course = item,
+            timetable = timetable,
+            calendarEvents = calendarEvents,
+            includeUnposted = includeUnposted
+        )
+    }
+
+    val unpostedCount = remember(mergedHistory) {
+        mergedHistory.count { it.isNotPosted }
+    }
 
     var selectedFilter by remember { mutableStateOf("ALL") }
 
-    val filteredHistory = remember(history, selectedFilter) {
-        history.filter { h ->
-            val statusUpper = h.status?.uppercase(Locale.getDefault()) ?: ""
+    val filteredHistory = remember(mergedHistory, selectedFilter) {
+        mergedHistory.filter { row ->
+            val statusUpper = row.status.uppercase(Locale.getDefault())
             when (selectedFilter) {
-                "PRESENT" -> statusUpper.contains("PRESENT")
-                "ABSENT" -> !statusUpper.contains("PRESENT") && !statusUpper.contains("DUTY")
-                "DUTY" -> statusUpper.contains("DUTY") || statusUpper.contains("ON DUTY")
+                "PRESENT" -> !row.isNotPosted && statusUpper.contains("PRESENT")
+                "ABSENT" -> !row.isNotPosted && !statusUpper.contains("PRESENT") && !statusUpper.contains("DUTY")
+                "DUTY" -> !row.isNotPosted && (statusUpper.contains("DUTY") || statusUpper.contains("ON DUTY"))
+                "NOT_POSTED" -> row.isNotPosted
                 else -> true
             }
         }
     }
 
     Column {
-        // ── Filter Chips ──
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -825,35 +1076,50 @@ fun DetailedAttendanceHistoryView(item: AttendanceModel) {
             AttendanceFilterChip("Present", selectedFilter == "PRESENT") { selectedFilter = "PRESENT" }
             AttendanceFilterChip("Absent", selectedFilter == "ABSENT") { selectedFilter = "ABSENT" }
             AttendanceFilterChip("On Duty", selectedFilter == "DUTY") { selectedFilter = "DUTY" }
+            if (unpostedCount > 0) {
+                AttendanceFilterChip("Not Posted ($unpostedCount)", selectedFilter == "NOT_POSTED") {
+                    selectedFilter = "NOT_POSTED"
+                }
+            }
         }
 
-        // ── Table Header ──
         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
             Text(text = "DATE", modifier = Modifier.weight(0.35f), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Text(text = "TIME/SLOT", modifier = Modifier.weight(0.4f), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Text(text = "STATUS", modifier = Modifier.weight(0.25f), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, textAlign = TextAlign.End, fontWeight = FontWeight.Bold)
         }
 
-        // ── Table Body ──
         if (filteredHistory.isEmpty()) {
             Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
                 Text("No records found.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
             }
         } else {
-            filteredHistory.forEach { h ->
-                val statusUpper = h.status?.uppercase(Locale.getDefault()) ?: ""
+            filteredHistory.forEach { row ->
+                val statusUpper = row.status.uppercase(Locale.getDefault())
                 val (bgColor, textColor) = when {
+                    row.isNotPosted -> Color(0xFFF59E0B).copy(alpha = 0.16f) to Color(0xFFF59E0B)
                     statusUpper.contains("PRESENT") -> Color(0xFF4CAF50).copy(alpha = 0.2f) to Color(0xFF4CAF50)
                     statusUpper.contains("DUTY") -> Color(0xFF2196F3).copy(alpha = 0.2f) to Color(0xFF2196F3)
                     else -> MaterialTheme.colorScheme.error.copy(alpha = 0.2f) to MaterialTheme.colorScheme.error
                 }
 
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(text = h.date ?: "--", modifier = Modifier.weight(0.35f), color = MaterialTheme.colorScheme.onSurface, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                    Text(text = "${h.time ?: "--"} / ${h.slot ?: "--"}", modifier = Modifier.weight(0.4f), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
+                    Text(
+                        text = row.dateLabel,
+                        modifier = Modifier.weight(0.35f),
+                        color = if (row.isNotPosted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = row.timeSlotLabel,
+                        modifier = Modifier.weight(0.4f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp
+                    )
                     Box(modifier = Modifier.weight(0.25f), contentAlignment = Alignment.CenterEnd) {
                         Box(modifier = Modifier.background(bgColor, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp)) {
-                            Text(text = h.status ?: "--", color = textColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text(text = row.status, color = textColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
