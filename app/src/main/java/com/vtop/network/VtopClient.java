@@ -248,10 +248,12 @@ public class VtopClient {
     }
 
     public void reinitializeSession(Context context) {
-        Log.i(TAG, "[SESSION] Reinitializing session & clearing cookies (" + sessionTag + ")");
-        if (cookieJarInstance != null) cookieJarInstance.clear();
-        csrfToken = "";
-        context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE).edit().remove(getCsrfPrefKey()).apply();
+        synchronized (AUTH_LOCK) {
+            Log.i(TAG, "[SESSION] Reinitializing session & clearing cookies (" + sessionTag + ")");
+            if (cookieJarInstance != null) cookieJarInstance.clear();
+            csrfToken = "";
+            context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE).edit().remove(getCsrfPrefKey()).apply();
+        }
     }
 
     private void persistCsrf(Context ctx, String token) {
@@ -304,6 +306,21 @@ public class VtopClient {
         return compact.length() <= maxLen ? compact : compact.substring(0, maxLen) + "...";
     }
 
+    private static String sanitizeTelemetryBody(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String cleaned = raw
+                .replaceAll("(?is)<head\\b[^>]*>.*?</head>", "")
+                .replaceAll("(?is)<script\\b[^>]*>.*?</script>", "")
+                .replaceAll("(?is)<style\\b[^>]*>.*?</style>", "")
+                .replaceAll("data:image/[^;]+;base64,[A-Za-z0-9+/=\\r\\n]+", "data:image/[REDACTED_BASE64]")
+                .replaceAll("\\s+", " ")
+                .trim();
+        if (cleaned.isEmpty()) {
+            cleaned = raw.replaceAll("\\s+", " ").trim();
+        }
+        return cleaned.length() <= 2048 ? cleaned : cleaned.substring(0, 2048) + "...";
+    }
+
     private static void ensureParentDir(File file) {
         File parent = file.getParentFile();
         if (parent != null && !parent.exists()) {
@@ -315,28 +332,53 @@ public class VtopClient {
     }
 
     public boolean autoLogin(Context context, LoginListener listener) throws Exception {
-        if (listener != null) listener.onStatusUpdate("Checking session...");
-        String loginRedirectHtml;
-        Request req = new Request.Builder().url(BASE_URL + "/content").get().build();
-        try (Response res = client.newCall(req).execute()) {
-            String body = res.body() != null ? res.body().string() : "";
-            Log.d(TAG, "[ENDPOINT] GET /vtop/content -> HTTP " + res.code() + " | finalUrl=" + res.request().url() + " | len=" + body.length());
-            if (res.isSuccessful() && body.contains("Sign out")) {
-                String token = extractToken(body);
-                if (!token.isEmpty()) {
-                    persistCsrf(context, token);
-                    extractAndSetAuthorizedId(body);
-                    Log.i(TAG, "[AUTH] Session restored for authorizedID=" + authorizedId);
-                    if (listener != null) listener.onStatusUpdate("Session restored");
-                    return true;
+        synchronized (AUTH_LOCK) {
+            if (listener != null) listener.onStatusUpdate("Checking session...");
+            String loginRedirectHtml;
+            Request req = new Request.Builder().url(BASE_URL + "/content").get().build();
+            try (Response res = client.newCall(req).execute()) {
+                String body = res.body() != null ? res.body().string() : "";
+                Log.d(TAG, "[ENDPOINT] GET /vtop/content -> HTTP " + res.code() + " | finalUrl=" + res.request().url() + " | len=" + body.length());
+                if (res.isSuccessful() && body.contains("Sign out")) {
+                    String token = extractToken(body);
+                    if (!token.isEmpty()) {
+                        persistCsrf(context, token);
+                        extractAndSetAuthorizedId(body);
+                        Log.i(TAG, "[AUTH] Session restored for authorizedID=" + authorizedId);
+                        if (listener != null) listener.onStatusUpdate("Session restored");
+                        return true;
+                    }
+                }
+                loginRedirectHtml = body;
+            } catch (Exception e) {
+                Log.e(TAG, "[AUTH] Network error during autoLogin GET /vtop/content", e);
+                throw new VtopException.SessionExpired("Network error.");
+            }
+            return performLogin(context, listener, loginRedirectHtml);
+        }
+    }
+
+    private boolean verifyAuthenticatedSession(Context context, LoginListener listener) {
+        try {
+            Request checkReq = new Request.Builder().url(BASE_URL + "/content").get().build();
+            try (Response checkRes = client.newCall(checkReq).execute()) {
+                String checkBody = checkRes.body() != null ? checkRes.body().string() : "";
+                Log.d(TAG, "[ENDPOINT] GET /vtop/content (404 recovery check) -> HTTP " + checkRes.code() + " | finalUrl=" + checkRes.request().url() + " | len=" + checkBody.length());
+                if (checkRes.isSuccessful() && checkBody.contains("Sign out")) {
+                    String token = extractToken(checkBody);
+                    if (!token.isEmpty()) {
+                        persistCsrf(context, token);
+                        extractAndSetAuthorizedId(checkBody);
+                        Log.i(TAG, "[AUTH] Login succeeded despite 404 redirect; session verified for authorizedID=" + authorizedId);
+                        if (listener != null) listener.onStatusUpdate("LOGIN_SUCCESS");
+                        return true;
+                    }
                 }
             }
-            loginRedirectHtml = body;
         } catch (Exception e) {
-            Log.e(TAG, "[AUTH] Network error during autoLogin GET /vtop/content", e);
-            throw new VtopException.SessionExpired("Network error.");
+            Log.w(TAG, "[AUTH] Session verification after 404 redirect failed", e);
         }
-        return performLogin(context, listener, loginRedirectHtml);
+        return false;
     }
 
     private String resolvePostOtpContent(String rawRedirectUrl) throws Exception {
@@ -546,6 +588,15 @@ public class VtopClient {
                 if (listener != null) listener.onStatusUpdate("LOGIN_SUCCESS");
                 return true;
             }
+
+            if (res.code() == 404 || resp.trim().isEmpty()) {
+                Log.w(TAG, "[AUTH] VTOP returned HTTP " + res.code() + " after login submit (finalUrl=" + finalUrl + "); verifying /vtop/content");
+                if (verifyAuthenticatedSession(context, listener)) {
+                    return true;
+                }
+                throw new VtopException.SessionExpired("Transient 404 after login submit");
+            }
+
             Document parsedResp = Jsoup.parse(resp);
 
             StringBuilder alertBuilder = new StringBuilder();
@@ -595,11 +646,13 @@ public class VtopClient {
             }
 
             if (finalUrl.contains("login/error")) {
+                if (verifyAuthenticatedSession(context, listener)) {
+                    return true;
+                }
                 if (bodyText.contains("captcha")) {
                     throw new VtopException.CaptchaFailed("Invalid captcha.");
-                } else {
-                    throw new VtopException.InvalidCredentials("Invalid username or password.");
                 }
+                throw new VtopException.SessionExpired("Transient login error redirect");
             }
 
             throw new VtopException.CaptchaFailed("Captcha incorrect or session expired.");
@@ -677,6 +730,27 @@ public class VtopClient {
         return executeWafFetch("/studentsRecord/StudentProfileAllView", body, "/content");
     }
 
+    public List< Map<String, String> > parseSemestersFromHtml(String html) {
+        List< Map<String, String> > semesterList = new ArrayList<>();
+        if (html == null || html.isEmpty()) return semesterList;
+        Matcher m = Pattern.compile("<option\\s+value=\"([^\"]+)\"[^>]*>([^<]+)</option>").matcher(html);
+        while (m.find()) {
+            String rawId = m.group(1);
+            String rawName = m.group(2);
+            if (rawId != null && rawName != null) {
+                String id = rawId.trim();
+                String name = rawName.trim();
+                if (!id.isEmpty() && !name.toLowerCase(Locale.ENGLISH).contains("choose")) {
+                    Map<String, String> map = new HashMap<>();
+                    map.put("id", id);
+                    map.put("name", name);
+                    semesterList.add(map);
+                }
+            }
+        }
+        return semesterList;
+    }
+
     public List< Map<String, String> > fetchSemesters() {
         List< Map<String, String> > semesterList = new ArrayList<>();
         try {
@@ -687,23 +761,7 @@ public class VtopClient {
                     .add("nocache", "@(" + System.currentTimeMillis() + ")")
                     .build();
             String html = executeWafFetch("/academics/common/StudentTimeTable", body, "/content");
-            if (html != null) {
-                Matcher m = Pattern.compile("<option\\s+value=\"([^\"]+)\"[^>]*>([^<]+)</option>").matcher(html);
-                while (m.find()) {
-                    String rawId = m.group(1);
-                    String rawName = m.group(2);
-                    if (rawId != null && rawName != null) {
-                        String id = rawId.trim();
-                        String name = rawName.trim();
-                        if (!id.isEmpty() && !name.toLowerCase(Locale.ENGLISH).contains("choose")) {
-                            Map<String, String> map = new HashMap<>();
-                            map.put("id", id);
-                            map.put("name", name);
-                            semesterList.add(map);
-                        }
-                    }
-                }
-            }
+            semesterList.addAll(parseSemestersFromHtml(html));
             Log.d(TAG, "[FETCH] fetchSemesters -> count=" + semesterList.size());
         } catch (Exception e) {
             Log.e(TAG, "fetchSemesters exception", e);
@@ -784,7 +842,6 @@ public class VtopClient {
     }
 
     public String fetchHistoryRawHtml(StatusListener listener) {
-        activateMenu("/examinations/examGradeView/StudentGradeHistory");
         RequestBody body = new FormBody.Builder()
                 .add("verifyMenu", "true")
                 .add("authorizedID", authorizedId)
@@ -1506,7 +1563,7 @@ public class VtopClient {
                         if (loc != null) meta.put("redirectLocation", loc);
                         if (cType != null && (cType.contains("text") || cType.contains("json") || cType.contains("xml") || cType.contains("html"))) {
                             try {
-                                String bodyPreview = response.peekBody(4096).string();
+                                String bodyPreview = sanitizeTelemetryBody(response.peekBody(16384).string());
                                 if (!bodyPreview.isEmpty()) {
                                     meta.put("responseBody", bodyPreview);
                                 }
