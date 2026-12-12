@@ -226,10 +226,10 @@ fun Profile(
         currentPage = when (currentPage) {
             ProfilePage.FULL_PROFILE -> ProfilePage.MAIN
             ProfilePage.ABOUT -> ProfilePage.MAIN
+            ProfilePage.CHANGELOG -> ProfilePage.MAIN
             ProfilePage.TELEMETRY -> ProfilePage.MAIN
             ProfilePage.ACADEMIC_CALENDAR -> ProfilePage.MAIN
             ProfilePage.PORTAL -> ProfilePage.MAIN
-            ProfilePage.CHANGELOG -> ProfilePage.ABOUT
             ProfilePage.LICENSES -> ProfilePage.ABOUT
             ProfilePage.LEGAL -> ProfilePage.ABOUT
             ProfilePage.MAIN -> ProfilePage.MAIN
@@ -1032,6 +1032,15 @@ fun Profile(
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
+                    // --- RELEASE NOTES ---
+                    SettingRow(
+                        label = "Release notes",
+                        value = "v${BuildConfig.VERSION_NAME} · Latest changes",
+                        actionText = "View",
+                        onClick = {
+                            currentPage = ProfilePage.CHANGELOG
+                        }
+                    )
 
                     // --- TELEMETRY TOGGLE ---
                     var isTelemetryEnabled by rememberSaveable {
@@ -1574,7 +1583,6 @@ fun Profile(
         ProfilePage.ABOUT -> {
             AboutScreen(
                 onBack = { currentPage = ProfilePage.MAIN },
-                onOpenChangelog = { currentPage = ProfilePage.CHANGELOG },
                 onOpenLicenses = { currentPage = ProfilePage.LICENSES },
                 onOpenLegal = { type ->
                     selectedLegalDocument = type
@@ -1583,7 +1591,7 @@ fun Profile(
             )
         }
         ProfilePage.CHANGELOG -> {
-            ChangelogScreen(onBack = { currentPage = ProfilePage.ABOUT })
+            ChangelogScreen(onBack = { currentPage = ProfilePage.MAIN })
         }
         ProfilePage.LICENSES -> {
             LicensesScreen(onBack = { currentPage = ProfilePage.ABOUT })

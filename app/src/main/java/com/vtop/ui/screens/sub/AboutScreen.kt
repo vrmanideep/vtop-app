@@ -1,6 +1,5 @@
 package com.vtop.ui.screens.sub
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,7 +11,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Code
@@ -45,7 +43,6 @@ import kotlinx.coroutines.withContext
 @Composable
 fun AboutScreen(
     onBack: () -> Unit,
-    onOpenChangelog: () -> Unit,
     onOpenLicenses: () -> Unit,
     onOpenLegal: (LegalDocumentType) -> Unit
 ) {
@@ -62,7 +59,7 @@ fun AboutScreen(
             CenterAlignedTopAppBar(
                 title = { Text("About", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    IconButton(onClick = {onBack() }) {
+                    IconButton(onClick = { onBack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -115,17 +112,6 @@ fun AboutScreen(
                 }
             }
 
-            // WHAT'S NEW SECTION
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionHeader("WHAT'S NEW")
-                CardGroup {
-                    GroupedActionRow(
-                        icon = Icons.AutoMirrored.Outlined.Article, title = "Release notes", subtitle = "v${BuildConfig.VERSION_NAME} · Latest changes",
-                        onClick = { onOpenChangelog() }
-                    )
-                }
-            }
-
             // APP INFO SECTION
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionHeader("APP INFO")
@@ -175,23 +161,23 @@ fun AboutScreen(
                 CardGroup {
                     GroupedActionRow(
                         icon = Icons.Outlined.PrivacyTip, title = "Privacy policy", subtitle = "How your data is handled",
-                        onClick = { onOpenLegal(
-                            LegalDocumentType.PRIVACY_POLICY
-                        ) }
+                        onClick = {
+                            onOpenLegal(LegalDocumentType.PRIVACY_POLICY)
+                        }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
                     GroupedActionRow(
                         icon = Icons.Outlined.Gavel, title = "Terms of use", subtitle = "Usage terms and conditions",
-                        onClick = { onOpenLegal(
-                            LegalDocumentType.TERMS_OF_USE
-                        )}
+                        onClick = {
+                            onOpenLegal(LegalDocumentType.TERMS_OF_USE)
+                        }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
                     GroupedActionRow(
                         icon = Icons.Outlined.Info, title = "Disclaimer", subtitle = "Important information",
-                        onClick = {onOpenLegal(
-                            LegalDocumentType.DISCLAIMER
-                        ) }
+                        onClick = {
+                            onOpenLegal(LegalDocumentType.DISCLAIMER)
+                        }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
                     GroupedActionRow(
