@@ -33,15 +33,21 @@ object Telemetry {
         )
     }
 
-    fun isEnabled(): Boolean =
-        prefs.getBoolean("ENABLED", false)
+    fun isEnabled(): Boolean {
+        if (!::appContext.isInitialized) return false
+        return prefs.getBoolean("ENABLED", false)
+    }
 
-    fun setEnabled(enabled: Boolean) {
+    fun setEnabled(enabled: Boolean, context: Context? = null) {
+        if (!::appContext.isInitialized && context != null) {
+            appContext = context.applicationContext
+        }
+        if (!::appContext.isInitialized) return
+
         prefs.edit()
             .putBoolean("ENABLED", enabled)
-            .apply()
+            .commit()
 
-        // Start session immediately if turned on during runtime
         if (enabled && !initialized) {
             startSession()
         }
@@ -52,17 +58,16 @@ object Telemetry {
 
         if (initialized) return
 
-        // Start session at boot only if enabled
         if (isEnabled()) {
             startSession()
         }
     }
 
-    // Extracted session initialization logic
     private fun startSession() {
         synchronized(this) {
             if (initialized) return
 
+            TelemetryParser.reset()
             session = TelemetrySession.newSession()
 
             val dir = File(appContext.filesDir, "telemetry")
@@ -72,6 +77,22 @@ object Telemetry {
             TelemetryWriter.init(sessionFile)
 
             initialized = true
+
+            TelemetryWriter.enqueue(
+                TelemetryEvent(
+                    id = UUID.randomUUID().toString(),
+                    timestamp = System.currentTimeMillis(),
+                    sessionId = session.id,
+                    level = TelemetryStatus.INFO,
+                    module = TelemetryModule.TELEMETRY,
+                    tag = "TELEMETRY",
+                    message = "Telemetry session started (${session.id})",
+                    thread = Thread.currentThread().name,
+                    pid = Process.myPid(),
+                    metadata = mapOf("file" to sessionFile.name)
+                )
+            )
+            TelemetryWriter.flush()
         }
     }
 

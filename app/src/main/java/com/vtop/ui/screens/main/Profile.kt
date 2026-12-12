@@ -1063,7 +1063,16 @@ fun Profile(
                             checked = isTelemetryEnabled,
                             onCheckedChange = {
                                 isTelemetryEnabled = it
-                                Telemetry.setEnabled(it)
+                                Telemetry.setEnabled(it, context)
+                                if (it) {
+                                    Telemetry.log(
+                                        level = com.vtop.telemetry.model.TelemetryStatus.INFO,
+                                        tag = "TELEMETRY",
+                                        message = "Developer Debug Logs enabled by user",
+                                        module = com.vtop.telemetry.model.TelemetryModule.TELEMETRY
+                                    )
+                                    Telemetry.flush()
+                                }
                             }
                         )
                     }

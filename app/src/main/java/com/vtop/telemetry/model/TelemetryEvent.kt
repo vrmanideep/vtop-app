@@ -1,10 +1,13 @@
 package com.vtop.telemetry.model
 
+import androidx.annotation.Keep
+
 /**
  * Represents a single telemetry event.
  *
  * One event = one line in the JSONL session file.
  */
+@Keep
 data class TelemetryEvent(
 
     /**

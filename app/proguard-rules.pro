@@ -16,8 +16,9 @@
 -keep class androidx.startup.** { *; }
 
 # --- 4. MODELS & GSON SERIALIZATION ---
-# Forces R8 to leave your data alone so Vault can read/write the JSON
+# Forces R8 to leave your data alone so Vault and Telemetry can read/write the JSON
 -keep class com.vtop.models.** { *; }
+-keep class com.vtop.telemetry.model.** { *; }
 -keep class com.vtop.ui.core.** { *; }
 -keep class com.google.gson.** { *; }
 -keep class com.google.gson.reflect.TypeToken { *; }

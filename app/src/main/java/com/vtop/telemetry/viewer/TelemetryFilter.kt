@@ -20,29 +20,36 @@ data class TelemetryFilter(
     val pid: Int? = null
 ) {
 
+    @Suppress("SENSELESS_COMPARISON")
     fun apply(
         events: List<TelemetryEvent>
     ): List<TelemetryEvent> {
 
         return events.filter { event ->
 
-            (module == null || event.module == module) &&
+            val eventModule: TelemetryModule? = event.module
+            val eventLevel: TelemetryStatus? = event.level
+            val eventTag: String = event.tag ?: ""
+            val eventThread: String = event.thread ?: ""
+            val eventPid: Int? = event.pid
 
-                    (level == null || event.level == level) &&
+            (module == null || eventModule == module) &&
+
+                    (level == null || eventLevel == level) &&
 
                     (tag.isNullOrBlank() ||
-                            event.tag.contains(
+                            eventTag.contains(
                                 tag,
                                 ignoreCase = true
                             )) &&
 
                     (thread.isNullOrBlank() ||
-                            event.thread.contains(
+                            eventThread.contains(
                                 thread,
                                 ignoreCase = true
                             )) &&
 
-                    (pid == null || event.pid == pid)
+                    (pid == null || eventPid == pid)
         }
     }
 

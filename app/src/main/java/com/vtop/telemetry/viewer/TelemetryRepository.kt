@@ -31,32 +31,18 @@ class TelemetryRepository(
         return telemetryDir
             .listFiles()
             ?.filter {
-
-                it.isFile &&
-                        it.extension == "jsonl"
-
+                it.isFile && it.extension == "jsonl"
             }
             ?.map { file ->
-
                 TelemetrySessionInfo(
-
-                    sessionId =
-                        file.nameWithoutExtension,
-
+                    sessionId = file.nameWithoutExtension,
                     file = file,
-
                     size = file.length(),
-
                     lastModified = file.lastModified(),
-
-                    eventCount =
-                        countEvents(file)
+                    eventCount = countEvents(file)
                 )
-
             }
-            ?.sortedWith(
-                TelemetrySessionInfo.NEWEST_FIRST
-            )
+            ?.sortedWith(TelemetrySessionInfo.NEWEST_FIRST)
             ?: emptyList()
     }
 
@@ -66,15 +52,13 @@ class TelemetryRepository(
     fun loadSession(
         session: TelemetrySessionInfo
     ): List<TelemetryEvent> {
-
-        return loadSession(
-            session.file
-        )
+        return loadSession(session.file)
     }
 
     /**
-     * Reads one session.
+     * Reads one session, safely skipping legacy R8-minified lines with null fields.
      */
+    @Suppress("SENSELESS_COMPARISON")
     fun loadSession(
         file: File
     ): List<TelemetryEvent> {
@@ -82,36 +66,34 @@ class TelemetryRepository(
         if (!file.exists())
             return emptyList()
 
-        val events =
-            mutableListOf<TelemetryEvent>()
+        val events = mutableListOf<TelemetryEvent>()
 
         file.useLines { lines ->
-
             lines.forEach { line ->
-
-                if (line.isBlank())
-                    return@forEach
+                if (line.isBlank()) return@forEach
 
                 try {
+                    val event = gson.fromJson(line, TelemetryEvent::class.java) ?: return@forEach
 
-                    val event =
-                        gson.fromJson(
-                            line,
-                            TelemetryEvent::class.java
-                        )
+                    if (
+                        event.id == null ||
+                        event.sessionId == null ||
+                        event.level == null ||
+                        event.module == null ||
+                        event.tag == null ||
+                        event.message == null ||
+                        event.thread == null
+                    ) {
+                        return@forEach
+                    }
 
                     events += event
-
                 } catch (_: Exception) {
                 }
             }
         }
 
-        return events.sortedBy {
-
-            it.timestamp
-
-        }
+        return events.sortedBy { it.timestamp }
     }
 
     /**
@@ -120,7 +102,6 @@ class TelemetryRepository(
     fun deleteSession(
         session: TelemetrySessionInfo
     ): Boolean {
-
         return session.file.delete()
     }
 
@@ -128,27 +109,18 @@ class TelemetryRepository(
      * Deletes all sessions.
      */
     fun clear() {
-
         telemetryDir
             .listFiles()
-            ?.forEach {
-
-                it.delete()
-            }
+            ?.forEach { it.delete() }
     }
 
     /**
      * Total storage used.
      */
     fun totalSize(): Long {
-
         return telemetryDir
             .listFiles()
-            ?.sumOf {
-
-                it.length()
-
-            }
+            ?.sumOf { it.length() }
             ?: 0L
     }
 
@@ -158,16 +130,9 @@ class TelemetryRepository(
     private fun countEvents(
         file: File
     ): Int {
-
         return try {
-
-            file.useLines {
-
-                it.count()
-            }
-
+            file.useLines { it.count() }
         } catch (_: Exception) {
-
             0
         }
     }
@@ -176,9 +141,7 @@ class TelemetryRepository(
      * Latest session.
      */
     fun latestSession(): TelemetrySessionInfo? {
-
-        return getSessions()
-            .firstOrNull()
+        return getSessions().firstOrNull()
     }
 
     /**
@@ -187,10 +150,6 @@ class TelemetryRepository(
     fun statistics(
         session: TelemetrySessionInfo
     ): TelemetryStatistics {
-
-        return TelemetryStatistics.from(
-
-            loadSession(session)
-        )
+        return TelemetryStatistics.from(loadSession(session))
     }
 }

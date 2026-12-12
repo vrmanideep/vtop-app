@@ -7,6 +7,7 @@ import com.vtop.telemetry.model.TelemetryEvent
  */
 object TelemetrySearch {
 
+    @Suppress("SENSELESS_COMPARISON")
     fun search(
         events: List<TelemetryEvent>,
         query: String
@@ -21,21 +22,29 @@ object TelemetrySearch {
 
         return events.filter { event ->
 
-            event.message.lowercase().contains(lower) ||
+            val msg = event.message.orEmpty()
+            val tag = event.tag.orEmpty()
+            val modName = event.module?.name.orEmpty()
+            val lvlName = event.level?.name.orEmpty()
+            val threadName = event.thread.orEmpty()
+            val pidStr = event.pid?.toString().orEmpty()
+            val metaMap = event.metadata.orEmpty()
 
-                    event.tag.lowercase().contains(lower) ||
+            msg.lowercase().contains(lower) ||
 
-                    event.module.name.lowercase().contains(lower) ||
+                    tag.lowercase().contains(lower) ||
 
-                    event.level.name.lowercase().contains(lower) ||
+                    modName.lowercase().contains(lower) ||
 
-                    event.thread.lowercase().contains(lower) ||
+                    lvlName.lowercase().contains(lower) ||
 
-                    event.pid.toString().contains(lower) ||
+                    threadName.lowercase().contains(lower) ||
 
-                    event.metadata.any { (key, value) ->
+                    pidStr.contains(lower) ||
 
-                        key.lowercase().contains(lower) ||
+                    metaMap.any { (key, value) ->
+
+                        key.orEmpty().lowercase().contains(lower) ||
 
                                 value?.toString()
                                     ?.lowercase()

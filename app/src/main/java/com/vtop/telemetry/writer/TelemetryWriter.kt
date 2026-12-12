@@ -1,5 +1,6 @@
 package com.vtop.telemetry.writer
 
+import android.util.Log
 import com.google.gson.Gson
 import com.vtop.telemetry.model.TelemetryEvent
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +21,8 @@ import java.util.concurrent.ConcurrentLinkedQueue
  */
 object TelemetryWriter {
 
+    private const val TAG = "TELEMETRY_WRITER"
+
     private val gson = Gson()
 
     private val buffer =
@@ -33,6 +36,9 @@ object TelemetryWriter {
 
     @Volatile
     private var initialized = false
+
+    @Volatile
+    private var firstEventFlushed = false
 
     private lateinit var outputFile: File
 
@@ -50,11 +56,13 @@ object TelemetryWriter {
             if (initialized) return
 
             outputFile = file
+            outputFile.parentFile?.mkdirs()
 
             if (!outputFile.exists()) {
                 outputFile.createNewFile()
             }
 
+            firstEventFlushed = false
             initialized = true
 
             startFlushLoop()
@@ -71,10 +79,15 @@ object TelemetryWriter {
         if (!initialized) return
 
         buffer.add(event)
+
+        if (!firstEventFlushed) {
+            firstEventFlushed = true
+            scope.launch { flush() }
+        }
     }
 
     /**
-     * Background flush every 3 seconds.
+     * Background flush every 2 seconds.
      */
     private fun startFlushLoop() {
 
@@ -82,7 +95,7 @@ object TelemetryWriter {
 
             while (isActive) {
 
-                delay(3000)
+                delay(2000)
 
                 flush()
             }
@@ -116,12 +129,14 @@ object TelemetryWriter {
                 builder.append('\n')
             }
 
-            outputFile.appendText(
-                builder.toString()
-            )
+            if (builder.isNotEmpty()) {
+                outputFile.appendText(
+                    builder.toString()
+                )
+            }
 
-        } catch (_: Exception) {
-            // Never crash because telemetry failed.
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to flush telemetry events", e)
         }
     }
 

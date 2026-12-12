@@ -50,11 +50,14 @@ import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.Filter
 import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.Lucide
+import com.vtop.telemetry.Telemetry
 import com.vtop.telemetry.model.TelemetryEvent
 import com.vtop.telemetry.model.TelemetryModule
+import com.vtop.telemetry.model.TelemetryStatus
 import com.vtop.telemetry.viewer.TelemetryFilter
 import com.vtop.telemetry.viewer.TelemetrySessionInfo
 import com.vtop.telemetry.viewer.TelemetryViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.net.URI
@@ -100,21 +103,25 @@ private data class PairedHttpCall(
     val responseEvent: TelemetryEvent
 )
 
+@Suppress("SENSELESS_COMPARISON")
 private fun extractDurationMs(event: TelemetryEvent): Long? {
-    when (val metaVal = event.metadata["durationMs"]) {
+    val meta = event.metadata.orEmpty()
+    when (val metaVal = meta["durationMs"]) {
         is Number -> return metaVal.toLong()
         is String -> metaVal.toLongOrNull()?.let { return it }
     }
-    val msgMatch = Regex("""\((\d+)ms\)""").find(event.message)
+    val msgMatch = Regex("""\((\d+)ms\)""").find(event.message.orEmpty())
     return msgMatch?.groupValues?.getOrNull(1)?.toLongOrNull()
 }
 
+@Suppress("SENSELESS_COMPARISON")
 private fun extractStatusCode(event: TelemetryEvent): Int? {
-    when (val metaVal = event.metadata["status"]) {
+    val meta = event.metadata.orEmpty()
+    when (val metaVal = meta["status"]) {
         is Number -> return metaVal.toInt()
         is String -> metaVal.toIntOrNull()?.let { return it }
     }
-    val msgMatch = Regex("""<--\s*(\d{3})\b""").find(event.message)
+    val msgMatch = Regex("""<--\s*(\d{3})\b""").find(event.message.orEmpty())
     return msgMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
 }
 
@@ -141,33 +148,39 @@ private fun formatFormEncodedBlock(raw: String): String {
     }
 }
 
+@Suppress("SENSELESS_COMPARISON")
 private fun buildPairedHttpCalls(events: List<TelemetryEvent>): List<PairedHttpCall> {
     val chronological = events.sortedBy { it.timestamp }
     val pendingQueue = ArrayDeque<PendingHttpRequest>()
     val calls = mutableListOf<PairedHttpCall>()
 
     chronological.forEachIndexed { idx, ev ->
-        val isHttpTag = ev.tag.equals("HTTP", ignoreCase = true) ||
-                ev.message.startsWith("-->") ||
-                ev.message.startsWith("<--")
+        val evTag = ev.tag.orEmpty()
+        val evMsg = ev.message.orEmpty()
+        val evMeta = ev.metadata.orEmpty()
+        val evLevelName = ev.level?.name.orEmpty()
+
+        val isHttpTag = evTag.equals("HTTP", ignoreCase = true) ||
+                evMsg.startsWith("-->") ||
+                evMsg.startsWith("<--")
         if (!isHttpTag) return@forEachIndexed
 
-        val rawUrl = ev.metadata["url"]?.toString().orEmpty()
-        val method = ev.metadata["method"]?.toString().orEmpty().ifBlank {
-            Regex("""(?:-->|<--\s*\d{3}|<--\s*ERR)\s+([A-Z]+)""").find(ev.message)?.groupValues?.getOrNull(1) ?: "REQ"
+        val rawUrl = evMeta["url"]?.toString().orEmpty()
+        val method = evMeta["method"]?.toString().orEmpty().ifBlank {
+            Regex("""(?:-->|<--\s*\d{3}|<--\s*ERR)\s+([A-Z]+)""").find(evMsg)?.groupValues?.getOrNull(1) ?: "REQ"
         }
         val path = if (rawUrl.isNotBlank()) {
             extractEndpointPath(rawUrl)
         } else {
-            Regex("""(/vtop/\S+)""").find(ev.message)?.groupValues?.getOrNull(1) ?: ev.message
+            Regex("""(/vtop/\S+)""").find(evMsg)?.groupValues?.getOrNull(1) ?: evMsg
         }
         val key = "$method|$path"
 
-        val isResponseOrError = ev.message.startsWith("<--") ||
-                ev.metadata["status"] != null ||
-                ev.metadata["exception"] != null ||
-                ev.level.name.equals("ERROR", true) ||
-                ev.level.name.equals("FAILURE", true)
+        val isResponseOrError = evMsg.startsWith("<--") ||
+                evMeta["status"] != null ||
+                evMeta["exception"] != null ||
+                evLevelName.equals("ERROR", true) ||
+                evLevelName.equals("FAILURE", true)
 
         if (!isResponseOrError) {
             pendingQueue.addLast(PendingHttpRequest(key, ev))
@@ -179,15 +192,15 @@ private fun buildPairedHttpCalls(events: List<TelemetryEvent>): List<PairedHttpC
             val reqEv = matchedEntry?.event
             val status = extractStatusCode(ev)
             val duration = extractDurationMs(ev) ?: reqEv?.let { (ev.timestamp - it.timestamp).coerceAtLeast(0L) }
-            val isErr = ev.level.name.equals("ERROR", true) ||
-                    ev.level.name.equals("FAILURE", true) ||
+            val isErr = evLevelName.equals("ERROR", true) ||
+                    evLevelName.equals("FAILURE", true) ||
                     (status != null && status >= 400) ||
-                    ev.message.contains("ERR") ||
-                    ev.metadata["exception"] != null
+                    evMsg.contains("ERR") ||
+                    evMeta["exception"] != null
 
             calls.add(
                 PairedHttpCall(
-                    uid = "res_${idx}_${ev.id}_${ev.timestamp}",
+                    uid = "res_${idx}_${ev.id.orEmpty()}_${ev.timestamp}",
                     method = method,
                     path = path,
                     fullUrl = rawUrl.ifBlank { path },
@@ -205,12 +218,13 @@ private fun buildPairedHttpCalls(events: List<TelemetryEvent>): List<PairedHttpC
 
     pendingQueue.forEachIndexed { idx, pending ->
         val reqEv = pending.event
-        val rawUrl = reqEv.metadata["url"]?.toString().orEmpty()
-        val method = reqEv.metadata["method"]?.toString().orEmpty().ifBlank { "REQ" }
-        val path = if (rawUrl.isNotBlank()) extractEndpointPath(rawUrl) else reqEv.message
+        val reqMeta = reqEv.metadata.orEmpty()
+        val rawUrl = reqMeta["url"]?.toString().orEmpty()
+        val method = reqMeta["method"]?.toString().orEmpty().ifBlank { "REQ" }
+        val path = if (rawUrl.isNotBlank()) extractEndpointPath(rawUrl) else reqEv.message.orEmpty()
         calls.add(
             PairedHttpCall(
-                uid = "req_${idx}_${reqEv.id}_${reqEv.timestamp}",
+                uid = "req_${idx}_${reqEv.id.orEmpty()}_${reqEv.timestamp}",
                 method = method,
                 path = path,
                 fullUrl = rawUrl.ifBlank { path },
@@ -234,7 +248,9 @@ private fun copyToClipboard(context: Context, label: String, text: String) {
     clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
     Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
 }
+
 @OptIn(ExperimentalMaterial3Api::class)
+@Suppress("SENSELESS_COMPARISON")
 @Composable
 fun TelemetryScreen(
     vm: TelemetryViewModel = viewModel(),
@@ -259,38 +275,47 @@ fun TelemetryScreen(
     var selectedPairedCall by remember { mutableStateOf<PairedHttpCall?>(null) }
     var activeModule by remember { mutableStateOf<TelemetryModule?>(null) }
     var activeSeverityFilter by remember { mutableStateOf(QuickSeverityFilter.ALL) }
-    var selectedViewTab by remember { mutableIntStateOf(0) } // 0 = All Events, 1 = HTTP Inspector
+    var selectedViewTab by remember { mutableIntStateOf(0) }
+    var diagRefreshTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        vm.refreshSessions()
+    }
 
     LaunchedEffect(selectedSession?.sessionId) {
         runCatching { eventsListState.scrollToItem(0) }
         runCatching { httpListState.scrollToItem(0) }
-    }
-    val activeSessionHeader = remember(selectedSession, sessions) {
-        selectedSession?.let { current ->
-            sessions.find { it.sessionId == current.sessionId } ?: current
+
+        val sessionId = selectedSession?.sessionId
+        if (sessionId == null) {
+            while (true) {
+                delay(1000L)
+                diagRefreshTick++
+                vm.refreshSessions()
+            }
+        } else {
+            val logFile = File(context.filesDir, "telemetry/$sessionId.jsonl")
+            var lastLength = -1L
+            while (true) {
+                if (logFile.exists()) {
+                    val currentLength = logFile.length()
+                    if (currentLength != lastLength) {
+                        lastLength = currentLength
+                        vm.refreshSessions()
+                        val latestInfo = vm.sessions.value.find { it.sessionId == sessionId } ?: selectedSession
+                        if (latestInfo != null) {
+                            vm.openSession(latestInfo)
+                        }
+                    }
+                }
+                delay(1000L)
+            }
         }
     }
 
-    LaunchedEffect(selectedSession?.sessionId) {
-        runCatching { eventsListState.scrollToItem(0) }
-        runCatching { httpListState.scrollToItem(0) }
-
-        val sessionId = selectedSession?.sessionId ?: return@LaunchedEffect
-        val logFile = File(context.filesDir, "telemetry/$sessionId.jsonl")
-        var lastLength = if (logFile.exists()) logFile.length() else -1L
-        while (true) {
-            kotlinx.coroutines.delay(1000L)
-            if (logFile.exists()) {
-                val currentLength = logFile.length()
-                if (currentLength != lastLength) {
-                    lastLength = currentLength
-                    vm.refreshSessions()
-                    val latestInfo = vm.sessions.value.find { it.sessionId == sessionId } ?: selectedSession
-                    if (latestInfo != null) {
-                        vm.openSession(latestInfo)
-                    }
-                }
-            }
+    val activeSessionHeader = remember(selectedSession, sessions) {
+        selectedSession?.let { current ->
+            sessions.find { it.sessionId == current.sessionId } ?: current
         }
     }
 
@@ -298,10 +323,11 @@ fun TelemetryScreen(
         val filtered = when (activeSeverityFilter) {
             QuickSeverityFilter.ALL -> events
             QuickSeverityFilter.ERRORS -> events.filter {
-                it.level.name.equals("ERROR", true) || it.level.name.equals("FATAL", true)
+                val lvl = it.level?.name.orEmpty()
+                lvl.equals("ERROR", true) || lvl.equals("FATAL", true)
             }
             QuickSeverityFilter.WARNINGS -> events.filter {
-                it.level.name.startsWith("WARN", true)
+                it.level?.name.orEmpty().startsWith("WARN", true)
             }
             QuickSeverityFilter.SLOW -> events.filter {
                 (extractDurationMs(it) ?: 0L) >= 2000L
@@ -374,6 +400,7 @@ fun TelemetryScreen(
                     }
 
                     IconButton(onClick = {
+                        diagRefreshTick++
                         vm.refreshSessions()
                         selectedSession?.let { vm.openSession(it) }
                     }) {
@@ -447,27 +474,69 @@ fun TelemetryScreen(
             }
 
             if (statistics == null) {
+                val diagDir = remember(diagRefreshTick) { File(context.filesDir, "telemetry") }
+                val rawFiles = remember(diagRefreshTick) { diagDir.listFiles()?.toList().orEmpty() }
+                val isEnabledNow = remember(diagRefreshTick) { Telemetry.isEnabled() }
+
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Lucide.Activity,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.size(56.dp)
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = "No Telemetry Session Selected",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Enable Developer Debug Logs in Settings to record",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-                        )
+                    if (sessions.isNotEmpty()) {
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        ) {
+                            Icon(
+                                imageVector = Lucide.Activity,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(56.dp)
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = "No Telemetry Session Selected",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "enabled=$isEnabledNow · files=${rawFiles.size} · pkg=${context.packageName}",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                textAlign = TextAlign.Center
+                            )
+                            if (rawFiles.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = rawFiles.joinToString("\n") { "${it.name} (${it.length()}B)" },
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                            Spacer(Modifier.height(16.dp))
+                            Button(
+                                onClick = {
+                                    Telemetry.init(context)
+                                    Telemetry.setEnabled(true, context)
+                                    Telemetry.log(
+                                        level = TelemetryStatus.INFO,
+                                        tag = "TELEMETRY",
+                                        message = "Manual test session initialized",
+                                        module = TelemetryModule.TELEMETRY
+                                    )
+                                    Telemetry.flush()
+                                    diagRefreshTick++
+                                    vm.refreshSessions()
+                                },
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Initialize & Record Test Event", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
                 return@Column
@@ -644,7 +713,8 @@ fun TelemetryScreen(
                             selectedViewTab = 0
                             activeSeverityFilter = QuickSeverityFilter.ALL
                             val errIdx = displayedEvents.indexOfFirst {
-                                it.level.name.equals("ERROR", true) || it.level.name.equals("FATAL", true)
+                                val lvl = it.level?.name.orEmpty()
+                                lvl.equals("ERROR", true) || lvl.equals("FATAL", true)
                             }
                             if (errIdx >= 0) {
                                 coroutineScope.launch { eventsListState.animateScrollToItem(errIdx) }
@@ -676,7 +746,7 @@ fun TelemetryScreen(
                 ) {
                     itemsIndexed(
                         items = displayedEvents,
-                        key = { idx, event -> "${idx}_${event.id}_${event.timestamp}" }
+                        key = { idx, event -> "${idx}_${event.id.orEmpty()}_${event.timestamp}" }
                     ) { _, event ->
                         TelemetryEventCard(event = event) {
                             selectedEvent = event
@@ -889,7 +959,7 @@ fun TelemetryScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "${sessions.size} total",
+                        text = "${sortedSessions.size} total",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -903,7 +973,7 @@ fun TelemetryScreen(
                     contentPadding = PaddingValues(vertical = 8.dp)
                 ) {
                     itemsIndexed(
-                        items = sessions,
+                        items = sortedSessions,
                         key = { idx, session -> "${idx}_${session.sessionId}" }
                     ) { _, session ->
                         SessionSheetRow(
@@ -1157,9 +1227,14 @@ private fun HttpInspectorCallCard(
     }
 }
 
+@Suppress("SENSELESS_COMPARISON")
 @Composable
 private fun TelemetryEventCard(event: TelemetryEvent, onClick: () -> Unit) {
-    val levelColor = getLevelColor(event.level.name)
+    val levelName = event.level?.name.orEmpty()
+    val moduleName = event.module?.name.orEmpty()
+    val tagText = event.tag.orEmpty()
+    val msgText = event.message.orEmpty()
+    val levelColor = getLevelColor(levelName)
     val durationMs = remember(event) { extractDurationMs(event) }
 
     Card(
@@ -1194,7 +1269,7 @@ private fun TelemetryEventCard(event: TelemetryEvent, onClick: () -> Unit) {
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
-                            text = event.level.name.take(4),
+                            text = levelName.take(4),
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Black,
@@ -1203,15 +1278,15 @@ private fun TelemetryEventCard(event: TelemetryEvent, onClick: () -> Unit) {
                         )
                     }
                     Text(
-                        text = event.module.name,
+                        text = moduleName,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    if (event.tag.isNotBlank()) {
+                    if (tagText.isNotBlank()) {
                         Text(
-                            text = event.tag,
+                            text = tagText,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1245,7 +1320,7 @@ private fun TelemetryEventCard(event: TelemetryEvent, onClick: () -> Unit) {
             }
 
             Text(
-                text = event.message,
+                text = msgText,
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Medium,
@@ -1256,6 +1331,7 @@ private fun TelemetryEventCard(event: TelemetryEvent, onClick: () -> Unit) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Suppress("SENSELESS_COMPARISON")
 @Composable
 private fun EventDetailSheet(
     event: TelemetryEvent,
@@ -1268,26 +1344,32 @@ private fun EventDetailSheet(
     var expandResponseBlock by remember { mutableStateOf(true) }
     val gson = remember { com.google.gson.GsonBuilder().setPrettyPrinting().create() }
 
-    val levelColor = getLevelColor(event.level.name)
+    val levelName = event.level?.name.orEmpty()
+    val moduleName = event.module?.name.orEmpty()
+    val eventMeta = event.metadata.orEmpty()
+
+    val levelColor = getLevelColor(levelName)
     val prettyResponseJson = remember(event) { gson.toJson(event) }
     val prettyRequestJson = remember(pairedCall) {
         pairedCall?.requestEvent?.let { gson.toJson(it) }
     }
     val requestFormPayload = remember(event, pairedCall) {
-        val raw = pairedCall?.requestEvent?.metadata?.get("requestPayload")?.toString()
-            ?: event.metadata["requestPayload"]?.toString()
-            ?: pairedCall?.requestEvent?.metadata?.get("query")?.toString()
-            ?: event.metadata["query"]?.toString()
+        val reqMeta = pairedCall?.requestEvent?.metadata.orEmpty()
+        val raw = reqMeta["requestPayload"]?.toString()
+            ?: eventMeta["requestPayload"]?.toString()
+            ?: reqMeta["query"]?.toString()
+            ?: eventMeta["query"]?.toString()
         raw?.takeIf { it.isNotBlank() }?.let { formatFormEncodedBlock(it) }
     }
     val responseBodyPreview = remember(event, pairedCall) {
-        val raw = event.metadata["responseBody"]?.toString()
-            ?: pairedCall?.responseEvent?.metadata?.get("responseBody")?.toString()
+        val resMeta = pairedCall?.responseEvent?.metadata.orEmpty()
+        val raw = eventMeta["responseBody"]?.toString()
+            ?: resMeta["responseBody"]?.toString()
         raw?.takeIf { it.isNotBlank() }
     }
     val endpointUrl = remember(event, pairedCall) {
         pairedCall?.fullUrl?.takeIf { it.isNotBlank() }
-            ?: event.metadata["url"]?.toString()?.takeIf { it.isNotBlank() }
+            ?: eventMeta["url"]?.toString()?.takeIf { it.isNotBlank() }
     }
 
     ModalBottomSheet(
@@ -1312,7 +1394,7 @@ private fun EventDetailSheet(
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
-                            text = event.level.name,
+                            text = levelName,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Black,
                             color = levelColor,
@@ -1320,7 +1402,7 @@ private fun EventDetailSheet(
                         )
                     }
                     Text(
-                        text = event.module.name,
+                        text = moduleName,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
@@ -1335,7 +1417,7 @@ private fun EventDetailSheet(
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = pairedCall?.let { "${it.method} ${it.path}" } ?: event.message,
+                    text = pairedCall?.let { "${it.method} ${it.path}" } ?: event.message.orEmpty(),
                     fontSize = 15.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
@@ -1403,17 +1485,17 @@ private fun EventDetailSheet(
                     modifier = Modifier.padding(bottom = 6.dp)
                 )
 
-                DetailRowThemed("Tag", event.tag)
-                DetailRowThemed("Thread", event.thread)
+                DetailRowThemed("Tag", event.tag.orEmpty())
+                DetailRowThemed("Thread", event.thread.orEmpty())
                 DetailRowThemed("PID", event.pid.toString())
 
-                pairedCall?.requestEvent?.metadata?.forEach { (key, value) ->
-                    if (key != "requestPayload" && !event.metadata.containsKey(key)) {
+                pairedCall?.requestEvent?.metadata.orEmpty().forEach { (key, value) ->
+                    if (key != "requestPayload" && !eventMeta.containsKey(key)) {
                         DetailRowThemed("req.$key", value?.toString() ?: "null")
                     }
                 }
 
-                event.metadata.forEach { (key, value) ->
+                eventMeta.forEach { (key, value) ->
                     if (key != "requestPayload" && key != "responseBody") {
                         DetailRowThemed(key, value?.toString() ?: "null")
                     }

@@ -37,6 +37,7 @@ data class TelemetryStatistics(
 
     companion object {
 
+        @Suppress("SENSELESS_COMPARISON")
         fun from(
             events: List<TelemetryEvent>
         ): TelemetryStatistics {
@@ -46,9 +47,16 @@ data class TelemetryStatistics(
 
             events.forEach {
 
-                moduleMap[it.module] =
-                    (moduleMap[it.module] ?: 0) + 1
+                val mod = it.module ?: return@forEach
+                moduleMap[mod] =
+                    (moduleMap[mod] ?: 0) + 1
             }
+
+            val validTimestamps =
+                events.mapNotNull {
+                    val ts: Long? = it.timestamp
+                    ts
+                }
 
             return TelemetryStatistics(
 
@@ -82,14 +90,10 @@ data class TelemetryStatistics(
                 moduleCounts = moduleMap,
 
                 firstTimestamp =
-                    events.minOfOrNull {
-                        it.timestamp
-                    },
+                    validTimestamps.minOrNull(),
 
                 lastTimestamp =
-                    events.maxOfOrNull {
-                        it.timestamp
-                    }
+                    validTimestamps.maxOrNull()
             )
         }
     }
