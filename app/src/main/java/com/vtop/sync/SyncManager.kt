@@ -4,16 +4,24 @@ package com.vtop.sync
 
 import android.content.Context
 import android.util.Log
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkManager
+import androidx.work.workDataOf
 import com.vtop.core.*
+import com.vtop.logic.*
+import com.vtop.models.AcademicCalendarEvent
+import com.vtop.models.ExamScheduleModel
+import com.vtop.models.OutingModel
+import com.vtop.network.FacultyScraper
 import com.vtop.network.VtopClient
 import com.vtop.network.VtopException
-import com.vtop.network.FacultyScraper
-import com.vtop.utils.*
-import com.vtop.logic.*
 import com.vtop.telemetry.Telemetry
 import com.vtop.telemetry.model.TelemetryModule
 import com.vtop.telemetry.model.TelemetryStatus
 import com.vtop.telemetry.performance.TelemetryTracer
+import com.vtop.utils.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,302 +31,482 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 object SyncManager {
+    const val UNIFIED_SYNC_WORK_NAME = "VTOP_UNIFIED_SYNC"
+    const val PERIODIC_SYNC_WORK_NAME = "VTOP_BACKGROUND_SYNC"
+
+    const val TAG_MANUAL = "MANUAL"
+    const val TAG_BG = "BG"
+    const val TAG_INIT = "INIT"
+    const val TAG_EXAM = "EXAM"
+    const val TAG_OUTING = "OUTING"
+
+    const val KEY_TRIGGER_TAG = "TRIGGER_TAG"
+    const val KEY_PRIORITY_TAB = "PRIORITY_TAB"
+    const val KEY_FORCE_NEW_SESSION = "FORCE_NEW_SESSION"
+    const val KEY_TARGET_SEM_ID = "TARGET_SEM_ID"
+    const val KEY_SKIP_LOGIN = "SKIP_LOGIN"
+    const val KEY_IS_EXAM_SYNC = "IS_EXAM_SYNC"
+
     private val syncScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val executionMutex = Mutex()
 
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing = _isSyncing.asStateFlow()
 
-    private const val MAX_RETRY = 3
+    private const val MAX_RETRY = 4
     private const val TAG = "SYNC_MANAGER"
     private const val FACULTY_TTL_MS = 7L * 24 * 60 * 60 * 1000
-    @Volatile private var activeSyncJob: Job? = null
+
+    fun enqueueSync(
+        context: Context,
+        triggerTag: String = TAG_MANUAL,
+        priorityTab: String? = null,
+        forceNewSession: Boolean = false,
+        targetSemId: String? = null,
+        skipLogin: Boolean = false,
+        isExamSync: Boolean = false
+    ) {
+        val appContext = context.applicationContext
+        val isForegroundTrigger = triggerTag == TAG_MANUAL || triggerTag == TAG_INIT || triggerTag == TAG_OUTING
+
+        val inputData = workDataOf(
+            KEY_TRIGGER_TAG to triggerTag,
+            KEY_PRIORITY_TAB to (priorityTab ?: ""),
+            KEY_FORCE_NEW_SESSION to forceNewSession,
+            KEY_TARGET_SEM_ID to (targetSemId ?: ""),
+            KEY_SKIP_LOGIN to skipLogin,
+            KEY_IS_EXAM_SYNC to isExamSync
+        )
+
+        val requestBuilder = OneTimeWorkRequestBuilder<VtopSyncWorker>()
+            .setInputData(inputData)
+            .addTag("VTOP_SYNC")
+            .addTag(triggerTag)
+
+        if (isForegroundTrigger) {
+            requestBuilder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+        }
+
+        val policy = if (triggerTag == TAG_MANUAL) {
+            ExistingWorkPolicy.REPLACE
+        } else {
+            ExistingWorkPolicy.KEEP
+        }
+
+        WorkManager.getInstance(appContext).enqueueUniqueWork(
+            UNIFIED_SYNC_WORK_NAME,
+            policy,
+            requestBuilder.build()
+        )
+    }
+
+    fun performSync(
+        context: Context,
+        priorityTab: String? = null,
+        forceNewSession: Boolean = false,
+        targetSemId: String? = null,
+        skipLogin: Boolean = false
+    ) {
+        enqueueSync(
+            context = context,
+            triggerTag = TAG_MANUAL,
+            priorityTab = priorityTab,
+            forceNewSession = forceNewSession,
+            targetSemId = targetSemId,
+            skipLogin = skipLogin
+        )
+    }
 
     fun cancelActiveSync() {
         Log.i(TAG, "User explicitly requested sync cancellation.")
-        activeSyncJob?.cancel()
         _isSyncing.value = false
         EventBus.tryEmit(AppEvent.SyncStatusChanged("IDLE"))
     }
 
-    fun performSync(context: Context, priorityTab: String? = null, forceNewSession: Boolean = false, targetSemId: String? = null, skipLogin: Boolean = false) {
-        if (_isSyncing.value) {
-            Log.w(TAG, "performSync ignored: already syncing")
-            Telemetry.log(
-                level = TelemetryStatus.WARNING,
-                tag = TAG,
-                message = "Sync ignored: already syncing",
-                module = TelemetryModule.SYNC,
-                metadata = mapOf("priorityTab" to (priorityTab ?: "NONE"))
-            )
-            return
+    fun cancelActiveSync(context: Context) {
+        cancelActiveSync()
+        WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIFIED_SYNC_WORK_NAME)
+    }
+
+    private fun String?.clean(): String {
+        if (this.isNullOrBlank() || this.trim() == "-" || this.trim().equals("TBD", ignoreCase = true) || this.trim().equals("N/A", ignoreCase = true) || this.trim().equals("null", ignoreCase = true)) {
+            return " "
         }
+        return this.trim()
+    }
+
+    private fun isTransientLoginReset(e: Throwable): Boolean {
+        val msg = e.message.orEmpty().lowercase(Locale.ENGLISH)
+        return e is VtopException.CaptchaFailed ||
+                e is VtopException.SessionExpired ||
+                e is VtopException.WafBlocked ||
+                msg.contains("404") ||
+                msg.contains("captcha") ||
+                msg.contains("session") ||
+                msg.contains("socket") ||
+                msg.contains("timeout") ||
+                msg.contains("reset")
+    }
+
+    suspend fun executeSync(
+        context: Context,
+        triggerTag: String = TAG_MANUAL,
+        priorityTab: String? = null,
+        forceNewSession: Boolean = false,
+        targetSemId: String? = null,
+        skipLogin: Boolean = false,
+        isExamSync: Boolean = false
+    ): Boolean = executionMutex.withLock {
+        val isManual = triggerTag == TAG_MANUAL
 
         Telemetry.log(
             level = TelemetryStatus.INFO,
             tag = TAG,
-            message = "Sync requested",
+            message = "Sync started ($triggerTag)",
             module = TelemetryModule.SYNC,
             metadata = mapOf(
+                "triggerTag" to triggerTag,
                 "priorityTab" to (priorityTab ?: "NONE"),
                 "forceNewSession" to forceNewSession,
                 "skipLogin" to skipLogin
             )
         )
 
-        activeSyncJob = syncScope.launch {
-            try {
-                _isSyncing.value = true
-                EventBus.tryEmit(AppEvent.SyncStatusChanged("Initializing..."))
+        fun updateStatus(msg: String) {
+            if (isManual) {
+                EventBus.tryEmit(AppEvent.SyncStatusChanged(msg))
+            }
+        }
 
-                val existingClient = SessionManager.getSyncClient()
-                val client: VtopClient
-                val username: String
+        try {
+            _isSyncing.value = true
+            updateStatus("Initializing...")
 
-                if (existingClient != null && !forceNewSession) {
-                    client = existingClient
-                    username = client.username ?: ""
-                } else {
-                    val (newClient, credentials) = SessionManager.createClient(context, SessionType.SYNC)
-                    SessionManager.setSyncClient(newClient)
-                    client = newClient
-                    username = credentials.first ?: ""
-                }
+            val existingClient = SessionManager.getSyncClient()
+            val client: VtopClient
+            val username: String
 
-                if (forceNewSession) {
-                    client.reinitializeSession(context)
-                }
+            if (existingClient != null && !forceNewSession) {
+                client = existingClient
+                username = client.username ?: ""
+            } else {
+                val (newClient, credentials) = SessionManager.createClient(context, SessionType.SYNC)
+                SessionManager.setSyncClient(newClient)
+                client = newClient
+                username = credentials.first ?: ""
+            }
 
-                var loginSuccess = skipLogin
-                var attempts = 0
-                var otpJob: Job? = null
+            if (username.isBlank()) {
+                return false
+            }
 
-                if (!loginSuccess) {
-                    EventBus.tryEmit(AppEvent.SyncStatusChanged("Logging in..."))
-                    TelemetryTracer.trace("Login", TelemetryModule.AUTH) {
+            if (forceNewSession) {
+                client.reinitializeSession(context)
+            }
 
-                        while (attempts < MAX_RETRY && !loginSuccess) {
-                            try {
-                                val loginAttemptStartedAt = System.currentTimeMillis()
+            var loginSuccess = skipLogin
+            var attempts = 0
+            var otpJob: Job? = null
 
-                                loginSuccess = client.autoLogin(
-                                    context,
-                                    object : VtopClient.LoginListener {
+            if (!loginSuccess) {
+                updateStatus("Logging in...")
+                TelemetryTracer.trace("Login", TelemetryModule.AUTH) {
+                    while (attempts < MAX_RETRY && !loginSuccess) {
+                        try {
+                            val loginAttemptStartedAt = System.currentTimeMillis()
 
-                                        override fun onStatusUpdate(message: String) {}
+                            loginSuccess = client.autoLogin(
+                                context,
+                                object : VtopClient.LoginListener {
+                                    override fun onStatusUpdate(message: String) {}
 
-                                        override fun onOtpRequired(resolver: VtopClient.OtpResolver) {
-                                            val otpRequestedTime = loginAttemptStartedAt
-                                            otpJob?.cancel()
-                                            otpJob = syncScope.launch(Dispatchers.IO) {
-                                                try {
-                                                    val savedEmail = Vault.getGoogleEmail(context)
-
-                                                    if (savedEmail.isNotBlank()) {
-                                                        EventBus.tryEmit(
-                                                            AppEvent.SyncStatusChanged("Fetching OTP from Gmail...")
-                                                        )
-
-                                                        val extractedOtp =
-                                                            GmailOtpExtractor.getLatestVtopOtp(
+                                    override fun onOtpRequired(resolver: VtopClient.OtpResolver) {
+                                        val otpRequestedTime = loginAttemptStartedAt
+                                        otpJob?.cancel()
+                                        otpJob = syncScope.launch(Dispatchers.IO) {
+                                            try {
+                                                val savedEmail = Vault.getGoogleEmail(context)
+                                                if (savedEmail.isNotBlank()) {
+                                                    updateStatus("Fetching OTP from Gmail...")
+                                                    val pollAttempts = if (isManual) 2 else 6
+                                                    var extractedOtp: String? = null
+                                                    repeat(pollAttempts) { idx ->
+                                                        if (extractedOtp.isNullOrBlank()) {
+                                                            if (idx > 0) delay(3.seconds)
+                                                            extractedOtp = GmailOtpExtractor.getLatestVtopOtp(
                                                                 context = context,
                                                                 emailAddress = savedEmail,
                                                                 otpRequestedTime = otpRequestedTime,
                                                                 expectedLength = resolver.expectedLength
                                                             )
-
-                                                        if (!extractedOtp.isNullOrBlank()) {
-                                                            EventBus.tryEmit(
-                                                                AppEvent.SyncStatusChanged("Verifying OTP...")
-                                                            )
-
-                                                            resolver.submit(extractedOtp)
-                                                            return@launch
                                                         }
                                                     }
 
-                                                    EventBus.tryEmit(
-                                                        AppEvent.SyncStatusChanged("Awaiting manual OTP...")
-                                                    )
-                                                    EventBus.tryEmit(AppEvent.AuthOtpRequested(resolver))
+                                                    if (!extractedOtp.isNullOrBlank()) {
+                                                        updateStatus("Verifying OTP...")
+                                                        resolver.submit(extractedOtp)
+                                                        return@launch
+                                                    }
+                                                }
 
-                                                } catch (e: Exception) {
-                                                    if (e is CancellationException) return@launch
-                                                    Log.e(TAG, "Automatic Gmail OTP retrieval failed", e)
-
-                                                    EventBus.tryEmit(
-                                                        AppEvent.SyncStatusChanged("Awaiting manual OTP...")
-                                                    )
+                                                if (AppState.isAppInForeground) {
+                                                    updateStatus("Awaiting manual OTP...")
                                                     EventBus.tryEmit(AppEvent.AuthOtpRequested(resolver))
+                                                } else {
+                                                    NotificationHelper.showNotification(
+                                                        context = context,
+                                                        title = "VTOP Sync Paused",
+                                                        message = "VTOP requires an OTP. Tap to open the app and resume syncing.",
+                                                        notificationId = NotificationHelper.OTP_NOTIFICATION_ID
+                                                    )
+                                                    resolver.cancel()
+                                                }
+                                            } catch (e: Exception) {
+                                                if (e is CancellationException) return@launch
+                                                Log.e(TAG, "Automatic Gmail OTP retrieval failed", e)
+                                                if (AppState.isAppInForeground) {
+                                                    updateStatus("Awaiting manual OTP...")
+                                                    EventBus.tryEmit(AppEvent.AuthOtpRequested(resolver))
+                                                } else {
+                                                    resolver.cancel()
                                                 }
                                             }
                                         }
                                     }
-                                )
-
-                            } catch (e: VtopException.InvalidCredentials) {
-                                SessionManager.invalidateSync()
-                                throw e
-
-                            } catch (e: VtopException.AuthenticationFailed) {
-                                SessionManager.invalidateSync()
-                                throw e
-
-                            } catch (e: Exception) {
-                                if (e is CancellationException) throw e
-                                loginSuccess = false
-                            } finally {
-                                otpJob?.cancel()
-                                otpJob = null
-                            }
-
-                            if (!loginSuccess) {
-                                attempts++
-
-                                if (attempts < MAX_RETRY) {
-                                    EventBus.tryEmit(
-                                        AppEvent.ToastMessage("Login failed. Retrying...")
-                                    )
-                                    client.reinitializeSession(context)
-                                    delay(1.seconds)
                                 }
+                            )
+                        } catch (e: VtopException.InvalidCredentials) {
+                            SessionManager.invalidateSync()
+                            throw e
+                        } catch (e: VtopException.AuthenticationFailed) {
+                            SessionManager.invalidateSync()
+                            throw e
+                        } catch (e: Exception) {
+                            if (e is CancellationException) throw e
+                            loginSuccess = false
+                            Log.w(TAG, "Silent login retry on transient error (attempt ${attempts + 1}/$MAX_RETRY): ${e.message}")
+                        } finally {
+                            otpJob?.cancel()
+                            otpJob = null
+                        }
+
+                        if (!loginSuccess) {
+                            attempts++
+                            if (attempts < MAX_RETRY) {
+                                client.reinitializeSession(context)
+                                delay(800.milliseconds)
                             }
                         }
                     }
                 }
+            }
 
-                if (!loginSuccess) {
-                    SessionManager.invalidateSync()
-                    throw Exception("Failed to login after $MAX_RETRY attempts.")
-                }
+            if (!loginSuccess) {
+                SessionManager.invalidateSync()
+                throw VtopException.SessionExpired("Silent login retries exhausted after $MAX_RETRY attempts.")
+            }
 
-                try {
-                    NotificationHelper.dismissNotification(context, 999)
-                    NotificationHelper.dismissNotification(context, 998)
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to dismiss error notifications", e)
-                }
+            try {
+                NotificationHelper.dismissNotification(context, 999)
+                NotificationHelper.dismissNotification(context, 998)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to dismiss error notifications", e)
+            }
 
-                var authorizedId = Vault.getRegNo(context)
-                val validRegNoRegex = Regex("""\b\d{2}[a-zA-Z]{3}\d{4}\b""")
+            var authorizedId = Vault.getRegNo(context)
+            val validRegNoRegex = Regex("""\b\d{2}[a-zA-Z]{3}\d{4}\b""")
 
-                TelemetryTracer.trace("Registration Number Discovery", TelemetryModule.AUTH) {
-                    if (authorizedId.isBlank() || authorizedId == "-" || !validRegNoRegex.matches(authorizedId)) {
-                        EventBus.tryEmit(AppEvent.SyncStatusChanged("Establishing Session..."))
-                        val contentHtml = client.fetchContentPageRawHtml()
-                        val scrapedId = SessionManager.extractAuthorizedIdFromContent(contentHtml)
+            TelemetryTracer.trace("Registration Number Discovery", TelemetryModule.AUTH) {
+                if (authorizedId.isBlank() || authorizedId == "-" || !validRegNoRegex.matches(authorizedId)) {
+                    updateStatus("Establishing Session...")
+                    val contentHtml = client.fetchContentPageRawHtml()
+                    val scrapedId = SessionManager.extractAuthorizedIdFromContent(contentHtml)
 
-                        if (!scrapedId.isNullOrBlank() && validRegNoRegex.matches(scrapedId)) {
-                            authorizedId = scrapedId
-                            Vault.saveRegNo(context, authorizedId)
-                        } else {
-                            authorizedId = username
-                        }
+                    if (!scrapedId.isNullOrBlank() && validRegNoRegex.matches(scrapedId)) {
+                        authorizedId = scrapedId
+                        Vault.saveRegNo(context, authorizedId)
+                    } else {
+                        authorizedId = username
                     }
                 }
+            }
 
-                client.authorizedId = authorizedId
+            client.authorizedId = authorizedId
 
-                val semInfo = Vault.getSelectedSemester(context)
-                val semId = targetSemId ?: semInfo[0] ?: ""
-                val showOutings = SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "SHOW_OUTINGS", true)
+            val semInfo = Vault.getSelectedSemester(context)
+            val semId = targetSemId?.takeIf { it.isNotBlank() } ?: semInfo[0] ?: ""
+            val showOutings = SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "SHOW_OUTINGS", true)
+            val priority = priorityTab?.takeIf { it.isNotBlank() }?.uppercase(Locale.ENGLISH)
 
-                fun updateStatus(msg: String) {
-                    EventBus.tryEmit(AppEvent.SyncStatusChanged(msg))
-                }
-
-                val priority = priorityTab?.uppercase()
-
-                TelemetryTracer.trace("Priority Fetch", TelemetryModule.SYNC) {
-                    when (priority) {
-                        "HOME" -> {
-                            updateStatus("Syncing Timetable...")
-                            syncTimetable(context, client, semId)
-                            val tt = Vault.getTimetable(context)
-                            if (tt != null) {
-                                updateStatus("Caching Faculty Details...")
-                                FacultyScraper.syncRegisteredFacultyDetails(context, client, tt)
-                            }
-                        }
-                        "ATTENDANCE" -> {
-                            updateStatus("Syncing Attendance...")
-                            AttendanceSyncEngine.sync(context, client, semId, authorizedId, AttendanceSyncMode.OPTIMIZED, "ATT_OPT")
-                        }
-                        "EXAMS" -> { updateStatus("Syncing Exams..."); syncExams(context, client, semId) }
-                        "MARKS" -> { updateStatus("Syncing Marks & Grades..."); syncMarks(context, client, semId) }
-                        "OUTINGS" -> { if (showOutings) { updateStatus("Syncing Outings..."); syncOutings(context, client, authorizedId) } }
-                        "PROFILE" -> {
-                            updateStatus("Syncing Profile...")
-                            val profileHtml = client.fetchProfileRawHtml(null)
-                            ProfileRepository.update(context, ProfileParser.parse(profileHtml))
-                        }
-                        "CALENDAR" -> { syncCalendar(context, client, semId) }
+            TelemetryTracer.trace("Priority Fetch", TelemetryModule.SYNC) {
+                when (priority) {
+                    "HOME" -> {
+                        updateStatus("Syncing Timetable...")
+                        syncTimetable(context, client, semId)
                     }
-                }
-
-                TelemetryTracer.trace("Background Sync", TelemetryModule.SYNC) {
-                    if (priority != "HOME") { updateStatus("Syncing Timetable..."); syncTimetable(context, client, semId) }
-                    if (priority != "ATTENDANCE") {
+                    "ATTENDANCE" -> {
                         updateStatus("Syncing Attendance...")
                         AttendanceSyncEngine.sync(context, client, semId, authorizedId, AttendanceSyncMode.OPTIMIZED, "ATT_OPT")
                     }
-                    if (priority != "EXAMS") { updateStatus("Syncing Exams..."); syncExams(context, client, semId) }
-                    if (priority != "MARKS") { updateStatus("Syncing Marks & Grades..."); syncMarks(context, client, semId) }
-                    if (priority != "OUTINGS" && showOutings) { updateStatus("Syncing Outings..."); syncOutings(context, client, authorizedId) }
-                    if (priority != "PROFILE") {
+                    "EXAMS" -> {
+                        updateStatus("Syncing Exams...")
+                        syncExams(context, client, semId, notifySeatChanges = isExamSync)
+                    }
+                    "MARKS" -> {
+                        updateStatus("Syncing Marks & Grades...")
+                        syncMarks(context, client, semId, notifyNewMarks = !isManual)
+                    }
+                    "OUTINGS" -> {
+                        if (showOutings) {
+                            updateStatus("Syncing Outings...")
+                            syncOutings(context, client, authorizedId)
+                        }
+                    }
+                    "PROFILE" -> {
                         updateStatus("Syncing Profile...")
                         val profileHtml = client.fetchProfileRawHtml(null)
                         ProfileRepository.update(context, ProfileParser.parse(profileHtml))
                     }
-
-                    if (priority != "CALENDAR") {
-                        val existingCalendar = Vault.getAcademicCalendar(context, semId)
-                        if (existingCalendar.isEmpty()) {
-                            syncCalendar(context, client, semId)
-                        }
-                    }
-
-                    TelemetryTracer.trace("Faculty", TelemetryModule.SYNC) {
-                        try {
-                            val prefs = context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
-                            val lastFacultySync = prefs.getLong("LAST_FACULTY_SYNC_MS", 0L)
-                            val isCacheFresh = FacultyStorage.hasFaculty(context) &&
-                                    (System.currentTimeMillis() - lastFacultySync) < FACULTY_TTL_MS
-
-                            if (!isCacheFresh) {
-                                val downloadedFaculty = FacultyScraper.download(client)
-                                if (downloadedFaculty.isNotEmpty()) {
-                                    FacultyStorage.saveFaculty(context, downloadedFaculty)
-                                    prefs.edit().putLong("LAST_FACULTY_SYNC_MS", System.currentTimeMillis()).apply()
-                                }
-                            }
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Faculty sync failed", e)
-                        }
+                    "CALENDAR" -> {
+                        syncCalendar(context, client, semId, emitUpdatedEvent = !isManual)
                     }
                 }
-                Vault.saveLastSyncTime(context)
+            }
+
+            TelemetryTracer.trace("Background Sync", TelemetryModule.SYNC) {
+                if (priority != "HOME") {
+                    updateStatus("Syncing Timetable...")
+                    syncTimetable(context, client, semId)
+                }
+                if (priority != "ATTENDANCE") {
+                    updateStatus("Syncing Attendance...")
+                    AttendanceSyncEngine.sync(
+                        context,
+                        client,
+                        semId,
+                        authorizedId,
+                        AttendanceSyncMode.OPTIMIZED,
+                        if (isManual) "ATT_OPT" else "ATT_OPT_BG"
+                    )
+                }
+                if (priority != "EXAMS") {
+                    updateStatus("Syncing Exams...")
+                    syncExams(context, client, semId, notifySeatChanges = isExamSync)
+                }
+                if (priority != "MARKS") {
+                    updateStatus("Syncing Marks & Grades...")
+                    syncMarks(context, client, semId, notifyNewMarks = !isManual)
+                }
+                if (priority != "OUTINGS" && showOutings) {
+                    updateStatus("Syncing Outings...")
+                    syncOutings(context, client, authorizedId)
+                }
+                if (priority != "PROFILE") {
+                    updateStatus("Syncing Profile...")
+                    val profileHtml = client.fetchProfileRawHtml(null)
+                    ProfileRepository.update(context, ProfileParser.parse(profileHtml))
+                }
+
+                if (priority != "CALENDAR") {
+                    val existingCalendar = Vault.getAcademicCalendar(context, semId)
+                    if (existingCalendar.isEmpty()) {
+                        syncCalendar(context, client, semId, emitUpdatedEvent = !isManual)
+                    }
+                }
+
+                TelemetryTracer.trace("Faculty", TelemetryModule.SYNC) {
+                    try {
+                        val prefs = context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
+                        val lastFacultySync = prefs.getLong("LAST_FACULTY_SYNC_MS", 0L)
+                        val isCacheFresh = FacultyStorage.hasFaculty(context) &&
+                                (System.currentTimeMillis() - lastFacultySync) < FACULTY_TTL_MS
+
+                        if (!isCacheFresh) {
+                            val downloadedFaculty = FacultyScraper.download(client)
+                            if (downloadedFaculty.isNotEmpty()) {
+                                FacultyStorage.saveFaculty(context, downloadedFaculty)
+                                prefs.edit().putLong("LAST_FACULTY_SYNC_MS", System.currentTimeMillis()).apply()
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Faculty sync failed", e)
+                    }
+                }
+            }
+
+            Vault.saveLastSyncTime(context)
+            if (isManual) {
                 EventBus.tryEmit(AppEvent.SyncCompleted)
                 EventBus.tryEmit(AppEvent.ToastMessage("Sync Complete!"))
-
-            } catch (e: Exception) {
-                Telemetry.log(
-                    level = TelemetryStatus.ERROR,
-                    tag = TAG,
-                    message = "Sync aborted: ${e.message ?: e.javaClass.simpleName}",
-                    module = TelemetryModule.SYNC,
-                    metadata = mapOf("exception" to e.javaClass.simpleName)
+            }
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VtopException.InvalidCredentials) {
+            Telemetry.log(
+                level = TelemetryStatus.ERROR,
+                tag = TAG,
+                message = "Sync aborted: Invalid credentials",
+                module = TelemetryModule.SYNC,
+                metadata = mapOf("triggerTag" to triggerTag)
+            )
+            SessionManager.invalidateSync()
+            if (isManual) {
+                EventBus.tryEmit(AppEvent.SyncError(e))
+                EventBus.tryEmit(AppEvent.ToastMessage("Invalid username or password.", isLong = true))
+            } else {
+                Vault.saveCredentials(context, "", "")
+                SharedVaultBridge.putBoolean(context, "VTOP_PREFS", "IS_EXPLICITLY_LOGGED_OUT", true)
+                NotificationHelper.showInvalidCredentialsNotification(context)
+            }
+            return false
+        } catch (e: VtopException.AuthenticationFailed) {
+            Telemetry.log(
+                level = TelemetryStatus.ERROR,
+                tag = TAG,
+                message = "Sync aborted: Account locked",
+                module = TelemetryModule.SYNC,
+                metadata = mapOf("triggerTag" to triggerTag)
+            )
+            SessionManager.invalidateSync()
+            if (isManual) {
+                EventBus.tryEmit(AppEvent.SyncError(e))
+                EventBus.tryEmit(AppEvent.ToastMessage(e.message ?: "Account locked.", isLong = true))
+            } else {
+                NotificationHelper.showAccountLockedNotification(context)
+            }
+            return false
+        } catch (e: Exception) {
+            val transient = isTransientLoginReset(e)
+            Telemetry.log(
+                level = if (transient) TelemetryStatus.WARNING else TelemetryStatus.ERROR,
+                tag = TAG,
+                message = "Sync ended (${if (transient) "transient" else "error"}): ${e.message ?: e.javaClass.simpleName}",
+                module = TelemetryModule.SYNC,
+                metadata = mapOf(
+                    "triggerTag" to triggerTag,
+                    "exception" to e.javaClass.simpleName,
+                    "transient" to transient
                 )
-                SessionManager.invalidateSync()
+            )
+            SessionManager.invalidateSync()
+            if (isManual && !transient) {
                 EventBus.tryEmit(AppEvent.SyncError(e))
                 EventBus.tryEmit(AppEvent.ToastMessage("Sync Error: ${e.message}", isLong = true))
-            } finally {
-                _isSyncing.value = false
-                EventBus.tryEmit(AppEvent.SyncStatusChanged("IDLE"))
             }
+            return false
+        } finally {
+            _isSyncing.value = false
+            EventBus.tryEmit(AppEvent.SyncStatusChanged("IDLE"))
         }
     }
 
@@ -330,10 +518,48 @@ object SyncManager {
         }
     }
 
-    private fun syncExams(context: Context, client: VtopClient, semId: String) {
+    private suspend fun syncExams(context: Context, client: VtopClient, semId: String, notifySeatChanges: Boolean) {
         TelemetryTracer.trace("Exam Schedule", TelemetryModule.SYNC) {
+            val oldExams: List<ExamScheduleModel> = Vault.getExamSchedule(context) ?: emptyList()
             val html = client.fetchExamScheduleRawHtml(semId, null)
             val data = ExamScheduleParser.parse(html)
+            if (notifySeatChanges && data.isNotEmpty() && oldExams.isNotEmpty()) {
+                val sdf = SimpleDateFormat("dd-MMM-yyyy", Locale.ENGLISH)
+                val today = Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.time
+
+                val newlySeatedExams = data.filter { newExam ->
+                    val hasSeat = !newExam.seatNumber.isNullOrBlank() && !newExam.seatNumber.contains("TBD", ignoreCase = true)
+                    val isUpcoming = try {
+                        val d = sdf.parse(newExam.examDate)
+                        d != null && !d.before(today)
+                    } catch (_: Exception) {
+                        true
+                    }
+                    val oldExam = oldExams.find { it.courseCode == newExam.courseCode && it.examType == newExam.examType }
+                    hasSeat && isUpcoming && (oldExam == null || oldExam.seatNumber != newExam.seatNumber)
+                }
+
+                newlySeatedExams.forEach { exam ->
+                    val dateTimeString = "${exam.examDate} ${exam.reportingTime.clean().ifBlank { "09:00 AM" }}"
+                    val examStartTimeMillis = try {
+                        SimpleDateFormat("dd-MMM-yyyy hh:mm a", Locale.ENGLISH).parse(dateTimeString)?.time ?: System.currentTimeMillis()
+                    } catch (_: Exception) {
+                        System.currentTimeMillis()
+                    }
+                    NotificationHelper.showExamSeatNotification(
+                        context = context,
+                        title = "Exam Seating Allotment",
+                        message = "${exam.venue} | Seat ${exam.seatLocation} (${exam.seatNumber}) | ${exam.courseCode} ${exam.examType}",
+                        examStartTimeMillis = examStartTimeMillis
+                    )
+                    delay(1.seconds)
+                }
+            }
             ExamsRepository.update(context, data)
             if (SharedVaultBridge.shouldRunBackgroundTasks(context)) {
                 ExamSeatScheduler.buildExamQueue(context, data)
@@ -341,20 +567,48 @@ object SyncManager {
         }
     }
 
-    private fun syncMarks(context: Context, client: VtopClient, semId: String) {
+    private suspend fun syncMarks(context: Context, client: VtopClient, semId: String, notifyNewMarks: Boolean) {
         TelemetryTracer.trace("Marks & Grades", TelemetryModule.SYNC) {
+            val oldMarks = Vault.getMarks(context) ?: emptyList()
             val marksHtml = client.fetchMarksRawHtml(semId, null)
             val gradesHtml = client.fetchGradesRawHtml(semId, null)
             val historyHtml = client.fetchHistoryRawHtml(null)
-            val fetchedSemesters = client.fetchSemesters()
 
-            val mappedOptions = fetchedSemesters.map { map ->
-                com.vtop.models.SemesterOption(id = map["id"] ?: "", name = map["name"] ?: "")
+            val parsedSemMaps = client.parseSemestersFromHtml(marksHtml)
+                .ifEmpty { client.parseSemestersFromHtml(gradesHtml) }
+                .ifEmpty { client.fetchSemesters() }
+
+            if (parsedSemMaps.isNotEmpty()) {
+                val mappedOptions = parsedSemMaps.map { map ->
+                    com.vtop.models.SemesterOption(id = map["id"] ?: "", name = map["name"] ?: "")
+                }
+                Vault.saveSemesterOptions(context, mappedOptions)
             }
-            Vault.saveSemesterOptions(context, mappedOptions)
+
             val marksData = MarksParser.parseMarks(marksHtml)
             val gradesData = MarksParser.parseGrades(gradesHtml)
             val historyPair = MarksParser.parseHistory(historyHtml, context)
+
+            if (notifyNewMarks && marksData.isNotEmpty() && oldMarks.isNotEmpty()) {
+                var notificationCount = 0
+                marksData.forEach { newCourse ->
+                    val oldCourse = oldMarks.find { it.courseCode == newCourse.courseCode && it.courseType == newCourse.courseType }
+                    newCourse.details.forEach { newMark ->
+                        val oldMark = oldCourse?.details?.find { it.title == newMark.title }
+                        val validScore = newMark.scoredMark.isNotBlank() && newMark.scoredMark != "-"
+                        if (validScore && (oldMark == null || oldMark.scoredMark != newMark.scoredMark)) {
+                            NotificationHelper.showNotification(
+                                context,
+                                "New Marks Uploaded",
+                                "Your ${newMark.title} marks for ${newCourse.courseTitle} - ${newCourse.courseType} have been updated.",
+                                301 + notificationCount
+                            )
+                            notificationCount++
+                            delay(1.seconds)
+                        }
+                    }
+                }
+            }
 
             MarksRepository.update(context, marksData)
             GradesRepository.updateGrades(context, gradesData)
@@ -379,7 +633,7 @@ object SyncManager {
         }
     }
 
-    private suspend fun syncCalendar(context: Context, client: VtopClient, semId: String) {
+    private suspend fun syncCalendar(context: Context, client: VtopClient, semId: String, emitUpdatedEvent: Boolean) {
         TelemetryTracer.trace("Calendar", TelemetryModule.SYNC) {
             val semestersHtml = client.fetchCalendarSemestersRawHtml()
             val fetchedSems = AcademicCalendarParser.parseSemesters(semestersHtml)
@@ -391,7 +645,7 @@ object SyncManager {
             val availableDates = AcademicCalendarParser.parseMonths(monthsHtml)
 
             if (availableDates.isNotEmpty()) {
-                val allEvents = mutableListOf<com.vtop.models.AcademicCalendarEvent>()
+                val allEvents = mutableListOf<AcademicCalendarEvent>()
                 availableDates.forEachIndexed { idx, dateStr ->
                     val html = client.fetchCalendarRawHtml(semId, dateStr, "ALL", idx == 0)
                     if (!html.isNullOrBlank()) {
@@ -402,6 +656,9 @@ object SyncManager {
                 }
                 if (allEvents.isNotEmpty()) {
                     CalendarRepository.update(context, semId, allEvents)
+                    if (emitUpdatedEvent) {
+                        EventBus.emit(AppEvent.CalendarUpdated)
+                    }
                 }
             }
         }

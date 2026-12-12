@@ -7,7 +7,6 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -50,11 +49,13 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.workDataOf
 import com.google.firebase.FirebaseApp
+import com.vtop.config.CapabilitiesProvider
 import com.vtop.core.*
+import com.vtop.logic.OutingParser
 import com.vtop.models.TimetableModel
 import com.vtop.network.VtopClient
 import com.vtop.sync.*
@@ -63,8 +64,6 @@ import com.vtop.ui.screens.main.*
 import com.vtop.ui.screens.sub.*
 import com.vtop.ui.theme.*
 import com.vtop.utils.*
-import com.vtop.config.CapabilitiesProvider
-import com.vtop.logic.OutingParser
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -130,7 +129,6 @@ class MainActivity : FragmentActivity() {
         }
 
         FirebaseApp.initializeApp(this)
-        val vaultPrefs = getSharedPreferences("VTOP_VAULT", MODE_PRIVATE)
 
         val currentAppVersion = try {
             packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
@@ -176,18 +174,25 @@ class MainActivity : FragmentActivity() {
             if (autoSyncInterval > 0) {
                 val syncRequest = PeriodicWorkRequestBuilder<VtopSyncWorker>(
                     autoSyncInterval.toLong(), TimeUnit.HOURS
-                ).build()
-                WorkManager.getInstance(this).enqueueUniquePeriodicWork("VTOP_BACKGROUND_SYNC", ExistingPeriodicWorkPolicy.KEEP, syncRequest)
+                )
+                    .setInputData(workDataOf(SyncManager.KEY_TRIGGER_TAG to SyncManager.TAG_BG))
+                    .addTag("VTOP_SYNC")
+                    .addTag(SyncManager.TAG_BG)
+                    .build()
+                WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+                    SyncManager.PERIODIC_SYNC_WORK_NAME,
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    syncRequest
+                )
             } else {
-                WorkManager.getInstance(this).cancelUniqueWork("VTOP_BACKGROUND_SYNC")
+                WorkManager.getInstance(this).cancelUniqueWork(SyncManager.PERIODIC_SYNC_WORK_NAME)
             }
-            val testAttendanceWorker = OneTimeWorkRequestBuilder<VtopSyncWorker>().build()
-            WorkManager.getInstance(this).enqueue(testAttendanceWorker)
+            SyncManager.enqueueSync(this, triggerTag = SyncManager.TAG_BG)
         } else {
-            WorkManager.getInstance(this).cancelUniqueWork("VTOP_BACKGROUND_SYNC")
+            WorkManager.getInstance(this).cancelUniqueWork(SyncManager.PERIODIC_SYNC_WORK_NAME)
         }
+
         lifecycleScope.launch(Dispatchers.IO) {
-            // Silently wipe any leftover outpass PDFs from the cache
             cacheDir.listFiles { file -> file.extension == "pdf" }?.forEach { it.delete() }
 
             AppRepositories.loadAll(this@MainActivity)
@@ -217,7 +222,7 @@ class MainActivity : FragmentActivity() {
                                     resolver.cancel()
                                     AppState.pendingOtpDeferred = null
                                     NotificationHelper.dismissNotification(this@MainActivity, NotificationHelper.OTP_NOTIFICATION_ID)
-                                    SyncManager.cancelActiveSync()
+                                    SyncManager.cancelActiveSync(this@MainActivity)
                                 }
                             }
                         }
@@ -274,9 +279,14 @@ class MainActivity : FragmentActivity() {
             val triggerInitialSync = remember { intent.getBooleanExtra("TRIGGER_INITIAL_SYNC", false) }
 
             LaunchedEffect(triggerInitialSync) {
-                if (triggerInitialSync && !SyncManager.isSyncing.value) {
+                if (triggerInitialSync) {
                     intent.putExtra("TRIGGER_INITIAL_SYNC", false)
-                    SyncManager.performSync(this@MainActivity, "PROFILE", false)
+                    SyncManager.enqueueSync(
+                        context = this@MainActivity,
+                        triggerTag = SyncManager.TAG_INIT,
+                        priorityTab = "PROFILE",
+                        forceNewSession = false
+                    )
                 }
             }
 
@@ -298,7 +308,12 @@ class MainActivity : FragmentActivity() {
                                         navController = navController,
                                         initialShortcutAction = shortcutAction,
                                         onSyncClick = { activeTab, forceNewSession ->
-                                            lifecycleScope.launch { SyncManager.performSync(this@MainActivity, activeTab, forceNewSession) }
+                                            SyncManager.enqueueSync(
+                                                context = this@MainActivity,
+                                                triggerTag = SyncManager.TAG_MANUAL,
+                                                priorityTab = activeTab,
+                                                forceNewSession = forceNewSession
+                                            )
                                         },
                                         onLogoutClick = {
                                             SharedVaultBridge.putBoolean(this@MainActivity, "VTOP_PREFS", "IS_EXPLICITLY_LOGGED_OUT", true)
@@ -473,7 +488,7 @@ class MainActivity : FragmentActivity() {
                                                         withContext(Dispatchers.Main) {
                                                             if (responseMsg == "SUCCESS") {
                                                                 callback.onResult(mapOf("success" to "Weekend Request Submitted!"))
-                                                                lifecycleScope.launch { SyncManager.performSync(this@MainActivity) }
+                                                                SyncManager.enqueueSync(this@MainActivity, triggerTag = SyncManager.TAG_OUTING, priorityTab = "OUTINGS")
                                                             } else if (responseMsg.startsWith("ERROR:")) {
                                                                 callback.onResult(mapOf("error" to responseMsg.substringAfter("ERROR:")))
                                                             } else {
@@ -499,7 +514,7 @@ class MainActivity : FragmentActivity() {
                                                         withContext(Dispatchers.Main) {
                                                             if (responseMsg == "SUCCESS") {
                                                                 callback.onResult(mapOf("success" to "General Leave Submitted!"))
-                                                                lifecycleScope.launch { SyncManager.performSync(this@MainActivity) }
+                                                                SyncManager.enqueueSync(this@MainActivity, triggerTag = SyncManager.TAG_OUTING, priorityTab = "OUTINGS")
                                                             } else if (responseMsg.startsWith("ERROR:")) {
                                                                 callback.onResult(mapOf("error" to responseMsg.substringAfter("ERROR:")))
                                                             } else {
@@ -525,7 +540,7 @@ class MainActivity : FragmentActivity() {
                                                         withContext(Dispatchers.Main) {
                                                             if (responseMsg == "SUCCESS") {
                                                                 callback.onResult(mapOf("success" to "Vacation Request Submitted!"))
-                                                                lifecycleScope.launch { SyncManager.performSync(this@MainActivity) }
+                                                                SyncManager.enqueueSync(this@MainActivity, triggerTag = SyncManager.TAG_OUTING, priorityTab = "OUTINGS")
                                                             } else if (responseMsg.startsWith("ERROR:")) {
                                                                 callback.onResult(mapOf("error" to responseMsg.substringAfter("ERROR:")))
                                                             } else {
@@ -537,6 +552,7 @@ class MainActivity : FragmentActivity() {
                                                     }
                                                 }
                                             }
+
                                             override fun onDelete(id: String, type: String) {
                                                 lifecycleScope.launch(Dispatchers.IO) {
                                                     try {
@@ -551,7 +567,7 @@ class MainActivity : FragmentActivity() {
                                                             if (resultMsg.startsWith("SUCCESS")) {
                                                                 val msg = resultMsg.substringAfter(":", "Leave Cancelled!").ifBlank { "Leave Cancelled!" }
                                                                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
-                                                                lifecycleScope.launch { SyncManager.performSync(this@MainActivity) }
+                                                                SyncManager.enqueueSync(this@MainActivity, triggerTag = SyncManager.TAG_OUTING, priorityTab = "OUTINGS")
                                                             } else {
                                                                 val err = resultMsg.substringAfter(":", "Failed to cancel request.")
                                                                 Toast.makeText(this@MainActivity, err, Toast.LENGTH_LONG).show()
@@ -708,7 +724,7 @@ fun VtopSplashScreen() {
                     .background(MaterialTheme.colorScheme.surface, CircleShape)
                     .border(2.dp, AppColors.glassBorder, CircleShape),
                 contentAlignment = Alignment.Center
-            ) {Text(text = "V", fontSize = 40.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.primary)}
+            ) { Text(text = "V", fontSize = 40.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.primary) }
             Spacer(modifier = Modifier.height(24.dp))
             Text(text = "VTOP", color = MaterialTheme.colorScheme.onBackground, fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp)
             Spacer(modifier = Modifier.height(32.dp))
