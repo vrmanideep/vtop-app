@@ -34,7 +34,7 @@ android {
         minSdk = 24
         targetSdk = 36
         val baseVersionCode = 13
-        val baseVersionName = "1.2.7"
+        val baseVersionName = "1.2.8"
         val ciVersionCode = (project.findProperty("nightlyVersionCode") as? String)?.toIntOrNull()
         val ciVersionSuffix = (project.findProperty("versionSuffix") as? String).orEmpty()
 
