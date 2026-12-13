@@ -574,12 +574,9 @@ object SyncManager {
             val gradesHtml = client.fetchGradesRawHtml(semId, null)
             val historyHtml = client.fetchHistoryRawHtml(null)
 
-            val parsedSemMaps = client.parseSemestersFromHtml(marksHtml)
-                .ifEmpty { client.parseSemestersFromHtml(gradesHtml) }
-                .ifEmpty { client.fetchSemesters() }
-
-            if (parsedSemMaps.isNotEmpty()) {
-                val mappedOptions = parsedSemMaps.map { map ->
+            val registeredSemMaps = client.fetchSemesters()
+            if (registeredSemMaps.isNotEmpty()) {
+                val mappedOptions = registeredSemMaps.map { map ->
                     com.vtop.models.SemesterOption(id = map["id"] ?: "", name = map["name"] ?: "")
                 }
                 Vault.saveSemesterOptions(context, mappedOptions)

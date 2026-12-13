@@ -752,13 +752,12 @@ public class VtopClient {
     public List< Map<String, String> > parseSemestersFromHtml(String html) {
         List< Map<String, String> > semesterList = new ArrayList<>();
         if (html == null || html.isEmpty()) return semesterList;
-        Matcher m = Pattern.compile("<option\\s+value=\"([^\"]+)\"[^>]*>([^<]+)</option>").matcher(html);
-        while (m.find()) {
-            String rawId = m.group(1);
-            String rawName = m.group(2);
-            if (rawId != null && rawName != null) {
-                String id = rawId.trim();
-                String name = rawName.trim();
+        try {
+            Document doc = Jsoup.parse(html);
+            Elements options = doc.select("select#semesterSubId option");
+            for (Element opt : options) {
+                String id = opt.attr("value").trim();
+                String name = opt.text().trim();
                 if (!id.isEmpty() && !name.toLowerCase(Locale.ENGLISH).contains("choose")) {
                     Map<String, String> map = new HashMap<>();
                     map.put("id", id);
@@ -766,6 +765,8 @@ public class VtopClient {
                     semesterList.add(map);
                 }
             }
+        } catch (Exception e) {
+            Log.e(TAG, "parseSemestersFromHtml exception", e);
         }
         return semesterList;
     }
