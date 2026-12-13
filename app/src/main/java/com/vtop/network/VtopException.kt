@@ -6,6 +6,8 @@ open class VtopException(message: String) : Exception(message) {
     class LoginOtpRequired(msg: String = "OTP required for login.") : VtopException(msg)
     class LoginOtpIncorrect(msg: String = "OTP is incorrect or expired.") : VtopException(msg)
     class SessionExpired(msg: String = "Session expired or network timeout.") : VtopException(msg)
+    class NetworkError(msg: String = "Network connection failed.") : VtopException(msg)
+    class ServerError(msg: String = "VTOP server error.") : VtopException(msg)
     class CaptchaFailed(msg: String = "Captcha verification failed.") : VtopException(msg)
     class WafBlocked(msg: String = "Session blocked by VTOP Firewall.") : VtopException(msg)
 }

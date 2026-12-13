@@ -35,6 +35,23 @@ data class ReleaseLog(
 
 val releaseHistory = listOf(
     ReleaseLog(
+        version = "Version 1.2.8",
+        tag = "v1.2.8",
+        date = "13 Dec 2026",
+        features = listOf(
+            "Added Academic Calendar synchronization with semester selection, monthly schedule parsing, and offline semester caching.",
+            "Added \"Not Posted\" rows and a filter chip in Attendance Full History by cross-referencing timetable slots and academic calendar schedules without affecting attendance percentages or skip budgets.",
+            "Upgraded the Telemetry viewer with live auto-tailing for active sessions, paired request/response inspection with copy actions, individual session deletion, newest-first sorting, and detailed HTTP exception/cause logging.",
+            "Enhanced Admin Timetables with a live VTOP WebView preview, direct PNG export, periodic auto-refresh automation with live logs, a year-grouped semester picker, and a collapsible header.",
+            "Moved Release Notes directly into the Profile System section and cut sync latency with a 7-day cache gate and parallel API pagination for faculty data."
+        ),
+        fixes = listOf(
+            "Routed all manual, background, initial, exam, and outing syncs through VtopSyncWorker with serialized execution, synchronized auto-login, silent recovery from transient 404 login redirects, and cleaner marks syncing.",
+            "Preserved Telemetry model serialization under R8 release minification, flushed initial session events immediately, and guarded the Telemetry viewer against legacy minified session logs.",
+            "Fixed false Gmail OTP triggers and login origin headers."
+        )
+    ),
+    ReleaseLog(
         version = "Version 1.2.7",
         tag = "v1.2.7",
         date = "08 Dec 2026",

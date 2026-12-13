@@ -50,10 +50,8 @@ import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.Filter
 import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.Lucide
-import com.vtop.telemetry.Telemetry
 import com.vtop.telemetry.model.TelemetryEvent
 import com.vtop.telemetry.model.TelemetryModule
-import com.vtop.telemetry.model.TelemetryStatus
 import com.vtop.telemetry.viewer.TelemetryFilter
 import com.vtop.telemetry.viewer.TelemetrySessionInfo
 import com.vtop.telemetry.viewer.TelemetryViewModel
@@ -276,7 +274,6 @@ fun TelemetryScreen(
     var activeModule by remember { mutableStateOf<TelemetryModule?>(null) }
     var activeSeverityFilter by remember { mutableStateOf(QuickSeverityFilter.ALL) }
     var selectedViewTab by remember { mutableIntStateOf(0) }
-    var diagRefreshTick by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         vm.refreshSessions()
@@ -290,7 +287,6 @@ fun TelemetryScreen(
         if (sessionId == null) {
             while (true) {
                 delay(1000L)
-                diagRefreshTick++
                 vm.refreshSessions()
             }
         } else {
@@ -400,7 +396,6 @@ fun TelemetryScreen(
                     }
 
                     IconButton(onClick = {
-                        diagRefreshTick++
                         vm.refreshSessions()
                         selectedSession?.let { vm.openSession(it) }
                     }) {
@@ -474,18 +469,11 @@ fun TelemetryScreen(
             }
 
             if (statistics == null) {
-                val diagDir = remember(diagRefreshTick) { File(context.filesDir, "telemetry") }
-                val rawFiles = remember(diagRefreshTick) { diagDir.listFiles()?.toList().orEmpty() }
-                val isEnabledNow = remember(diagRefreshTick) { Telemetry.isEnabled() }
-
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     if (sessions.isNotEmpty()) {
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     } else {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(
                                 imageVector = Lucide.Activity,
                                 contentDescription = null,
@@ -499,43 +487,12 @@ fun TelemetryScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "enabled=$isEnabledNow · files=${rawFiles.size} · pkg=${context.packageName}",
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                textAlign = TextAlign.Center
+                                text = "Enable Developer Debug Logs in Settings to record",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                             )
-                            if (rawFiles.isNotEmpty()) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = rawFiles.joinToString("\n") { "${it.name} (${it.length()}B)" },
-                                    fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                            Spacer(Modifier.height(16.dp))
-                            Button(
-                                onClick = {
-                                    Telemetry.init(context)
-                                    Telemetry.setEnabled(true, context)
-                                    Telemetry.log(
-                                        level = TelemetryStatus.INFO,
-                                        tag = "TELEMETRY",
-                                        message = "Manual test session initialized",
-                                        module = TelemetryModule.TELEMETRY
-                                    )
-                                    Telemetry.flush()
-                                    diagRefreshTick++
-                                    vm.refreshSessions()
-                                },
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text("Initialize & Record Test Event", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
                         }
                     }
                 }

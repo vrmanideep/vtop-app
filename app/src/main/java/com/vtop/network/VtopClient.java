@@ -321,6 +321,25 @@ public class VtopClient {
         return cleaned.length() <= 2048 ? cleaned : cleaned.substring(0, 2048) + "...";
     }
 
+    private static String describeNetworkException(Throwable e) {
+        if (e == null) return "Unknown network error";
+        String type = e.getClass().getSimpleName();
+        String msg = e.getMessage();
+        String summary = (msg != null && !msg.trim().isEmpty()) ? (type + ": " + msg.trim()) : type;
+        Throwable cause = e.getCause();
+        if (cause != null && cause != e) {
+            String causeType = cause.getClass().getSimpleName();
+            String causeMsg = cause.getMessage();
+            String causeSummary = (causeMsg != null && !causeMsg.trim().isEmpty())
+                    ? (causeType + ": " + causeMsg.trim())
+                    : causeType;
+            if (!summary.contains(causeSummary)) {
+                summary += " (" + causeSummary + ")";
+            }
+        }
+        return summary;
+    }
+
     private static void ensureParentDir(File file) {
         File parent = file.getParentFile();
         if (parent != null && !parent.exists()) {
@@ -352,7 +371,7 @@ public class VtopClient {
                 loginRedirectHtml = body;
             } catch (Exception e) {
                 Log.e(TAG, "[AUTH] Network error during autoLogin GET /vtop/content", e);
-                throw new VtopException.SessionExpired("Network error.");
+                throw new VtopException.SessionExpired("Network error: " + describeNetworkException(e));
             }
             return performLogin(context, listener, loginRedirectHtml);
         }
@@ -1575,14 +1594,21 @@ public class VtopClient {
                     return response;
                 } catch (Exception e) {
                     long duration = SystemClock.elapsedRealtime() - start;
-                    Log.e(TAG, "[HTTP] <-- ERR " + request.method() + " " + request.url().encodedPath() + " (" + duration + "ms): " + e.getMessage());
+                    String detail = describeNetworkException(e);
+                    Log.e(TAG, "[HTTP] <-- ERR " + request.method() + " " + request.url().encodedPath() + " (" + duration + "ms): " + detail);
                     if (Telemetry.INSTANCE.isEnabled()) {
                         Map<String, Object> meta = new HashMap<>();
                         meta.put("method", request.method());
                         meta.put("url", request.url().toString());
                         meta.put("durationMs", duration);
                         meta.put("exception", e.getClass().getSimpleName());
-                        Telemetry.INSTANCE.log(TelemetryStatus.ERROR, "HTTP", e.getClass().getSimpleName(), TelemetryModule.NETWORK, meta);
+                        if (e.getMessage() != null && !e.getMessage().trim().isEmpty()) {
+                            meta.put("errorMessage", e.getMessage().trim());
+                        }
+                        if (e.getCause() != null && e.getCause() != e) {
+                            meta.put("cause", describeNetworkException(e.getCause()));
+                        }
+                        Telemetry.INSTANCE.log(TelemetryStatus.ERROR, "HTTP", "<-- ERR " + request.method() + " " + request.url().encodedPath() + " (" + detail + ")", TelemetryModule.NETWORK, meta);
                     }
                     throw e;
                 }

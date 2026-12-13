@@ -154,6 +154,13 @@ class TelemetryViewModel(
             _selectedSession.value
                 ?: return
 
+        deleteSession(session)
+    }
+
+    fun deleteSession(session: TelemetrySessionInfo) {
+
+        val wasSelected = _selectedSession.value?.sessionId == session.sessionId
+
         viewModelScope.launch {
 
             withContext(Dispatchers.IO) {
@@ -161,13 +168,12 @@ class TelemetryViewModel(
                 repository.deleteSession(session)
             }
 
-            _selectedSession.value = null
-
-            _events.value = emptyList()
-
-            _filteredEvents.value = emptyList()
-
-            _statistics.value = null
+            if (wasSelected) {
+                _selectedSession.value = null
+                _events.value = emptyList()
+                _filteredEvents.value = emptyList()
+                _statistics.value = null
+            }
 
             refreshSessions()
         }
@@ -193,6 +199,4 @@ class TelemetryViewModel(
             refreshSessions()
         }
     }
-
-    fun deleteSession(session: com.vtop.telemetry.viewer.TelemetrySessionInfo) {}
 }
