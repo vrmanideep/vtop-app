@@ -24,13 +24,14 @@ import androidx.glance.appwidget.updateAll
 import androidx.glance.color.ColorProvider
 import androidx.glance.layout.*
 import androidx.glance.text.*
-import com.vtop.sync.CalendarSync
 import com.vtop.core.CourseReminder
 import com.vtop.core.ReminderManager
 import com.vtop.core.SemesterRepository
+import com.vtop.models.AttendanceModel
+import com.vtop.models.ExamScheduleModel
+import com.vtop.sync.CalendarSync
 import com.vtop.ui.screens.main.ProcessedCourse
 import com.vtop.ui.screens.main.processAndMergeCourses
-import com.vtop.models.ExamScheduleModel
 import com.vtop.utils.Vault
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
@@ -38,6 +39,8 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.floor
 
 class NextClassWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = NextClassWidget()
@@ -57,6 +60,83 @@ class NextClassWidgetReceiver : GlanceAppWidgetReceiver() {
 }
 
 private fun Any?.toSafeString(): String = this?.toString() ?: ""
+
+private data class WidgetAttendanceBadge(
+    val percentageText: String,
+    val statusText: String,
+    val isSafe: Boolean,
+    val isBorderline: Boolean
+)
+
+private fun isSameComponentGroup(a: String?, b: String?): Boolean {
+    if (a.equals(b, ignoreCase = true)) return true
+    val aUpper = a.orEmpty().uppercase(Locale.ENGLISH)
+    val bUpper = b.orEmpty().uppercase(Locale.ENGLISH)
+    val aLab = aUpper.contains("L") || aUpper.contains("P")
+    val bLab = bUpper.contains("L") || bUpper.contains("P")
+    return aLab == bLab
+}
+
+private fun resolveAttendanceBadge(
+    course: ProcessedCourse,
+    attendanceList: List<AttendanceModel>
+): WidgetAttendanceBadge? {
+    if (attendanceList.isEmpty()) return null
+
+    val normClassId = course.classId.trim()
+    val normCode = course.courseCode.trim()
+
+    val matched = attendanceList.firstOrNull {
+        normClassId.isNotEmpty() && normClassId != "N/A" && it.classId.trim().equals(normClassId, ignoreCase = true)
+    } ?: attendanceList.firstOrNull {
+        it.courseCode.trim().equals(normCode, ignoreCase = true) && isSameComponentGroup(it.courseType, course.courseType)
+    } ?: attendanceList.firstOrNull {
+        it.courseCode.trim().equals(normCode, ignoreCase = true)
+    } ?: return null
+
+    val attended = matched.attendedClasses.trim().toDoubleOrNull()
+    val total = matched.totalClasses.trim().toDoubleOrNull()
+    val rawPct = matched.attendancePercentage.replace("%", "").trim().toDoubleOrNull()
+
+    val pct: Double = when {
+        attended != null && total != null && total > 0.0 -> (attended / total) * 100.0
+        rawPct != null -> rawPct
+        else -> return null
+    }
+
+    val pctFormatted = if (pct % 1.0 == 0.0) {
+        "${pct.toInt()}%"
+    } else {
+        String.format(Locale.US, "%.1f%%", pct)
+    }
+
+    if (attended != null && total != null && total > 0.0) {
+        return if (pct >= 75.0) {
+            val safeSkips = floor((attended / 0.75) - total).toInt().coerceAtLeast(0)
+            WidgetAttendanceBadge(
+                percentageText = pctFormatted,
+                statusText = if (safeSkips > 0) "Skip $safeSkips" else "Skip 0",
+                isSafe = true,
+                isBorderline = safeSkips == 0
+            )
+        } else {
+            val needed = ceil((3.0 * total) - (4.0 * attended)).toInt().coerceAtLeast(1)
+            WidgetAttendanceBadge(
+                percentageText = pctFormatted,
+                statusText = "Attend $needed",
+                isSafe = false,
+                isBorderline = false
+            )
+        }
+    }
+
+    return WidgetAttendanceBadge(
+        percentageText = pctFormatted,
+        statusText = if (pct >= 75.0) "Safe" else "Low",
+        isSafe = pct >= 75.0,
+        isBorderline = pct in 75.0..77.0
+    )
+}
 
 class NextClassWidget : GlanceAppWidget() {
 
@@ -130,6 +210,7 @@ class NextClassWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         try {
             val timetable = Vault.getTimetable(context)
+            val attendanceList = Vault.getAttendance(context)
             val exams: List<ExamScheduleModel> = Vault.getExamSchedule(context)
             val reminders = ReminderManager.loadReminders(context)
 
@@ -296,7 +377,6 @@ class NextClassWidget : GlanceAppWidget() {
             val nextAlarm = eventTimes.filter { it > now }.minOrNull() ?: midnightCal.timeInMillis
             scheduleSmartAlarm(context, nextAlarm)
 
-            // Immutable local variables to guarantee smart casting for Glance
             val displayExam = finalExam
             val displayCourse = finalCourse
 
@@ -307,7 +387,6 @@ class NextClassWidget : GlanceAppWidget() {
                 }
 
                 val widgetBg = ColorProvider(day = Color(0xFFF4F4F5), night = Color(0xFF141414))
-                // Fixed the missing alpha channel in 0xFF131414
                 val borderColor = ColorProvider(day = Color(0xFF000000), night = Color(0xFF131414))
 
                 Box(
@@ -331,7 +410,8 @@ class NextClassWidget : GlanceAppWidget() {
                             displayExam != null -> ExamWidgetContent(context, displayExam, secondExam)
                             displayCourse != null -> {
                                 val activeReminder = reminders.find { it.classId == displayCourse.classId }
-                                ClassWidgetContent(context, displayCourse, activeReminder)
+                                val attendanceBadge = resolveAttendanceBadge(displayCourse, attendanceList)
+                                ClassWidgetContent(context, displayCourse, activeReminder, attendanceBadge)
                             }
                             todayHoliday != null && !todayHoliday.lowercase(Locale.getDefault()).contains("exam") -> HolidayWidgetContent(todayHoliday)
                             todayExams.isNotEmpty() -> EmptyWidgetContent("No more exams today")
@@ -352,8 +432,6 @@ class NextClassWidget : GlanceAppWidget() {
     @Composable
     private fun HolidayWidgetContent(holidayName: String) {
         val textPrimary = ColorProvider(day = Color(0xFF18181B), night = Color(0xFFFFFFFF))
-
-        // Extracts whatever is inside the parentheses. If no parentheses exist, falls back to the original string.
         val cleanedName = Regex("\\((.*?)\\)").find(holidayName)?.groupValues?.get(1) ?: holidayName
 
         Column(
@@ -425,9 +503,28 @@ class NextClassWidget : GlanceAppWidget() {
     }
 
     @Composable
-    private fun ClassWidgetContent(context: Context, course: ProcessedCourse, reminder: CourseReminder?) {
+    private fun ClassWidgetContent(
+        context: Context,
+        course: ProcessedCourse,
+        reminder: CourseReminder?,
+        attendanceBadge: WidgetAttendanceBadge?
+    ) {
         val textPrimary = ColorProvider(day = Color(0xFF18181B), night = Color(0xFFFFFFFF))
         val textSecondary = ColorProvider(day = Color(0xFF71717A), night = Color(0xFFA1A1AA))
+
+        val attBg = when {
+            attendanceBadge == null -> ColorProvider(day = Color.Transparent, night = Color.Transparent)
+            !attendanceBadge.isSafe -> ColorProvider(day = Color(0xFFFEE2E2), night = Color(0xFF450A0A))
+            attendanceBadge.isBorderline -> ColorProvider(day = Color(0xFFFEF3C7), night = Color(0xFF451A03))
+            else -> ColorProvider(day = Color(0xFFDCFCE7), night = Color(0xFF052E16))
+        }
+
+        val attTextColor = when {
+            attendanceBadge == null -> ColorProvider(day = Color.Transparent, night = Color.Transparent)
+            !attendanceBadge.isSafe -> ColorProvider(day = Color(0xFFDC2626), night = Color(0xFFF87171))
+            attendanceBadge.isBorderline -> ColorProvider(day = Color(0xFFD97706), night = Color(0xFFFBBF24))
+            else -> ColorProvider(day = Color(0xFF16A34A), night = Color(0xFF4ADE80))
+        }
 
         val remBg = when {
             reminder == null -> ColorProvider(day = Color.Transparent, night = Color.Transparent)
@@ -449,7 +546,7 @@ class NextClassWidget : GlanceAppWidget() {
             try {
                 val parsed = sdfFullDate.parse(reminder.date)
                 if (parsed != null) SimpleDateFormat("d/M", Locale.ENGLISH).format(parsed) else reminder.date
-            } catch(_: Exception) { reminder.date }
+            } catch (_: Exception) { reminder.date }
         } else "today"
 
         val parsedTimes = parseTimeRangeToMillis(course.mergedTimeSlot)
@@ -462,38 +559,83 @@ class NextClassWidget : GlanceAppWidget() {
         ) {
             Column(modifier = GlanceModifier.fillMaxWidth()) {
                 if (isOngoing) {
-                    Text("Ongoing Class", style = TextStyle(color = ColorProvider(day = Color(0xFF4ADE80), night = Color(0xFF4ADE80)), fontSize = 12.sp, fontWeight = FontWeight.Bold))
-                    Text(text = "Ends at ${formatDisplayTime(context, course.mergedTimeSlot, getEnd = true)}", style = TextStyle(color = textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold))
-                } else {
-                    Text("Upcoming Class", style = TextStyle(color = ColorProvider(day = Color(
-                        0xFF4CAF50
-                    ), night = Color(
-                        0xFF4CAF50
+                    Text(
+                        text = "Ongoing Class",
+                        style = TextStyle(color = ColorProvider(day = Color(0xFF4ADE80), night = Color(0xFF4ADE80)), fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                        maxLines = 1
                     )
-                    ), fontSize = 12.sp, fontWeight = FontWeight.Bold))
-                    Text(text = "Starts at ${formatDisplayTime(context, course.mergedTimeSlot)}", style = TextStyle(color = textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold))
+                    Text(
+                        text = "Ends at ${formatDisplayTime(context, course.mergedTimeSlot, getEnd = true)}",
+                        style = TextStyle(color = textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold),
+                        maxLines = 1
+                    )
+                } else {
+                    Text(
+                        text = "Upcoming Class",
+                        style = TextStyle(color = ColorProvider(day = Color(0xFF4CAF50), night = Color(0xFF4CAF50)), fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "Starts at ${formatDisplayTime(context, course.mergedTimeSlot)}",
+                        style = TextStyle(color = textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold),
+                        maxLines = 1
+                    )
                 }
             }
 
             Spacer(modifier = GlanceModifier.defaultWeight())
 
             Column(modifier = GlanceModifier.fillMaxWidth()) {
-                Text(text = course.courseCode.toSafeString(), style = TextStyle(color = textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold))
-                Text(text = course.courseName.toSafeString(), style = TextStyle(color = textSecondary, fontSize = 12.sp), maxLines = 1)
+                Text(
+                    text = course.courseCode.toSafeString(),
+                    style = TextStyle(color = textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                    maxLines = 1
+                )
+                Text(
+                    text = course.courseName.toSafeString(),
+                    style = TextStyle(color = textSecondary, fontSize = 12.sp),
+                    maxLines = 1
+                )
             }
 
             Spacer(modifier = GlanceModifier.defaultWeight())
 
             Column(modifier = GlanceModifier.fillMaxWidth()) {
-                Text(text = "Venue: ${course.venue.toSafeString()}", style = TextStyle(color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold))
-                Spacer(modifier = GlanceModifier.height(2.dp))
-                Text(text = "Slot: ${course.mergedSlot.toSafeString()}", style = TextStyle(color = textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold))
+                Text(
+                    text = "Venue: ${course.venue.toSafeString()}",
+                    style = TextStyle(color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                    maxLines = 1
+                )
+
+                if (attendanceBadge != null) {
+                    Spacer(modifier = GlanceModifier.height(3.dp))
+                    Box(
+                        modifier = GlanceModifier
+                            .background(attBg)
+                            .cornerRadius(6.dp)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "${attendanceBadge.percentageText} · ${attendanceBadge.statusText}",
+                            style = TextStyle(color = attTextColor, fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                Spacer(modifier = GlanceModifier.height(3.dp))
+                Text(
+                    text = "Slot: ${course.mergedSlot.toSafeString()}",
+                    style = TextStyle(color = textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                    maxLines = 1
+                )
 
                 if (reminder != null) {
-                    Spacer(modifier = GlanceModifier.height(6.dp))
+                    Spacer(modifier = GlanceModifier.height(4.dp))
                     Text(
                         text = " • ${reminder.type} " + (if (displayDate == "today") "today" else "on $displayDate") + " ",
                         style = TextStyle(color = remText, fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                        maxLines = 1,
                         modifier = GlanceModifier.background(remBg).cornerRadius(4.dp).padding(4.dp)
                     )
                 }
@@ -529,6 +671,7 @@ class NextClassWidget : GlanceAppWidget() {
             )
         }
     }
+
     @Composable
     private fun EmptyWidgetContent(message: String) {
         val textPrimary = ColorProvider(day = Color(0xFF18181B), night = Color(0xFFFFFFFF))
