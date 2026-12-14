@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -46,8 +48,12 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.composables.icons.lucide.Activity
+import com.composables.icons.lucide.Archive
 import com.composables.icons.lucide.ChevronDown
+import com.composables.icons.lucide.Download
+import com.composables.icons.lucide.FileText
 import com.composables.icons.lucide.Filter
+import com.composables.icons.lucide.FolderUp
 import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.Lucide
 import com.vtop.telemetry.model.TelemetryEvent
@@ -247,6 +253,25 @@ private fun copyToClipboard(context: Context, label: String, text: String) {
     Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
 }
 
+private fun shareZipFile(context: Context, zipFile: File, subject: String) {
+    try {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.provider",
+            zipFile
+        )
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/zip"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(shareIntent, "Export Telemetry ZIP"))
+    } catch (_: Exception) {
+        Toast.makeText(context, "Unable to share ZIP archive.", Toast.LENGTH_SHORT).show()
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Suppress("SENSELESS_COMPARISON")
 @Composable
@@ -265,15 +290,41 @@ fun TelemetryScreen(
     val selectedSession by vm.selectedSession.collectAsState()
     val statistics by vm.statistics.collectAsState()
     val events by vm.filteredEvents.collectAsState()
+    val isBusy by vm.isBusy.collectAsState()
 
     var showSessionSheet by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
+    var showExportMenu by remember { mutableStateOf(false) }
+    var showDeleteAllDialog by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var selectedEvent by remember { mutableStateOf<TelemetryEvent?>(null) }
     var selectedPairedCall by remember { mutableStateOf<PairedHttpCall?>(null) }
     var activeModule by remember { mutableStateOf<TelemetryModule?>(null) }
     var activeSeverityFilter by remember { mutableStateOf(QuickSeverityFilter.ALL) }
     var selectedViewTab by remember { mutableIntStateOf(0) }
+
+    val importArchiveLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocument()
+            ) { uri ->
+        if (uri != null) {
+            vm.importArchive(uri) { result ->
+                val importedCount = result.importedSessions.size
+                val skippedCount = result.skippedFiles
+                if (importedCount > 0) {
+                    val baseMsg = if (importedCount == 1) {
+                        "Imported ${result.importedSessions.first().sessionId}"
+                    } else {
+                        "Imported $importedCount telemetry sessions"
+                    }
+                    val fullMsg = if (skippedCount > 0) "$baseMsg ($skippedCount skipped)" else baseMsg
+                    Toast.makeText(context, fullMsg, Toast.LENGTH_SHORT).show()
+                    showSessionSheet = false
+                } else {
+                    Toast.makeText(context, "No valid telemetry logs found in selected file.", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         vm.refreshSessions()
@@ -283,14 +334,15 @@ fun TelemetryScreen(
         runCatching { eventsListState.scrollToItem(0) }
         runCatching { httpListState.scrollToItem(0) }
 
-        val sessionId = selectedSession?.sessionId
+        val current = selectedSession
+        val sessionId = current?.sessionId
         if (sessionId == null) {
             while (true) {
                 delay(1000L)
                 vm.refreshSessions()
             }
-        } else {
-            val logFile = File(context.filesDir, "telemetry/$sessionId.jsonl")
+        } else if (!vm.isImportedSession(current)) {
+            val logFile = current.file
             var lastLength = -1L
             while (true) {
                 if (logFile.exists()) {
@@ -298,10 +350,8 @@ fun TelemetryScreen(
                     if (currentLength != lastLength) {
                         lastLength = currentLength
                         vm.refreshSessions()
-                        val latestInfo = vm.sessions.value.find { it.sessionId == sessionId } ?: selectedSession
-                        if (latestInfo != null) {
-                            vm.openSession(latestInfo)
-                        }
+                        val latestInfo = vm.sessions.value.find { it.sessionId == sessionId } ?: current
+                        vm.openSession(latestInfo)
                     }
                 }
                 delay(1000L)
@@ -311,7 +361,7 @@ fun TelemetryScreen(
 
     val activeSessionHeader = remember(selectedSession, sessions) {
         selectedSession?.let { current ->
-            sessions.find { it.sessionId == current.sessionId } ?: current
+            sessions.find { it.file.absolutePath == current.file.absolutePath } ?: current
         }
     }
 
@@ -366,33 +416,211 @@ fun TelemetryScreen(
                 actions = {
                     IconButton(
                         onClick = {
-                            selectedSession?.let { session ->
-                                try {
-                                    val logFile = File(context.filesDir, "telemetry/${session.sessionId}.jsonl")
-                                    if (logFile.exists()) {
-                                        val uri = FileProvider.getUriForFile(
-                                            context,
-                                            "${context.packageName}.provider",
-                                            logFile
-                                        )
-                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "*/*"
-                                            putExtra(Intent.EXTRA_STREAM, uri)
-                                            putExtra(Intent.EXTRA_SUBJECT, "Telemetry: ${session.sessionId}.jsonl")
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        context.startActivity(Intent.createChooser(shareIntent, "Share Telemetry File"))
-                                    } else {
-                                        Toast.makeText(context, "Log file not found.", Toast.LENGTH_SHORT).show()
-                                    }
-                                } catch (_: Exception) {
-                                    Toast.makeText(context, "Unable to share log file.", Toast.LENGTH_SHORT).show()
-                                }
-                            }
+                            importArchiveLauncher.launch(
+                                arrayOf(
+                                    "application/zip",
+                                    "application/x-zip-compressed",
+                                    "application/octet-stream",
+                                    "text/plain",
+                                    "*/*"
+                                )
+                            )
                         },
-                        enabled = selectedSession != null
+                        enabled = !isBusy
                     ) {
-                        Icon(Icons.Default.Share, contentDescription = "Share Session")
+                        Icon(
+                            imageVector = Lucide.FolderUp,
+                            contentDescription = "Import Archive",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    Box {
+                        IconButton(
+                            onClick = { showExportMenu = true },
+                            enabled = sessions.isNotEmpty() && !isBusy
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = "Export / Share Telemetry")
+                        }
+
+                        DropdownMenu(
+                            expanded = showExportMenu,
+                            onDismissRequest = { showExportMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Lucide.Archive,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = "Share Session ZIP",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                enabled = selectedSession != null,
+                                onClick = {
+                                    showExportMenu = false
+                                    selectedSession?.let { session ->
+                                        vm.exportSessionZip(session, saveToDownloads = false) { res ->
+                                            res.onSuccess { (zipFile, _) ->
+                                                shareZipFile(context, zipFile, "Telemetry ZIP: ${session.sessionId}")
+                                            }.onFailure { err ->
+                                                Toast.makeText(context, err.message ?: "Export failed", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Lucide.Download,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = "Save Session ZIP to Downloads",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                enabled = selectedSession != null,
+                                onClick = {
+                                    showExportMenu = false
+                                    selectedSession?.let { session ->
+                                        vm.exportSessionZip(session, saveToDownloads = true) { res ->
+                                            res.onSuccess { (zipFile, uri) ->
+                                                if (uri != null) {
+                                                    Toast.makeText(context, "Saved ${zipFile.name} to Downloads", Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    Toast.makeText(context, "Unable to save to Downloads", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }.onFailure { err ->
+                                                Toast.makeText(context, err.message ?: "Export failed", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Lucide.Archive,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = "Share All Sessions ZIP (${sessions.size})",
+                                        fontSize = 13.sp
+                                    )
+                                },
+                                enabled = sessions.isNotEmpty(),
+                                onClick = {
+                                    showExportMenu = false
+                                    vm.exportAllSessionsZip(saveToDownloads = false) { res ->
+                                        res.onSuccess { (zipFile, _) ->
+                                            shareZipFile(context, zipFile, "Telemetry Full Archive (${sessions.size} sessions)")
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "Archive export failed", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            )
+
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Lucide.Download,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = "Save All Sessions ZIP to Downloads",
+                                        fontSize = 13.sp
+                                    )
+                                },
+                                enabled = sessions.isNotEmpty(),
+                                onClick = {
+                                    showExportMenu = false
+                                    vm.exportAllSessionsZip(saveToDownloads = true) { res ->
+                                        res.onSuccess { (zipFile, uri) ->
+                                            if (uri != null) {
+                                                Toast.makeText(context, "Saved ${zipFile.name} to Downloads", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, "Unable to save to Downloads", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "Archive export failed", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            )
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Lucide.FileText,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = "Share Raw JSONL",
+                                        fontSize = 13.sp
+                                    )
+                                },
+                                enabled = selectedSession != null,
+                                onClick = {
+                                    showExportMenu = false
+                                    selectedSession?.let { session ->
+                                        try {
+                                            val logFile = session.file
+                                            if (logFile.exists()) {
+                                                val uri = FileProvider.getUriForFile(
+                                                    context,
+                                                    "${context.packageName}.provider",
+                                                    logFile
+                                                )
+                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "*/*"
+                                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                                    putExtra(Intent.EXTRA_SUBJECT, "Telemetry: ${session.sessionId}.jsonl")
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                context.startActivity(Intent.createChooser(shareIntent, "Share Raw JSONL"))
+                                            } else {
+                                                Toast.makeText(context, "Log file not found.", Toast.LENGTH_SHORT).show()
+                                            }
+                                        } catch (_: Exception) {
+                                            Toast.makeText(context, "Unable to share log file.", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            )
+                        }
                     }
 
                     IconButton(onClick = {
@@ -443,14 +671,34 @@ fun TelemetryScreen(
                     modifier = Modifier.size(16.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = activeSessionHeader?.sessionId ?: "No Captured Sessions",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = activeSessionHeader?.sessionId ?: "No Captured Sessions",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (activeSessionHeader != null && vm.isImportedSession(activeSessionHeader)) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = "Imported",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
                     activeSessionHeader?.let { s ->
                         val liveCount = maxOf(s.eventCount, statistics?.totalEvents ?: 0)
                         Text(
@@ -470,29 +718,49 @@ fun TelemetryScreen(
 
             if (statistics == null) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (sessions.isNotEmpty()) {
+                    if (sessions.isNotEmpty() || isBusy) {
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     } else {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Icon(
                                 imageVector = Lucide.Activity,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                                 modifier = Modifier.size(56.dp)
                             )
-                            Spacer(Modifier.height(12.dp))
                             Text(
                                 text = "No Telemetry Session Selected",
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "Enable Developer Debug Logs in Settings to record",
+                                text = "Record debug logs in Settings or import a telemetry archive",
                                 fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                textAlign = TextAlign.Center
                             )
+                            OutlinedButton(
+                                onClick = {
+                                    importArchiveLauncher.launch(
+                                        arrayOf(
+                                            "application/zip",
+                                            "application/x-zip-compressed",
+                                            "application/octet-stream",
+                                            "text/plain",
+                                            "*/*"
+                                        )
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Lucide.FolderUp, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Import ZIP / JSONL Archive", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -900,7 +1168,7 @@ fun TelemetryScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.6f)
+                    .fillMaxHeight(0.65f)
             ) {
                 Row(
                     modifier = Modifier
@@ -909,18 +1177,75 @@ fun TelemetryScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Telemetry Sessions",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Black,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "${sortedSessions.size} total",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Telemetry Sessions",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Black,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "${sortedSessions.size} sessions",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                importArchiveLauncher.launch(
+                                    arrayOf(
+                                        "application/zip",
+                                        "application/x-zip-compressed",
+                                        "application/octet-stream",
+                                        "text/plain",
+                                        "*/*"
+                                    )
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Lucide.FolderUp, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Import", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+
+                        if (sortedSessions.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    vm.exportAllSessionsZip(saveToDownloads = false) { res ->
+                                        res.onSuccess { (zipFile, _) ->
+                                            shareZipFile(context, zipFile, "Telemetry Full Archive (${sortedSessions.size} sessions)")
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "Archive export failed", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Lucide.Archive, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("ZIP All", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            OutlinedButton(
+                                onClick = { showDeleteAllDialog = true },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Delete All", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                 }
 
                 Spacer(Modifier.height(8.dp))
@@ -931,11 +1256,12 @@ fun TelemetryScreen(
                 ) {
                     itemsIndexed(
                         items = sortedSessions,
-                        key = { idx, session -> "${idx}_${session.sessionId}" }
+                        key = { idx, session -> "${idx}_${session.file.absolutePath}" }
                     ) { _, session ->
                         SessionSheetRow(
                             session = session,
-                            isSelected = selectedSession?.sessionId == session.sessionId,
+                            isImported = vm.isImportedSession(session),
+                            isSelected = selectedSession?.file?.absolutePath == session.file.absolutePath,
                             onSelect = {
                                 showSessionSheet = false
                                 vm.openSession(session)
@@ -946,6 +1272,52 @@ fun TelemetryScreen(
                 }
             }
         }
+    }
+
+    if (showDeleteAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAllDialog = false },
+            title = {
+                Text(
+                    text = "Delete All Sessions?",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "This will permanently remove all ${sessions.size} recorded and imported telemetry sessions.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteAllDialog = false
+                        showSessionSheet = false
+                        vm.clearAllSessions { deletedCount ->
+                            Toast.makeText(
+                                context,
+                                "Deleted $deletedCount telemetry ${if (deletedCount == 1) "session" else "sessions"}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Delete All", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAllDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+            containerColor = MaterialTheme.colorScheme.surface
+        )
     }
 
     selectedEvent?.let { event ->
@@ -990,6 +1362,7 @@ private fun TelemetryStatPill(
 @Composable
 private fun SessionSheetRow(
     session: TelemetrySessionInfo,
+    isImported: Boolean,
     isSelected: Boolean,
     onSelect: () -> Unit,
     onDelete: () -> Unit
@@ -1003,14 +1376,34 @@ private fun SessionSheetRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = session.sessionId,
-                fontSize = 14.sp,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = session.sessionId,
+                    fontSize = 14.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (isImported) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = "Imported",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(2.dp))
             Text(
                 text = "${session.eventCount} events · ${session.readableSize} · ${formatTimestampOnly(session.lastModified)}",
