@@ -121,7 +121,6 @@ object CourseAttemptStore {
 
 object MarksParser {
 
-    // Helper to scrape the Semester Dropdown lists
     fun parseSemesters(html: String): List<SemesterOption> {
         val list = mutableListOf<SemesterOption>()
         try {
@@ -143,7 +142,7 @@ object MarksParser {
             val doc = Jsoup.parse(html)
             val rows = doc.select("table.customTable > tbody > tr")
 
-            var i = 1 // Skip header row
+            var i = 1
             while (i < rows.size) {
                 val mainRow = rows[i]
                 if (mainRow.hasClass("tableContent") && mainRow.select("td").size >= 9) {
@@ -156,7 +155,6 @@ object MarksParser {
                     var totalWeightageMark = 0.0
                     var totalWeightagePercent = 0.0
 
-                    // The immediate next row contains the nested details table
                     if (i + 1 < rows.size) {
                         val detailRow = rows[i + 1]
                         val detailCells = detailRow.select("table.customTable-level1 tr.tableContent-level1")
@@ -179,7 +177,7 @@ object MarksParser {
                                 totalWeightageMark += weightageMark
                             }
                         }
-                        i++ // Skip the nested row for the next main loop iteration
+                        i++
                     }
 
                     list.add(CourseMark(courseCode, courseTitle, courseType, details, totalWeightageMark, totalWeightagePercent))
@@ -220,7 +218,6 @@ object MarksParser {
         try {
             val doc = Jsoup.parse(html)
 
-            // 1. Extract CGPA Summary
             val cgpaRow = doc.select("div.box-body.table-responsive tbody tr").first()
             if (cgpaRow != null) {
                 val cells = cgpaRow.select("td")
@@ -233,7 +230,6 @@ object MarksParser {
                 }
             }
 
-            // 2. Extract History Safely + Multi-Attempt Details
             val courseTables = doc.select("table.customTable")
             for (table in courseTables) {
                 if (!table.html().contains("Course Code")) {
@@ -266,7 +262,6 @@ object MarksParser {
                             )
                         )
 
-                        // Parse nested attempts from tr#detailsView_<COURSE_CODE>
                         val detailRow = doc.selectFirst("tr#detailsView_$courseCode")
                         val parsedAttempts = mutableListOf<CourseAttemptRecord>()
                         if (detailRow != null) {
@@ -276,7 +271,6 @@ object MarksParser {
                                 if (subCells.size >= 7) {
                                     val subCredits = subCells[3].text().trim()
                                     val subGrade = subCells[4].text().trim()
-                                    // Skip ETH/ELA sub-rows that have blank credits and "-"/"Y" grades
                                     if (subCredits.isNotEmpty() && subGrade.isNotEmpty() && subGrade != "-") {
                                         parsedAttempts.add(
                                             CourseAttemptRecord(

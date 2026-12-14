@@ -25,6 +25,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -36,8 +37,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -47,7 +48,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.pullrefresh.PullRefreshIndicator
 import androidx.compose.material.pullrefresh.pullRefresh
 import androidx.compose.material.pullrefresh.rememberPullRefreshState
@@ -70,6 +70,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -142,7 +143,7 @@ private data class PlannedCourseEntry(
 
 private data class ReportCourseRow(
     val key: String,
-    val effectiveIndex: Int?, // non-null only for the primary effective row in historyData
+    val effectiveIndex: Int?,
     val defaultIncludedInCgpa: Boolean,
     val item: GradeHistoryItem
 )
@@ -163,6 +164,21 @@ private data class GradeRangeCutoff(
     val hasPolicyNote: Boolean
 )
 
+private enum class HistorySortOption(
+    val label: String,
+    val isSemesterGrouped: Boolean,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector
+) {
+    SEMESTER_DESC("Semester (Newest First)", true, Lucide.CalendarArrowDown),
+    SEMESTER_ASC("Semester (Oldest First)", true, Lucide.CalendarArrowUp),
+    GRADE_DESC("Grade (High to Low)", false, Lucide.ArrowDownWideNarrow),
+    GRADE_ASC("Grade (Low to High)", false, Lucide.ArrowUpNarrowWide),
+    CREDITS_DESC("Credits (High to Low)", false, Lucide.ArrowDown10),
+    CREDITS_ASC("Credits (Low to High)", false, Lucide.ArrowUp01),
+    CODE_ASC("Course Code (A–Z)", false, Lucide.ArrowDownAZ),
+    CODE_DESC("Course Code (Z–A)", false, Lucide.ArrowUpZA)
+}
+
 private fun extractSemesterCourses(
     semId: String,
     semName: String,
@@ -174,17 +190,19 @@ private fun extractSemesterCourses(
     if (regList.isNotEmpty()) {
         return regList
             .groupBy { it.courseCode.trim().uppercase(Locale.ENGLISH) }
-            .filterKeys { !alreadyGradedCodes.contains(it) }
+            .filterKeys { it.isNotEmpty() && !alreadyGradedCodes.contains(it) }
             .values
             .mapIndexed { idx, components ->
                 val first = components.first()
+                val code = first.courseCode.trim()
+                val title = first.courseName.trim().ifBlank { code }
                 val totalCredits = components.sumOf { it.credits }
                 PlannedCourseEntry(
-                    id = "plan_${semId}_${idx}_${first.courseCode}",
+                    id = "plan_${semId}_${idx}_$code",
                     semesterId = semId,
                     semesterName = semName,
-                    courseCode = first.courseCode.trim(),
-                    courseTitle = first.courseName.trim().ifBlank { first.courseCode.trim() },
+                    courseCode = code,
+                    courseTitle = title,
                     credits = totalCredits.takeIf { it > 0.0 } ?: 3.0,
                     grade = "A"
                 )
@@ -230,6 +248,7 @@ private fun buildAllInProgressCourses(
 ): List<PlannedCourseEntry> {
     val alreadyGradedCodes = historyData
         .map { it.courseCode.trim().uppercase(Locale.ENGLISH) }
+        .filter { it.isNotEmpty() }
         .toSet()
 
     val selectedSem = Vault.getSelectedSemester(context)
@@ -249,7 +268,6 @@ private fun buildAllInProgressCourses(
         candidateSemesters.add(SemesterOption(activeSemId, activeSemName))
     }
 
-    // Include any other ungraded semesters (e.g., Fall 2026-27 while active is Winter 2026-27)
     val latestGradedSemId = gradedSemIds.maxOrNull().orEmpty()
     allSemOptions.forEach { opt ->
         val id = opt.id.trim()
@@ -504,6 +522,13 @@ private fun formatVal(v: Double): String {
     }
 }
 
+private fun formatNumStr(raw: String?): String {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return "0"
+    val d = trimmed.toDoubleOrNull() ?: return trimmed
+    return formatVal(d)
+}
+
 private fun cleanMark(value: Any?): String {
     val strVal = value?.toString()?.trim() ?: return "-"
     val d = strVal.toDoubleOrNull() ?: return strVal
@@ -552,7 +577,21 @@ private fun getGradePoints(grade: String): Int {
         "D" -> 6
         "E" -> 5
         "F", "N" -> 0
-        else -> -1 // Ignore "P" or unknown grades for GPA calculation
+        else -> -1
+    }
+}
+
+private fun getGradeRank(grade: String): Int {
+    return when (grade.trim().uppercase(Locale.getDefault())) {
+        "S" -> 10
+        "A" -> 9
+        "B" -> 8
+        "C" -> 7
+        "D" -> 6
+        "E" -> 5
+        "P" -> 4
+        "F", "N", "U" -> 1
+        else -> 0
     }
 }
 
@@ -850,19 +889,20 @@ private suspend fun loadGradeDetailWithCache(
         val prefs = context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
         val semId: String
         val semName: String
+        val examMonth = course.examMonth
         if (!directSemId.isNullOrBlank()) {
             semId = directSemId.trim()
-            semName = directSemName?.trim().orEmpty().ifBlank { course.examMonth }
+            semName = directSemName?.trim().orEmpty().ifBlank { examMonth }
         } else {
             val attemptsMap = CourseAttemptStore.getAll(context)
             val semOptionMap = buildSemesterOptionMap(context, historyData, attemptsMap)
-            val semOption = semOptionMap[course.examMonth.trim()]
+            val semOption = semOptionMap[examMonth.trim()]
             semId = semOption?.id?.trim().orEmpty()
-            semName = semOption?.name?.trim().orEmpty().ifBlank { course.examMonth }
+            semName = semOption?.name?.trim().orEmpty().ifBlank { examMonth }
         }
 
         if (semId.isEmpty()) {
-            return@withContext Result.failure(Exception("Semester ID not found for ${course.examMonth}. Sync once to refresh semesters."))
+            return@withContext Result.failure(Exception("Semester ID not found for $examMonth. Sync once to refresh semesters."))
         }
 
         val normCode = course.courseCode.trim().uppercase(Locale.ENGLISH)
@@ -884,7 +924,6 @@ private suspend fun loadGradeDetailWithCache(
             client.authorizedId = regNo
         }
 
-        // Step 1: Resolve internal courseId (e.g. AM_MAT1011_00210) from doStudentGradeView
         val semMapKey = "GRADE_VIEW_SEM_IDS_$semId"
         var codeToIdMap: Map<String, String> = if (!forceRefresh) {
             prefs.getString(semMapKey, null)?.let { rawJson ->
@@ -918,7 +957,6 @@ private suspend fun loadGradeDetailWithCache(
             return@withContext Result.failure(Exception("Course details unavailable for $normCode in $semName."))
         }
 
-        // Step 2: Fetch getGradeViewDetails for the resolved internal courseId
         val detailHtml = client.fetchGradeViewDetailsRawHtml(semId, internalCourseId)
             ?: return@withContext Result.failure(Exception("Failed to fetch grade statistics from VTOP."))
 
@@ -993,14 +1031,12 @@ private suspend fun downloadAndSaveGradeHistoryPdf(context: Context): Result<Uri
         }
     }
 
-
-
 @Composable
 fun Marks(
     marksData: List<CourseMark>,
     historySummary: CGPASummary?,
     historyData: List<GradeHistoryItem>,
-    @Suppress("UNUSED_PARAMETER") timetable: TimetableModel? = null,
+    timetable: TimetableModel? = null,
     onOpenCalculator: () -> Unit = {},
     onSelectCourse: (GradeHistoryItem) -> Unit = {}
 ) {
@@ -1038,6 +1074,8 @@ fun Marks(
                     transcriptHistoryData = transcriptHistory,
                     groupedHistory = groupedHistory,
                     expandedStates = expandedStates,
+                    timetable = timetable,
+                    marksData = marksData,
                     onCourseClick = onSelectCourse
                 )
             }
@@ -1155,6 +1193,7 @@ fun GradeDetailSubView(
     }
 
     val gradeColor = getGradeColor(detail?.grade ?: course.grade)
+    val courseExamMonth = course.examMonth
 
     Column(
         modifier = Modifier
@@ -1163,7 +1202,6 @@ fun GradeDetailSubView(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Top Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1186,7 +1224,7 @@ fun GradeDetailSubView(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = detail?.semesterName ?: directSemName?.takeIf { it.isNotBlank() } ?: semesterNameMap[course.examMonth] ?: course.examMonth,
+                    text = detail?.semesterName ?: directSemName?.takeIf { it.isNotBlank() } ?: semesterNameMap[courseExamMonth] ?: courseExamMonth,
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1253,7 +1291,6 @@ fun GradeDetailSubView(
                         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 32.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        // 1. Course Summary Hero Card
                         item {
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1279,7 +1316,7 @@ fun GradeDetailSubView(
                                             )
                                             Spacer(Modifier.height(4.dp))
                                             Text(
-                                                text = "${data.courseType} · ${course.credits} Credits",
+                                                text = "${data.courseType} · ${formatNumStr(course.credits)} Credits",
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
@@ -1312,11 +1349,10 @@ fun GradeDetailSubView(
                                         ) {
                                             Column(modifier = Modifier.padding(12.dp)) {
                                                 Text(
-                                                    text = "GRAND TOTAL",
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    letterSpacing = 0.8.sp
+                                                    text = "Grand Total",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                                 Spacer(Modifier.height(2.dp))
                                                 Text(
@@ -1335,11 +1371,10 @@ fun GradeDetailSubView(
                                         ) {
                                             Column(modifier = Modifier.padding(12.dp)) {
                                                 Text(
-                                                    text = "GRADING MODE",
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    letterSpacing = 0.8.sp
+                                                    text = "Grading Mode",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                                 Spacer(Modifier.height(2.dp))
                                                 Text(
@@ -1359,7 +1394,6 @@ fun GradeDetailSubView(
                             }
                         }
 
-                        // 2. Bell Curve & Class Statistics (shown when Mean & SD are present, i.e. RG)
                         if (data.mean > 0.0 && data.sd > 0.0) {
                             item {
                                 Card(
@@ -1391,9 +1425,9 @@ fun GradeDetailSubView(
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = if (showBellCurve) "ON" else "OFF",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Black,
+                                            text = if (showBellCurve) "On" else "Off",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
                                             color = if (showBellCurve) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
@@ -1426,18 +1460,12 @@ fun GradeDetailSubView(
                                                     fontWeight = FontWeight.Bold,
                                                     color = MaterialTheme.colorScheme.onSurface
                                                 )
-                                                Surface(
-                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                                    shape = RoundedCornerShape(50)
-                                                ) {
-                                                    Text(
-                                                        text = "~${String.format(Locale.US, "%.1f", percentile)}th percentile",
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                                    )
-                                                }
+                                                Text(
+                                                    text = "~${String.format(Locale.US, "%.1f", percentile)}th percentile",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
                                             }
 
                                             GradeBellCurveChart(
@@ -1463,7 +1491,6 @@ fun GradeDetailSubView(
                             }
                         }
 
-                        // 3. Exact Range of Grades Card
                         if (data.gradeCutoffs.isNotEmpty()) {
                             item {
                                 Card(
@@ -1550,7 +1577,6 @@ fun GradeDetailSubView(
                             }
                         }
 
-                        // 4. Component Marks Breakdown Tables
                         data.componentTables.forEachIndexed { idx, comp ->
                             item(key = "comp_${idx}_${comp.classNumber}") {
                                 Card(
@@ -1584,18 +1610,12 @@ fun GradeDetailSubView(
                                                 }
                                             }
                                             if (comp.totalWeightageMark.isNotBlank()) {
-                                                Surface(
-                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                                    shape = RoundedCornerShape(10.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "Total: ${comp.totalWeightageMark}",
-                                                        fontSize = 13.sp,
-                                                        fontWeight = FontWeight.Black,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                                    )
-                                                }
+                                                Text(
+                                                    text = "Total: ${comp.totalWeightageMark}",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
                                             }
                                         }
 
@@ -1752,7 +1772,6 @@ private fun GradeBellCurveChart(
             fun xToPx(xVal: Double): Float = padX + (((xVal - minX) / span).toFloat().coerceIn(0f, 1f)) * w
             fun yToPx(yNorm: Double): Float = baseY - (yNorm.toFloat().coerceIn(0f, 1f)) * h
 
-            // Shaded grade intervals under the bell curve
             val orderedGrades = listOf("F", "E", "D", "C", "B", "A", "S")
             orderedGrades.forEach { g ->
                 val c = cutoffs.find { it.grade == g } ?: return@forEach
@@ -1774,7 +1793,6 @@ private fun GradeBellCurveChart(
                 }
             }
 
-            // Cumulative Area Under Curve highlight up to studentScore
             val clampedScore = studentScore.coerceIn(minX, maxX)
             if (clampedScore > minX) {
                 val areaSteps = 80
@@ -1790,7 +1808,6 @@ private fun GradeBellCurveChart(
                 drawPath(aucPath, color = curveStrokeColor.copy(alpha = 0.14f))
             }
 
-            // Bell curve outline
             val totalSteps = 120
             val curvePath = Path().apply {
                 for (s in 0..totalSteps) {
@@ -1806,7 +1823,6 @@ private fun GradeBellCurveChart(
                 style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
             )
 
-            // Baseline
             drawLine(
                 color = meanLineColor.copy(alpha = 0.25f),
                 start = Offset(padX, baseY),
@@ -1814,7 +1830,6 @@ private fun GradeBellCurveChart(
                 strokeWidth = 1.dp.toPx()
             )
 
-            // Mean dashed vertical line
             val meanPx = xToPx(mean)
             drawLine(
                 color = meanLineColor.copy(alpha = 0.7f),
@@ -1824,7 +1839,6 @@ private fun GradeBellCurveChart(
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
             )
 
-            // Student score vertical marker & dot
             val scorePx = xToPx(studentScore)
             val scorePy = yToPx(pdf(studentScore))
             drawLine(
@@ -1840,7 +1854,6 @@ private fun GradeBellCurveChart(
             )
         }
 
-        // Legend row with Area Under Curve
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1924,7 +1937,6 @@ internal fun CGPACalculatorSubView(
     val rowCgpaIncludeOverrides = remember { mutableStateMapOf<String, Boolean>() }
     val inProgressExpandedStates = remember { mutableStateMapOf<String, Boolean>() }
 
-    // Fetch missing timetables for active and pending-grade semesters
     LaunchedEffect(Unit) {
         val client = SessionManager.getSyncClient() ?: return@LaunchedEffect
         val gradedSemIds = buildSemesterOptionMap(context, historyData, attemptsMap)
@@ -2012,7 +2024,6 @@ internal fun CGPACalculatorSubView(
     val effectiveBaselineCgpa = currentCgpaText.toDoubleOrNull()?.coerceIn(0.0, 10.0) ?: scrapedCgpa
     val effectiveCompletedCredits = completedCreditsText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: scrapedCompletedCredits
 
-    // Build all transcript attempt rows; default-include best attempt per course in CGPA
     val allReportRows = remember(
         historyData,
         attemptsMap,
@@ -2021,6 +2032,7 @@ internal fun CGPACalculatorSubView(
         val rows = mutableListOf<ReportCourseRow>()
         historyData.forEachIndexed { effIdx, effItem ->
             val normCode = effItem.courseCode.trim().uppercase(Locale.ENGLISH)
+            val effMonth = effItem.examMonth
             val attempts = attemptsMap[normCode]
                 ?.sortedBy { parseExamMonth(it.examMonth) }
                 .orEmpty()
@@ -2029,7 +2041,7 @@ internal fun CGPACalculatorSubView(
                 val bestAttemptIdx = attempts.indices.maxByOrNull { idx ->
                     val a = attempts[idx]
                     val pts = getGradePoints(a.grade)
-                    if (a.examMonth.equals(effItem.examMonth, ignoreCase = true)) {
+                    if (a.examMonth.equals(effMonth, ignoreCase = true)) {
                         pts * 100 + idx + 50
                     } else {
                         pts * 100 + idx
@@ -2037,7 +2049,7 @@ internal fun CGPACalculatorSubView(
                 } ?: attempts.lastIndex
 
                 attempts.forEachIndexed { attIdx, att ->
-                    val isPrimaryRow = att.examMonth.equals(effItem.examMonth, ignoreCase = true)
+                    val isPrimaryRow = att.examMonth.equals(effMonth, ignoreCase = true)
                     val rowKey = if (isPrimaryRow) {
                         "eff_${effIdx}_$normCode"
                     } else {
@@ -2077,7 +2089,6 @@ internal fun CGPACalculatorSubView(
         rows
     }
 
-    // Past semesters ordered from latest to oldest; Semester SGPA uses ALL attempts in that semester
     val pastSemesters = remember(allReportRows) {
         allReportRows
             .groupBy { it.item.examMonth.ifBlank { "Unknown" } }
@@ -2099,7 +2110,6 @@ internal fun CGPACalculatorSubView(
             }
     }
 
-    // Compute baseline points/credits adjusted by per-attempt CGPA inclusion toggles and grade overrides
     val baselineStats = remember(
         effectiveBaselineCgpa,
         effectiveCompletedCredits,
@@ -2107,7 +2117,6 @@ internal fun CGPACalculatorSubView(
         rowCgpaIncludeOverrides.toMap(),
         historyData
     ) {
-        // Start from scraped baseline points/credits, then apply delta between scraped default-included rows and currently toggled rows
         var defaultPts = 0.0
         var defaultCr = 0.0
         var activePts = 0.0
@@ -2143,7 +2152,6 @@ internal fun CGPACalculatorSubView(
     val (pastPoints, pastGradedCredits) = baselineStats
     val adjustedBaselineCgpa = if (pastGradedCredits > 0.0) pastPoints / pastGradedCredits else effectiveBaselineCgpa
 
-    // Sequential semester-by-semester projections (earliest pending semester -> active semester)
     val inProgressProjections = remember(plannedCourses, pastPoints, pastGradedCredits, adjustedBaselineCgpa) {
         val grouped = plannedCourses.groupBy { it.semesterName.ifBlank { "Current Semester" } }
         val orderedEntries = grouped.entries.sortedWith(
@@ -2192,7 +2200,6 @@ internal fun CGPACalculatorSubView(
     val projectedCgpa = inProgressProjections.lastOrNull()?.cgpaAfter ?: adjustedBaselineCgpa
     val cgpaDelta = projectedCgpa - adjustedBaselineCgpa
 
-    // Chronological order (oldest -> latest) for the GPA Trend chart
     val chartSemesters = remember(pastSemesters, inProgressProjections) {
         val list = pastSemesters.asReversed().toMutableList()
         inProgressProjections.forEach { proj ->
@@ -2210,7 +2217,6 @@ internal fun CGPACalculatorSubView(
         list
     }
 
-    // Donut chart uses only rows currently toggled ON in Past Semesters + calculating in-progress grades
     val gradeDistribution = remember(allReportRows, rowCgpaIncludeOverrides.toMap(), plannedCourses) {
         val order = listOf("S", "A", "B", "C", "D", "E", "F", "P")
         val includedPastGrades = allReportRows
@@ -2293,7 +2299,6 @@ internal fun CGPACalculatorSubView(
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // 1. Hero Card
                 item {
                     Card(
                         modifier = Modifier
@@ -2314,13 +2319,12 @@ internal fun CGPACalculatorSubView(
                             ) {
                                 Column {
                                     Text(
-                                        text = "PROJECTED CGPA",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        text = "Projected CGPA",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(
-                                            alpha = 0.7f
-                                        ),
-                                        letterSpacing = 1.sp
+                                            alpha = 0.72f
+                                        )
                                     )
                                     Spacer(Modifier.height(4.dp))
                                     Row(
@@ -2356,38 +2360,28 @@ internal fun CGPACalculatorSubView(
                                             val isPositive = cgpaDelta > 0
                                             val deltaColor =
                                                 if (isPositive) Color(0xFF10B981) else MaterialTheme.colorScheme.error
-                                            Surface(
-                                                color = deltaColor.copy(alpha = 0.18f),
-                                                shape = RoundedCornerShape(50)
-                                            ) {
-                                                Text(
-                                                    text = String.format(
-                                                        Locale.US,
-                                                        "%+.2f",
-                                                        cgpaDelta
-                                                    ),
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = deltaColor,
-                                                    modifier = Modifier.padding(
-                                                        horizontal = 9.dp,
-                                                        vertical = 3.dp
-                                                    )
-                                                )
-                                            }
+                                            Text(
+                                                text = String.format(
+                                                    Locale.US,
+                                                    "%+.2f",
+                                                    cgpaDelta
+                                                ),
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = deltaColor
+                                            )
                                         }
                                     }
                                 }
 
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = "TOTAL CREDITS",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        text = "Total Credits",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(
-                                            alpha = 0.7f
-                                        ),
-                                        letterSpacing = 0.8.sp
+                                            alpha = 0.72f
+                                        )
                                     )
                                     Spacer(Modifier.height(4.dp))
                                     Text(
@@ -2409,11 +2403,10 @@ internal fun CGPACalculatorSubView(
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = "SEMESTER-BY-SEMESTER CGPA PATH",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Black,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        letterSpacing = 0.8.sp
+                                        text = "Semester-by-Semester CGPA Path",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     inProgressProjections.forEach { step ->
                                         Row(
@@ -2530,7 +2523,6 @@ internal fun CGPACalculatorSubView(
                     }
                 }
 
-                // 2. Target CGPA Card
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -2608,7 +2600,6 @@ internal fun CGPACalculatorSubView(
                     }
                 }
 
-                // 3. Analytics Charts (GPA Trend + Grade Distribution Donut Chart)
                 if (hasChartsSection) {
                     item {
                         HorizontalDivider(
@@ -2641,7 +2632,6 @@ internal fun CGPACalculatorSubView(
                     }
                 }
 
-                // 4. Sub-Tabs directly after Donut Chart + Horizontal Swipe Pager
                 item {
                     HorizontalDivider(
                         modifier = Modifier.padding(vertical = 4.dp),
@@ -2753,18 +2743,12 @@ internal fun CGPACalculatorSubView(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                Surface(
-                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                                    shape = RoundedCornerShape(8.dp)
-                                                ) {
-                                                    Text(
-                                                        text = if (proj.gradedCredits > 0.0) String.format(Locale.US, "SGPA: %.2f", proj.sgpa) else "SGPA: -",
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                                    )
-                                                }
+                                                Text(
+                                                    text = if (proj.gradedCredits > 0.0) String.format(Locale.US, "SGPA %.2f", proj.sgpa) else "SGPA -",
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
                                                 Icon(
                                                     imageVector = Icons.Default.KeyboardArrowDown,
                                                     contentDescription = if (isExpanded) "Minimize semester" else "Expand semester",
@@ -3045,11 +3029,15 @@ internal fun CGPACalculatorSubView(
                                                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
                                                     }
                                                     val course = reportRow.item
+                                                    val cGrade = course.grade
+                                                    val cCode = course.courseCode
+                                                    val cTitle = course.courseTitle
+                                                    val cCredits = formatNumStr(course.credits)
                                                     val isIncludedInCgpa = rowCgpaIncludeOverrides[reportRow.key] ?: reportRow.defaultIncludedInCgpa
                                                     var gradeMenuExpanded by remember { mutableStateOf(false) }
-                                                    val pts = getGradePoints(course.grade)
+                                                    val pts = getGradePoints(cGrade)
                                                     val gColor = if (isIncludedInCgpa) {
-                                                        getGradeColor(course.grade)
+                                                        getGradeColor(cGrade)
                                                     } else {
                                                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                                                     }
@@ -3063,7 +3051,7 @@ internal fun CGPACalculatorSubView(
                                                     ) {
                                                         Column(modifier = Modifier.weight(1f)) {
                                                             Text(
-                                                                text = course.courseTitle.ifBlank { course.courseCode },
+                                                                text = cTitle.ifBlank { cCode },
                                                                 fontSize = 13.sp,
                                                                 fontWeight = FontWeight.SemiBold,
                                                                 color = if (isIncludedInCgpa) {
@@ -3073,7 +3061,7 @@ internal fun CGPACalculatorSubView(
                                                                 }
                                                             )
                                                             Text(
-                                                                text = "${course.courseCode} · ${course.credits} cr · ${if (pts < 0) "N/A" else "$pts pts"}",
+                                                                text = "$cCode · $cCredits cr · ${if (pts < 0) "N/A" else "$pts pts"}",
                                                                 fontSize = 11.sp,
                                                                 color = if (isIncludedInCgpa) {
                                                                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -3083,7 +3071,6 @@ internal fun CGPACalculatorSubView(
                                                             )
                                                         }
 
-                                                        // Per-attempt CGPA Inclusion Toggle Pill
                                                         Surface(
                                                             onClick = {
                                                                 val next = !isIncludedInCgpa
@@ -3114,7 +3101,6 @@ internal fun CGPACalculatorSubView(
                                                             )
                                                         }
 
-                                                        // Grade Dropdown (editable for every attempt)
                                                         Box {
                                                             Row(
                                                                 modifier = Modifier
@@ -3135,7 +3121,7 @@ internal fun CGPACalculatorSubView(
                                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                                                             ) {
                                                                 Text(
-                                                                    text = course.grade,
+                                                                    text = cGrade,
                                                                     color = gColor,
                                                                     fontSize = 14.sp,
                                                                     fontWeight = FontWeight.Black
@@ -3158,8 +3144,8 @@ internal fun CGPACalculatorSubView(
                                                                         text = {
                                                                             Text(
                                                                                 text = if (g == "P") "P (Pass)" else "$g ($gPts)",
-                                                                                fontWeight = if (g == course.grade) FontWeight.Bold else FontWeight.Normal,
-                                                                                color = if (g == course.grade) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                                                fontWeight = if (g == cGrade) FontWeight.Bold else FontWeight.Normal,
+                                                                                color = if (g == cGrade) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                                                             )
                                                                         },
                                                                         onClick = {
@@ -3381,7 +3367,6 @@ internal fun CGPACalculatorSubView(
     }
 }
 
-
 @Composable
 private fun ReportChartCard(
     title: String,
@@ -3410,14 +3395,12 @@ private fun ReportChartCard(
 
 private fun shortSemesterChartLabel(raw: String): String {
     val clean = raw.trim()
-    // Match "MMM-yyyy" (e.g. "Jan-2025" -> "Jan '25")
     val monthYear = Regex("""^([A-Za-z]{3})-(\d{4})$""").find(clean)
     if (monthYear != null) {
         val m = monthYear.groupValues[1].lowercase(Locale.ENGLISH).replaceFirstChar { it.uppercase() }
         val yy = monthYear.groupValues[2].takeLast(2)
         return "$m '$yy"
     }
-    // Match "Fall Semester 2026-27" / "Winter Semester 2026-27" / "Summer ... 2026-27"
     val yearMatch = Regex("""(\d{4})""").find(clean)?.groupValues?.get(1)?.takeLast(2)
     val term = when {
         clean.contains("Winter", ignoreCase = true) -> "Win"
@@ -3518,6 +3501,7 @@ private fun GpaTrendChart(semesters: List<ReportSemester>) {
         }
     }
 }
+
 @Composable
 private fun GradeDistributionDonutChart(distribution: List<Pair<String, Int>>) {
     val total = distribution.sumOf { it.second }.coerceAtLeast(1)
@@ -3586,7 +3570,6 @@ private fun GradeDistributionDonutChart(distribution: List<Pair<String, Int>>) {
         }
     }
 }
-
 
 @Composable
 fun CurrentSemesterMarksView(marksData: List<CourseMark>, mergeMarks: Boolean) {
@@ -3865,7 +3848,7 @@ fun MarksExpandableCard(mark: UiMark) {
 
                             if (mark.components.size > 1) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
-                                    Text(comp.name.uppercase(Locale.getDefault()), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+                                    Text(comp.name, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     val compColor = getMarksColor(comp.gainedRaw, comp.totalRaw)
                                     Text("${formatVal(comp.gainedRaw)} / ${formatVal(comp.totalRaw)}", color = compColor, fontSize = 12.sp, fontWeight = FontWeight.Black)
                                 }
@@ -3935,6 +3918,8 @@ fun AcademicHistoryView(
     transcriptHistoryData: List<GradeHistoryItem>,
     groupedHistory: Map<String, List<GradeHistoryItem>>,
     expandedStates: MutableMap<String, Boolean>,
+    timetable: TimetableModel? = null,
+    marksData: List<CourseMark> = emptyList(),
     onCourseClick: (GradeHistoryItem) -> Unit = {}
 ) {
     if (transcriptHistoryData.isEmpty()) {
@@ -3948,13 +3933,124 @@ fun AcademicHistoryView(
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedFilter by rememberSaveable { mutableStateOf("All") }
+    var selectedBasketFilter by rememberSaveable { mutableStateOf("All") }
+    var selectedSort by rememberSaveable { mutableStateOf(HistorySortOption.SEMESTER_DESC) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
 
-    val listState = rememberLazyListState()
+    var isCreditsDistExpanded by rememberSaveable { mutableStateOf(false) }
+    var includeUngradedCredits by rememberSaveable { mutableStateOf(false) }
+    val expandedCategories = remember { mutableStateMapOf<String, Boolean>() }
+    var basketCacheVersion by remember { mutableIntStateOf(0) }
+
+    val creditBaskets = remember(effectiveHistoryData, basketCacheVersion) {
+        Vault.getCreditBaskets(context)
+    }
+    val curriculumCourseMap = remember(effectiveHistoryData, basketCacheVersion) {
+        Vault.getCurriculumCourseMap(context)
+    }
 
     val attemptVersion by CourseAttemptStore.version
     val attemptsMap = remember(effectiveHistoryData, attemptVersion) {
         CourseAttemptStore.getAll(context)
     }
+
+    LaunchedEffect(Unit) {
+        val needsBaskets = creditBaskets.isEmpty() || creditBaskets.all { it.subBaskets.isEmpty() }
+        val needsCurriculum = curriculumCourseMap.isEmpty()
+        if (needsBaskets || needsCurriculum) {
+            val client = SessionManager.getSyncClient() ?: return@LaunchedEffect
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val regNo = Vault.getRegNo(context)
+                    if (regNo.isNotBlank() && regNo != "-") {
+                        client.authorizedId = regNo
+                    }
+                    var updated = false
+                    if (needsBaskets) {
+                        val html = client.fetchCreditsDistributionRawHtml()
+                        if (!html.isNullOrBlank()) {
+                            val baseCategories = CreditsParser.parseCategories(html)
+                            if (baseCategories.isNotEmpty()) {
+                                val enriched = baseCategories.map { cat ->
+                                    val subBaskets = if (cat.code.isNotEmpty()) {
+                                        val detailHtml = client.fetchBasketDistributionDetailRawHtml(cat.code)
+                                        if (!detailHtml.isNullOrBlank()) CreditsParser.parseSubBaskets(detailHtml) else emptyList()
+                                    } else {
+                                        emptyList()
+                                    }
+                                    cat.copy(subBaskets = subBaskets)
+                                }
+                                Vault.saveCreditBaskets(context, enriched)
+                                updated = true
+                            }
+                        }
+                    }
+                    if (needsCurriculum) {
+                        val currHtml = client.fetchStudentCurriculumRawHtml()
+                        if (!currHtml.isNullOrBlank()) {
+                            val parsedMap = CreditsParser.parseCurriculumCourseMap(currHtml)
+                            if (parsedMap.isNotEmpty()) {
+                                Vault.saveCurriculumCourseMap(context, parsedMap)
+                                updated = true
+                            }
+                        }
+                    }
+                    if (updated) {
+                        withContext(Dispatchers.Main) { basketCacheVersion++ }
+                    }
+                }
+            }
+        }
+    }
+
+    val ungradedCreditsByCategoryAndSubBasket = remember(timetable, marksData, effectiveHistoryData, attemptsMap, curriculumCourseMap) {
+        val ungradedEntries = buildAllInProgressCourses(
+            context = context,
+            activeTimetable = timetable,
+            activeMarksData = marksData,
+            historyData = effectiveHistoryData,
+            attemptsMap = attemptsMap
+        )
+
+        val historyDistByCode = effectiveHistoryData
+            .mapNotNull { item ->
+                val code = item.courseCode.trim().uppercase(Locale.ENGLISH)
+                val dist = item.courseDistribution.orEmpty().trim().uppercase(Locale.ENGLISH)
+                if (code.isNotEmpty() && dist.isNotEmpty()) code to dist else null
+            }
+            .toMap()
+
+        val categoryCredits = mutableMapOf<String, Double>()
+        val subBasketCredits = mutableMapOf<String, Double>()
+
+        ungradedEntries.forEach { entry ->
+            val code = entry.courseCode.trim().uppercase(Locale.ENGLISH)
+            val cr = entry.credits
+            if (code.isEmpty() || cr <= 0.0) return@forEach
+
+            val currEntry = curriculumCourseMap[code]
+            val catCode = currEntry?.categoryCode?.uppercase(Locale.ENGLISH)
+                ?: historyDistByCode[code].orEmpty()
+            val subName = currEntry?.subBasketName?.trim().orEmpty()
+
+            if (catCode.isNotEmpty()) {
+                categoryCredits[catCode] = (categoryCredits[catCode] ?: 0.0) + cr
+            }
+            if (subName.isNotEmpty()) {
+                val key = subName.lowercase(Locale.ENGLISH)
+                subBasketCredits[key] = (subBasketCredits[key] ?: 0.0) + cr
+            }
+        }
+        Pair(categoryCredits, subBasketCredits)
+    }
+
+    val totalRequiredCredits = remember(creditBaskets) {
+        val sum = creditBaskets.sumOf { it.totalCredits }
+        if (sum > 0.0) formatVal(sum) else "160"
+    }
+
+    val listState = rememberLazyListState()
+
     val semesterNameMap = remember(effectiveHistoryData, attemptsMap) {
         buildSemesterNameMap(context, effectiveHistoryData, attemptsMap)
     }
@@ -3978,34 +4074,98 @@ fun AcademicHistoryView(
         listOf("All") + sortedMonths.mapNotNull { formattedMonthsMap[it] }
     }
 
-    val filteredHistory = remember(transcriptHistoryData, searchQuery, selectedFilter, formattedMonthsMap) {
+    val basketFilterOptions = remember(creditBaskets, transcriptHistoryData) {
+        val codes = creditBaskets.map { it.code }.filter { it.isNotBlank() }.ifEmpty {
+            transcriptHistoryData
+                .map { it.courseDistribution.orEmpty().trim().uppercase(Locale.ENGLISH) }
+                .filter { it.isNotEmpty() }
+                .distinct()
+        }
+        if (codes.isEmpty()) emptyList() else listOf("All") + codes
+    }
+
+    val filteredHistory = remember(transcriptHistoryData, searchQuery, selectedFilter, selectedBasketFilter, formattedMonthsMap) {
         transcriptHistoryData.filter { item ->
             val q = searchQuery.trim().lowercase()
+            val cCode = item.courseCode
+            val cTitle = item.courseTitle
+            val cType = item.courseType
+            val cGrade = item.grade
+            val cCredits = item.credits
+            val cDist = item.courseDistribution.orEmpty().trim().uppercase(Locale.ENGLISH)
+
             val matchesSearch = q.isBlank() ||
-                    item.courseCode.lowercase().contains(q) ||
-                    item.courseTitle.lowercase().contains(q) ||
-                    item.courseType.lowercase().contains(q) ||
-                    item.grade.lowercase().contains(q) ||
-                    item.credits.lowercase().contains(q)
+                    cCode.lowercase().contains(q) ||
+                    cTitle.lowercase().contains(q) ||
+                    cType.lowercase().contains(q) ||
+                    cGrade.lowercase().contains(q) ||
+                    cCredits.lowercase().contains(q)
 
             val itemFormattedMonth = formattedMonthsMap[item.examMonth.ifEmpty { "Unknown Semester" }] ?: ""
-            val matchesFilter = selectedFilter == "All" || selectedFilter == itemFormattedMonth
+            val matchesSem = selectedFilter == "All" || selectedFilter == itemFormattedMonth
+            val matchesBasket = selectedBasketFilter == "All" || cDist == selectedBasketFilter
 
-            matchesSearch && matchesFilter
+            matchesSearch && matchesSem && matchesBasket
         }
     }
 
-    val sortedAndGroupedHistory = remember(filteredHistory) {
-        filteredHistory
-            .sortedByDescending { parseExamMonth(it.examMonth) }
-            .groupBy { it.examMonth.ifEmpty { "Unknown Semester" } }
+    val sortedAndGroupedHistory = remember(filteredHistory, selectedSort) {
+        if (!selectedSort.isSemesterGrouped) {
+            emptyMap()
+        } else {
+            val sorted = when (selectedSort) {
+                HistorySortOption.SEMESTER_ASC -> filteredHistory.sortedBy { parseExamMonth(it.examMonth) }
+                else -> filteredHistory.sortedByDescending { parseExamMonth(it.examMonth) }
+            }
+            sorted.groupBy { it.examMonth.ifEmpty { "Unknown Semester" } }
+        }
+    }
+
+    val flatSortedHistory = remember(filteredHistory, selectedSort) {
+        if (selectedSort.isSemesterGrouped) {
+            emptyList()
+        } else {
+            when (selectedSort) {
+                HistorySortOption.GRADE_DESC -> filteredHistory.sortedWith(
+                    compareByDescending<GradeHistoryItem> { getGradeRank(it.grade) }
+                        .thenByDescending { parseExamMonth(it.examMonth) }
+                        .thenBy { it.courseCode }
+                )
+                HistorySortOption.GRADE_ASC -> filteredHistory.sortedWith(
+                    compareBy<GradeHistoryItem> { getGradeRank(it.grade) }
+                        .thenByDescending { parseExamMonth(it.examMonth) }
+                        .thenBy { it.courseCode }
+                )
+                HistorySortOption.CREDITS_DESC -> filteredHistory.sortedWith(
+                    compareByDescending<GradeHistoryItem> { it.credits.toDoubleOrNull() ?: 0.0 }
+                        .thenByDescending { getGradeRank(it.grade) }
+                        .thenBy { it.courseCode }
+                )
+                HistorySortOption.CODE_ASC -> filteredHistory.sortedWith(
+                    compareBy<GradeHistoryItem> { it.courseCode }
+                        .thenByDescending { parseExamMonth(it.examMonth) }
+                )
+                HistorySortOption.CREDITS_ASC -> filteredHistory.sortedWith(
+                    compareBy<GradeHistoryItem> { it.credits.toDoubleOrNull() ?: 0.0 }
+                        .thenByDescending { getGradeRank(it.grade) }
+                        .thenBy { it.courseCode }
+                )
+                HistorySortOption.CODE_DESC -> filteredHistory.sortedWith(
+                    compareByDescending<GradeHistoryItem> { it.courseCode }
+                        .thenByDescending { parseExamMonth(it.examMonth) }
+                )
+                else -> filteredHistory
+            }
+        }
     }
 
     val gradeCounts = remember(effectiveHistoryData) {
         val counts = mutableMapOf<String, Int>()
         effectiveHistoryData.forEach { item ->
             val grade = item.grade.trim().uppercase()
-            counts[grade] = (counts[grade] ?: 0) + 1
+            if (grade.isNotEmpty()) {
+                counts[grade] = (counts[grade] ?: 0) + 1
+            }
         }
         val order = listOf("S", "A", "B", "C", "D", "E", "F", "N", "U")
         counts.entries
@@ -4019,10 +4179,16 @@ fun AcademicHistoryView(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 130.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Theme-Aware Compact Dashboard Card
         item {
+            val creditsArrowRot by animateFloatAsState(
+                targetValue = if (isCreditsDistExpanded) 180f else 0f,
+                label = "creditsDistArrow"
+            )
+
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = tween(250, easing = FastOutSlowInEasing)),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
@@ -4034,20 +4200,301 @@ fun AcademicHistoryView(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text("OVERALL CGPA", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f), letterSpacing = 1.sp)
+                            Text(
+                                text = "Overall CGPA",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
+                            )
                             Spacer(Modifier.height(2.dp))
-                            Text(historySummary?.cgpa ?: "0.00", fontSize = 36.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text(
+                                text = historySummary?.cgpa ?: "0.00",
+                                fontSize = 36.sp,
+                                fontWeight = FontWeight.Black,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
                         }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text("CREDITS", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f), letterSpacing = 1.sp)
+
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .then(
+                                    if (creditBaskets.isNotEmpty()) {
+                                        Modifier
+                                            .clickable { isCreditsDistExpanded = !isCreditsDistExpanded }
+                                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Credits",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
+                                )
+                                if (creditBaskets.isNotEmpty()) {
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = "Toggle Credits Distribution",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .rotate(creditsArrowRot)
+                                    )
+                                }
+                            }
                             Spacer(Modifier.height(4.dp))
-                            Text("${historySummary?.creditsEarned ?: "0"} / 160", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text(
+                                text = "${formatNumStr(historySummary?.creditsEarned)} / $totalRequiredCredits",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
                         }
                     }
 
-                    Spacer(Modifier.height(20.dp))
+                    if (isCreditsDistExpanded && creditBaskets.isNotEmpty()) {
+                        Spacer(Modifier.height(16.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f))
+                        Spacer(Modifier.height(12.dp))
 
-                    Text("GRADE DISTRIBUTION", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.6f), letterSpacing = 1.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Credits Distribution",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+
+                            val hasAnyUngraded = ungradedCreditsByCategoryAndSubBasket.first.isNotEmpty()
+                            if (hasAnyUngraded) {
+                                Text(
+                                    text = if (includeUngradedCredits) "Ungraded courses included" else "+ Ungraded",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (includeUngradedCredits) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                                    },
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { includeUngradedCredits = !includeUngradedCredits }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            creditBaskets.forEach { basket ->
+                                val extraCatCr = if (includeUngradedCredits && basket.code.isNotEmpty()) {
+                                    ungradedCreditsByCategoryAndSubBasket.first[basket.code] ?: 0.0
+                                } else {
+                                    0.0
+                                }
+                                val displayEarned = basket.earnedCredits + extraCatCr
+                                val isOverfilled = basket.totalCredits > 0.0 && displayEarned > basket.totalCredits
+                                val isCompleted = basket.totalCredits > 0.0 && displayEarned >= basket.totalCredits
+                                val fraction = if (basket.totalCredits > 0.0) {
+                                    (displayEarned / basket.totalCredits).toFloat().coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
+                                val barTint = if (isCompleted) MarksColorSuccess else MaterialTheme.colorScheme.primary
+                                val isCatExpanded = expandedCategories[basket.code] ?: false
+                                val hasSubBaskets = basket.subBaskets.isNotEmpty()
+                                val subArrowRot by animateFloatAsState(
+                                    targetValue = if (isCatExpanded) 180f else 0f,
+                                    label = "catSubArrow_${basket.code}"
+                                )
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .then(
+                                            if (hasSubBaskets) {
+                                                Modifier.clickable {
+                                                    expandedCategories[basket.code] = !isCatExpanded
+                                                }
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                        .padding(vertical = 2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = basket.category,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (hasSubBaskets) {
+                                                Icon(
+                                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                                    contentDescription = "Expand sub-baskets",
+                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                                                    modifier = Modifier
+                                                        .size(15.dp)
+                                                        .rotate(subArrowRot)
+                                                )
+                                            }
+                                        }
+
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (isOverfilled) {
+                                                Text(
+                                                    text = "+${formatVal(displayEarned - basket.totalCredits)} extra",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MarksColorSuccess
+                                                )
+                                            }
+                                            Text(
+                                                text = "${formatVal(displayEarned)} / ${formatVal(basket.totalCredits)}",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isCompleted) MarksColorSuccess else MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
+                                        }
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f))
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(fraction)
+                                                .height(4.dp)
+                                                .clip(CircleShape)
+                                                .background(barTint)
+                                        )
+                                    }
+
+                                    if (isCatExpanded && hasSubBaskets) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 12.dp, top = 6.dp, bottom = 2.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            basket.subBaskets.forEach { sub ->
+                                                val extraSubCr = if (includeUngradedCredits) {
+                                                    ungradedCreditsByCategoryAndSubBasket.second[sub.name.lowercase(Locale.ENGLISH)] ?: 0.0
+                                                } else {
+                                                    0.0
+                                                }
+                                                val subEarned = sub.earnedCredits + extraSubCr
+                                                val subOverfilled = sub.minCredits > 0.0 && subEarned > sub.minCredits
+                                                val subCompleted = sub.minCredits > 0.0 && subEarned >= sub.minCredits
+                                                val subFraction = if (sub.minCredits > 0.0) {
+                                                    (subEarned / sub.minCredits).toFloat().coerceIn(0f, 1f)
+                                                } else {
+                                                    0f
+                                                }
+                                                val subTint = if (subCompleted) MarksColorSuccess else MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+
+                                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = sub.name,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                                        )
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                        ) {
+                                                            if (subOverfilled) {
+                                                                Text(
+                                                                    text = "+${formatVal(subEarned - sub.minCredits)}",
+                                                                    fontSize = 10.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = MarksColorSuccess
+                                                                )
+                                                            }
+                                                            Text(
+                                                                text = "${formatVal(subEarned)} / ${formatVal(sub.minCredits)}",
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = if (subCompleted) MarksColorSuccess else MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                                            )
+                                                        }
+                                                    }
+
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(3.dp)
+                                                            .clip(CircleShape)
+                                                            .background(MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f))
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth(subFraction)
+                                                                .height(3.dp)
+                                                                .clip(CircleShape)
+                                                                .background(subTint)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(18.dp))
+
+                    Text(
+                        text = "Grade Distribution",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
+                    )
                     Spacer(Modifier.height(8.dp))
 
                     LazyRow(
@@ -4073,7 +4520,7 @@ fun AcademicHistoryView(
             }
         }
 
-        // 2. Search Bar + Dev Options Grade_History.pdf Download Button
+        // Search Bar + Sort By + Grade_History.pdf Download Button
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -4102,6 +4549,64 @@ fun AcademicHistoryView(
                         cursorColor = MaterialTheme.colorScheme.primary
                     )
                 )
+
+                // Sort Icon Button beside Search Bar
+                Box {
+                    val isCustomSort = selectedSort != HistorySortOption.SEMESTER_DESC
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isCustomSort) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isCustomSort) MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)
+                        ),
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { sortMenuExpanded = true }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isCustomSort) selectedSort.icon else Lucide.ArrowUpDown,
+                                contentDescription = "Sort courses",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = sortMenuExpanded,
+                        onDismissRequest = { sortMenuExpanded = false }
+                    ) {
+                        HistorySortOption.entries.forEach { option ->
+                            val isSelected = selectedSort == option
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = option.icon,
+                                        contentDescription = null,
+                                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = option.label,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                onClick = {
+                                    selectedSort = option
+                                    sortMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
 
                 if (isDevOptionsEnabled) {
                     Surface(
@@ -4158,109 +4663,164 @@ fun AcademicHistoryView(
             }
         }
 
-        // 3. Dynamic Semester Filters
+        // Dynamic Semester Filters + Basket M3 Filter Chips
         item {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(filterOptions) { option ->
-                    val isSelected = selectedFilter == option
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = { selectedFilter = option },
-                        label = { Text(text = option, fontSize = 13.sp, fontWeight = FontWeight.Bold) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-                        ),
-                        shape = RoundedCornerShape(16.dp),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filterOptions) { option ->
+                        val isSelected = selectedFilter == option
+                        FilterChip(
                             selected = isSelected,
-                            borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f),
-                            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                            onClick = { selectedFilter = option },
+                            label = { Text(text = option, fontSize = 13.sp, fontWeight = FontWeight.Bold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            shape = RoundedCornerShape(16.dp),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isSelected,
+                                borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f),
+                                selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                            )
                         )
-                    )
+                    }
+                }
+
+                if (basketFilterOptions.size > 1) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(basketFilterOptions) { basketCode ->
+                            val isSelected = selectedBasketFilter == basketCode
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { selectedBasketFilter = basketCode },
+                                label = { Text(text = basketCode, fontSize = 13.sp, fontWeight = FontWeight.Bold) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                shape = RoundedCornerShape(16.dp),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = isSelected,
+                                    borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f),
+                                    selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                                )
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // 4. Grouped Semesters & Enhanced Course Rows
-        sortedAndGroupedHistory.forEach { (examMonth, courses) ->
-            val isExpanded = expandedStates[examMonth] ?: true
-            val semGpa = originalGpas[examMonth] ?: 0.0
-            val formattedMonth = formattedMonthsMap[examMonth] ?: examMonth
-
-            item {
-                val rotation by animateFloatAsState(if (isExpanded) 180f else 0f, label = "arrow_rotation_$examMonth")
-
-                Row(
+        if (filteredHistory.isEmpty()) {
+            item(key = "history_empty_state") {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { expandedStates[examMonth] = !isExpanded }
-                        .padding(vertical = 8.dp, horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(vertical = 48.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    val mappedSem = semesterNameMap[examMonth]
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = mappedSem ?: formattedMonth,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (mappedSem != null) {
+                    Text(
+                        text = "No matching courses found",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else if (selectedSort.isSemesterGrouped) {
+            sortedAndGroupedHistory.forEach { (examMonth, courses) ->
+                val isExpanded = expandedStates[examMonth] ?: true
+                val semGpa = originalGpas[examMonth] ?: 0.0
+                val formattedMonth = formattedMonthsMap[examMonth] ?: examMonth
+
+                item(key = "header_$examMonth") {
+                    val rotation by animateFloatAsState(if (isExpanded) 180f else 0f, label = "arrow_rotation_$examMonth")
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { expandedStates[examMonth] = !isExpanded }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val mappedSem = semesterNameMap[examMonth]
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text(
-                                text = formattedMonth,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
+                                text = mappedSem ?: formattedMonth,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (mappedSem != null) {
+                                Text(
+                                    text = formattedMonth,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = String.format(Locale.US, "SGPA %.2f", semGpa),
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            Spacer(Modifier.width(8.dp))
+
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = "Expand/Collapse",
+                                modifier = Modifier.rotate(rotation),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
+                }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                text = String.format(Locale.US, "SGPA: %.2f", semGpa),
-                                color = MaterialTheme.colorScheme.primary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-
-                        Spacer(Modifier.width(8.dp))
-
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = "Expand/Collapse",
-                            modifier = Modifier.rotate(rotation),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                if (isExpanded) {
+                    items(
+                        items = courses,
+                        key = { "${it.courseCode}_${it.courseType}_${it.examMonth}_${it.grade}" }
+                    ) { course ->
+                        EnhancedHistoryItemCard(
+                            course = course,
+                            onClick = { onCourseClick(course) }
                         )
                     }
                 }
             }
-
-            if (isExpanded) {
-                items(
-                    items = courses,
-                    key = { "${it.courseCode}_${it.examMonth}_${it.grade}" }
-                ) { course ->
-                    EnhancedHistoryItemCard(
-                        course = course,
-                        onClick = { onCourseClick(course) }
-                    )
-                }
+        } else {
+            items(
+                items = flatSortedHistory,
+                key = { "flat_${it.courseCode}_${it.courseType}_${it.examMonth}_${it.grade}" }
+            ) { course ->
+                val examMonth = course.examMonth
+                val semLabel = semesterNameMap[examMonth] ?: formattedMonthsMap[examMonth] ?: examMonth
+                EnhancedHistoryItemCard(
+                    course = course,
+                    subtitleSuffix = semLabel.takeIf { it.isNotBlank() },
+                    onClick = { onCourseClick(course) }
+                )
             }
         }
     }
@@ -4269,10 +4829,27 @@ fun AcademicHistoryView(
 @Composable
 fun EnhancedHistoryItemCard(
     course: GradeHistoryItem,
+    subtitleSuffix: String? = null,
     onClick: () -> Unit = {}
 ) {
-    val gradeColor = getGradeColor(course.grade)
-    val isLabOrProject = course.courseType.contains("Lab", true) || course.courseType.contains("Project", true)
+    val cCode = course.courseCode
+    val cTitle = course.courseTitle
+    val cType = course.courseType
+    val cGrade = course.grade
+    val cCredits = formatNumStr(course.credits)
+    val cDist = course.courseDistribution?.trim()?.uppercase(Locale.ENGLISH).orEmpty()
+    val gradeColor = getGradeColor(cGrade)
+    val isLabOrProject = cType.contains("Lab", true) || cType.contains("Project", true)
+
+    val meta = buildString {
+        append("$cCode • $cCredits Credits")
+        if (cDist.isNotEmpty()) {
+            append(" • $cDist")
+        }
+        if (!subtitleSuffix.isNullOrBlank()) {
+            append(" • $subtitleSuffix")
+        }
+    }
 
     Card(
         modifier = Modifier
@@ -4310,14 +4887,14 @@ fun EnhancedHistoryItemCard(
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = course.courseTitle.ifEmpty { course.courseCode },
+                            text = cTitle.ifEmpty { cCode },
                             color = MaterialTheme.colorScheme.onSurface,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "${course.courseCode} • ${course.credits} Credits",
+                            text = meta,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Normal
@@ -4337,7 +4914,7 @@ fun EnhancedHistoryItemCard(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = course.grade,
+                            text = cGrade,
                             color = gradeColor,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold

@@ -12,6 +12,8 @@ import androidx.security.crypto.MasterKey;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import com.vtop.core.SharedVaultBridge;
+import com.vtop.logic.CreditBasketItem;
+import com.vtop.logic.CurriculumCourseMapping;
 import com.vtop.models.AttendanceModel;
 import com.vtop.models.ExamScheduleModel;
 import com.vtop.models.TimetableModel;
@@ -61,6 +63,8 @@ public class Vault {
     private static final String KEY_CALENDAR_SEMESTER_OPTIONS = "OFFLINE_CAL_SEM_OPTIONS";
     private static final String KEY_HISTORY_ITEMS = "OFFLINE_HISTORY_ITEMS";
     private static final String KEY_HISTORY_SUMMARY = "OFFLINE_HISTORY_SUMMARY";
+    private static final String KEY_CREDIT_BASKETS = "OFFLINE_CREDIT_BASKETS_V2";
+    private static final String KEY_CURRICULUM_COURSE_MAP = "OFFLINE_CURRICULUM_MAP_V1";
 
     private static final String KEY_GOOGLE_EMAIL = "GOOGLE_EMAIL";
     private static final String KEY_PROMPTED_GOOGLE = "PROMPTED_GOOGLE_SIGNIN";
@@ -417,6 +421,36 @@ public class Vault {
     public static CGPASummary getCGPASummary(Context context) {
         String json = getStr(context, PUBLIC_PREFS, KEY_HISTORY_SUMMARY, null);
         return json == null ? null : new Gson().fromJson(json, CGPASummary.class);
+    }
+
+    @SuppressLint("ApplySharedPref")
+    public static void saveCreditBaskets(Context context, List<CreditBasketItem> list) {
+        putStr(context, PUBLIC_PREFS, KEY_CREDIT_BASKETS, new Gson().toJson(list));
+    }
+
+    public static List<CreditBasketItem> getCreditBaskets(Context context) {
+        String json = getStr(context, PUBLIC_PREFS, KEY_CREDIT_BASKETS, "[]");
+        try {
+            List<CreditBasketItem> list = new Gson().fromJson(json, new TypeToken<ArrayList<CreditBasketItem>>(){}.getType());
+            return list != null ? list : new ArrayList<>();
+        } catch (Exception e) {
+            return new ArrayList<>();
+        }
+    }
+
+    @SuppressLint("ApplySharedPref")
+    public static void saveCurriculumCourseMap(Context context, Map<String, CurriculumCourseMapping> map) {
+        putStr(context, PUBLIC_PREFS, KEY_CURRICULUM_COURSE_MAP, new Gson().toJson(map != null ? map : new HashMap<String, CurriculumCourseMapping>()));
+    }
+
+    public static Map<String, CurriculumCourseMapping> getCurriculumCourseMap(Context context) {
+        String json = getStr(context, PUBLIC_PREFS, KEY_CURRICULUM_COURSE_MAP, "{}");
+        try {
+            Map<String, CurriculumCourseMapping> map = new Gson().fromJson(json, new TypeToken<HashMap<String, CurriculumCourseMapping>>(){}.getType());
+            return map != null ? map : new HashMap<>();
+        } catch (Exception e) {
+            return new HashMap<>();
+        }
     }
 
     public static void saveLastSyncTime(Context context) {

@@ -318,7 +318,7 @@ public class VtopClient {
         if (cleaned.isEmpty()) {
             cleaned = raw.replaceAll("\\s+", " ").trim();
         }
-        return cleaned.length() <= 2048 ? cleaned : cleaned.substring(0, 2048) + "...";
+        return cleaned.length() <= 32768 ? cleaned : cleaned.substring(0, 32768) + "...";
     }
 
     private static String describeNetworkException(Throwable e) {
@@ -868,6 +868,66 @@ public class VtopClient {
                 .add("_csrf", csrfToken)
                 .build();
         return executeWafFetch("/examinations/examGradeView/StudentGradeHistory", body, "/content");
+    }
+
+    public String fetchCreditsDistributionRawHtml() {
+        RequestBody body = new FormBody.Builder()
+                .add("registerNumber", authorizedId)
+                .add("authorizedID", authorizedId)
+                .add("_csrf", csrfToken)
+                .add("x", getGmtTimestamp())
+                .build();
+        return executeWafFetch("/academics/common/CreditsDistributionDetails", body, "/content");
+    }
+
+    public String fetchBasketDistributionDetailRawHtml(String regOption) {
+        long start = SystemClock.elapsedRealtime();
+        try {
+            HttpUrl base = HttpUrl.parse(BASE_URL + "/common/getBasketDistibution/");
+            if (base == null) return null;
+            HttpUrl builtUrl = base.newBuilder()
+                    .addQueryParameter("regOption", regOption)
+                    .addQueryParameter("registerNumber", authorizedId)
+                    .addQueryParameter("authorizedID", authorizedId)
+                    .addQueryParameter("x", getGmtTimestamp())
+                    .addQueryParameter("_csrf", csrfToken)
+                    .build();
+
+            Request req = new Request.Builder()
+                    .url(builtUrl)
+                    .post(RequestBody.create(new byte[0], null))
+                    .header("X-Requested-With", "XMLHttpRequest")
+                    .header("Referer", BASE_URL + "/content?")
+                    .header("Origin", "https://vtop.vitap.ac.in")
+                    .build();
+
+            try (Response res = client.newCall(req).execute()) {
+                String html = res.body() != null ? res.body().string() : "";
+                long elapsed = SystemClock.elapsedRealtime() - start;
+                boolean invalidPage = res.code() == 404
+                        || html.contains("Whitelabel Error Page")
+                        || html.contains("VTOP Login")
+                        || html.contains("captchaStr");
+                Log.d(TAG, "[ENDPOINT] POST /vtop/common/getBasketDistibution/?regOption=" + regOption
+                        + " -> HTTP " + res.code() + " | duration=" + elapsed + "ms | len=" + html.length());
+                if (invalidPage) return null;
+                return html;
+            }
+        } catch (Exception e) {
+            long elapsed = SystemClock.elapsedRealtime() - start;
+            Log.e(TAG, "[ENDPOINT] POST /vtop/common/getBasketDistibution/ FAILED after " + elapsed + "ms", e);
+            return null;
+        }
+    }
+
+    public String fetchStudentCurriculumRawHtml() {
+        RequestBody body = new FormBody.Builder()
+                .add("verifyMenu", "true")
+                .add("authorizedID", authorizedId)
+                .add("_csrf", csrfToken)
+                .add("nocache", "@(" + System.currentTimeMillis() + ")")
+                .build();
+        return executeWafFetch("/academics/common/Curriculum", body, "/content?");
     }
 
     public String fetchExamScheduleRawHtml(String semId, StatusListener listener) {
@@ -1583,7 +1643,7 @@ public class VtopClient {
                         if (loc != null) meta.put("redirectLocation", loc);
                         if (cType != null && (cType.contains("text") || cType.contains("json") || cType.contains("xml") || cType.contains("html"))) {
                             try {
-                                String bodyPreview = sanitizeTelemetryBody(response.peekBody(16384).string());
+                                String bodyPreview = sanitizeTelemetryBody(response.peekBody(32768).string());
                                 if (!bodyPreview.isEmpty()) {
                                     meta.put("responseBody", bodyPreview);
                                 }

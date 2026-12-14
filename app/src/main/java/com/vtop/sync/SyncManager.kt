@@ -708,6 +708,40 @@ object SyncManager {
                 Vault.saveSemesterOptions(context, mappedOptions)
             }
 
+            runCatching {
+                val creditsHtml = client.fetchCreditsDistributionRawHtml()
+                if (!creditsHtml.isNullOrBlank()) {
+                    val baseCategories = CreditsParser.parseCategories(creditsHtml)
+                    if (baseCategories.isNotEmpty()) {
+                        val enriched = baseCategories.map { cat ->
+                            val subBaskets = if (cat.code.isNotEmpty()) {
+                                val detailHtml = client.fetchBasketDistributionDetailRawHtml(cat.code)
+                                if (!detailHtml.isNullOrBlank()) CreditsParser.parseSubBaskets(detailHtml) else emptyList()
+                            } else {
+                                emptyList()
+                            }
+                            cat.copy(subBaskets = subBaskets)
+                        }
+                        Vault.saveCreditBaskets(context, enriched)
+                    }
+                }
+
+                val prefs = context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
+                val lastCurrSync = prefs.getLong("LAST_CURRICULUM_SYNC_MS", 0L)
+                val isCurrFresh = Vault.getCurriculumCourseMap(context).isNotEmpty() &&
+                        (System.currentTimeMillis() - lastCurrSync) < FACULTY_TTL_MS
+                if (!isCurrFresh) {
+                    val currHtml = client.fetchStudentCurriculumRawHtml()
+                    if (!currHtml.isNullOrBlank()) {
+                        val courseMap = CreditsParser.parseCurriculumCourseMap(currHtml)
+                        if (courseMap.isNotEmpty()) {
+                            Vault.saveCurriculumCourseMap(context, courseMap)
+                            prefs.edit().putLong("LAST_CURRICULUM_SYNC_MS", System.currentTimeMillis()).apply()
+                        }
+                    }
+                }
+            }
+
             val marksData = MarksParser.parseMarks(marksHtml)
             val gradesData = MarksParser.parseGrades(gradesHtml)
             val historyPair = MarksParser.parseHistory(historyHtml, context)
