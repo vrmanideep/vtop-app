@@ -109,7 +109,6 @@ fun MainScreen(
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
 
-    // Repository Data States
     val timetable by viewModel.timetable.collectAsState()
     val attendanceData by viewModel.attendance.collectAsState()
     val examsData by viewModel.exams.collectAsState()
@@ -122,7 +121,6 @@ fun MainScreen(
     val syncStatus by viewModel.syncStatus
     val errorMsg by viewModel.appError
 
-    // Moved remember state outside LaunchedEffect so it's globally available
     val sharedPrefs = remember { context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE) }
     var showHolidaysOnHome by remember { mutableStateOf(sharedPrefs.getBoolean("SHOW_HOLIDAYS_ON_HOME", true)) }
     var showCalculator by remember { mutableStateOf(false) }
@@ -285,6 +283,11 @@ fun MainScreen(
                                 },
                                 lastSyncTime = Vault.getLastSyncTimestamp(context).toString(),
                                 onSyncClick = { handleSyncAndUpdateWidget(uiState.currentTab, it) },
+                                onStopSyncClick = {
+                                    SyncManager.cancelActiveSync(context)
+                                    Toast.makeText(context, "Stopping active sync...", Toast.LENGTH_SHORT).show()
+                                },
+                                isSyncRunning = isRefreshing,
                                 onForceAttendanceSync = {
                                     if (syncStatus != "IDLE") {
                                         Toast.makeText(context, "A global sync is currently running.", Toast.LENGTH_SHORT).show()
@@ -302,6 +305,7 @@ fun MainScreen(
                                     coroutineScope.launch(Dispatchers.IO) {
                                         try {
                                             AttendanceSyncEngine.sync(context, vtopClient, semId, authorizedId, AttendanceSyncMode.FORCE_FULL, "ATT_FORCE")
+                                            Vault.saveModuleSyncTimestamp(context, "ATTENDANCE")
                                             withContext(Dispatchers.Main) { Toast.makeText(context, "Attendance synced", Toast.LENGTH_SHORT).show() }
                                         } finally {
                                             withContext(Dispatchers.Main) { viewModel.updateForceAttSync(false) }
@@ -320,6 +324,7 @@ fun MainScreen(
                                             val html = vtopClient.fetchTimetableRawHtml(semId, null)
                                             if (!html.isNullOrBlank()) {
                                                 TimetableRepository.update(context, TimetableParser.parse(html))
+                                                Vault.saveModuleSyncTimestamp(context, "HOME")
                                                 withContext(Dispatchers.Main) { Toast.makeText(context, "Timetable synced successfully", Toast.LENGTH_SHORT).show() }
                                             }
                                         } finally {
@@ -358,7 +363,6 @@ fun MainScreen(
                         if (result.isSuccess) {
                             Toast.makeText(context, "Saved to Downloads folder!", Toast.LENGTH_SHORT).show()
 
-                            // Extract the Uri and open it in the Gallery
                             val imageUri = result.getOrNull()
                             if (imageUri != null) {
                                 try {
@@ -415,7 +419,7 @@ fun MainScreen(
                             showCancelConfirm = false
                             otpResolver.cancel()
                             AppState.currentOtpResolver.value = null
-                            SyncManager.cancelActiveSync()
+                            SyncManager.cancelActiveSync(context)
                             navController.popBackStack()
                         }) { Text("Yes") }
                     },
@@ -483,29 +487,52 @@ fun MainScreen(
     }
 }
 
+private fun formatRelativeSyncTime(timestampMillis: Long): String {
+    if (timestampMillis <= 0L) return "Never synced"
+    val diffMinutes = (System.currentTimeMillis() - timestampMillis) / 60000L
+    return when {
+        diffMinutes <= 1L -> "Synced just now"
+        diffMinutes < 60L -> "Synced $diffMinutes mins ago"
+        diffMinutes < 1440L -> "Synced ${diffMinutes / 60L} hrs ago"
+        else -> "Synced ${diffMinutes / 1440L} days ago"
+    }
+}
+
 @Composable
 fun GlobalTopBar(currentScreen: String, onProfileClick: () -> Unit, onExportTimetable: () -> Unit = {}, onOpenPortal: () -> Unit = {}, isProfileSubPage: Boolean) {
     if (isProfileSubPage) return
     val context = LocalContext.current
     val syncStatus by AppState.syncStatus
     var subtitleText by remember { mutableStateOf("Loading...") }
+    var staleHint by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(syncStatus) {
+    val normalizedModuleKey = remember(currentScreen) {
+        when (currentScreen.uppercase(Locale.ROOT)) {
+            "HOME", "ATTENDANCE", "EXAMS", "MARKS", "OUTINGS" -> currentScreen.uppercase(Locale.ROOT)
+            else -> null
+        }
+    }
+
+    LaunchedEffect(syncStatus, normalizedModuleKey) {
         if (syncStatus != "IDLE") {
             subtitleText = syncStatus
+            staleHint = null
         } else {
             while (true) {
-                val lastSyncMillis = Vault.getLastSyncTimestamp(context)
-                subtitleText = if (lastSyncMillis == 0L) {
-                    "Never synced"
+                val globalSyncMillis = Vault.getLastSyncTimestamp(context)
+                val moduleSyncMillis = normalizedModuleKey?.let { Vault.getModuleSyncTimestamp(context, it) } ?: 0L
+                val effectiveMillis = if (moduleSyncMillis > 0L) moduleSyncMillis else globalSyncMillis
+
+                subtitleText = formatRelativeSyncTime(effectiveMillis)
+                staleHint = if (
+                    normalizedModuleKey != null &&
+                    globalSyncMillis > 0L &&
+                    moduleSyncMillis > 0L &&
+                    (globalSyncMillis - moduleSyncMillis) > 120_000L
+                ) {
+                    "Stale"
                 } else {
-                    val diffMinutes = (System.currentTimeMillis() - lastSyncMillis) / 60000
-                    when {
-                        diffMinutes <= 1L -> "Synced just now"
-                        diffMinutes < 60L -> "Synced $diffMinutes mins ago"
-                        diffMinutes < 1440L -> "Synced ${diffMinutes / 60L} hrs ago"
-                        else -> "Synced ${diffMinutes / 1440L} days ago"
-                    }
+                    null
                 }
                 delay(60.seconds)
             }
@@ -526,7 +553,31 @@ fun GlobalTopBar(currentScreen: String, onProfileClick: () -> Unit, onExportTime
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column {
                 Text(text = displayTitle, color = MaterialTheme.colorScheme.onBackground, fontSize = 28.sp, fontWeight = FontWeight.Black)
-                Text(text = subtitleText, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = pulseAlpha), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = subtitleText,
+                        color = if (staleHint != null) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = pulseAlpha),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    staleHint?.let { badge ->
+                        Surface(
+                            color = Color(0xFFF59E0B).copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = badge,
+                                color = Color(0xFFF59E0B),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
             }
             if (currentScreen != "PROFILE" ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -546,6 +597,7 @@ fun GlobalTopBar(currentScreen: String, onProfileClick: () -> Unit, onExportTime
         }
     }
 }
+
 @Composable
 fun BottomNavigation(currentTab: String, availableTabs: List<String>, onSelect: (String) -> Unit) {
     val allTabs = listOf(
@@ -618,6 +670,7 @@ fun BottomNavigation(currentTab: String, availableTabs: List<String>, onSelect: 
         }
     }
 }
+
 @Composable
 fun FloatingDockContainer(currentScreen: String, items: List<String>, offsetX: Float, offsetY: Float, screenWidthPx: Float, screenHeightPx: Float, onSyncClick: (String, Boolean) -> Unit, onSelect: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
@@ -681,6 +734,7 @@ fun FloatingDockContainer(currentScreen: String, items: List<String>, offsetX: F
         }
     }
 }
+
 @Composable
 fun HomepagePermissionHandler() {
     val context = LocalContext.current

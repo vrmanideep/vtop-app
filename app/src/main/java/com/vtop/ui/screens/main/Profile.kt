@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Edit
@@ -121,6 +122,7 @@ import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import com.vtop.BuildConfig
+import com.vtop.core.AppState
 import com.vtop.core.CourseReminder
 import com.vtop.core.SharedVaultBridge
 import com.vtop.models.ExamScheduleModel
@@ -204,6 +206,8 @@ fun Profile(
     onDeleteReminder: (String) -> Unit,
     lastSyncTime: String,
     onSyncClick: (Boolean) -> Unit,
+    onStopSyncClick: () -> Unit = {},
+    isSyncRunning: Boolean = false,
     onForceAttendanceSync: () -> Unit,
     isForceAttendanceSyncing: Boolean,
     onForceTimetableSync: () -> Unit,
@@ -315,6 +319,8 @@ fun Profile(
     var keepPortalResponsiveDuringSync by remember { mutableStateOf(SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "PARALLEL_PORTAL_SESSION", false)) }
     var syncDropdownExpanded by remember { mutableStateOf(false) }
     val syncOptions = mapOf(0 to "None", 1 to "1 hr", 2 to "2 hrs", 4 to "4 hrs", 8 to "8 hrs")
+    val liveSyncStatus by AppState.syncStatus
+    val activeSync = isSyncRunning || liveSyncStatus != "IDLE"
 
     LaunchedEffect(appError) {
         if (appError != null && (appError.contains("Invalid username or password") || appError.contains("password has changed"))) {
@@ -471,26 +477,61 @@ fun Profile(
                         modifier = Modifier
                             .fillMaxWidth()
                             .combinedClickable(
-                                onClick = { onSyncClick(false) },
-                                onLongClick = { onSyncClick(true) }
+                                onClick = { if (!activeSync) onSyncClick(false) },
+                                onLongClick = { if (!activeSync) onSyncClick(true) }
                             )
                             .padding(16.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Last Synced", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (activeSync) "Sync in Progress" else "Last Synced",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = formatLastSync(lastSyncTime.toLongOrNull() ?: 0L),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = if (activeSync && liveSyncStatus != "IDLE") {
+                                    liveSyncStatus
+                                } else {
+                                    formatLastSync(lastSyncTime.toLongOrNull() ?: 0L)
+                                },
+                                color = if (activeSync) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Box(modifier = Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), CircleShape).padding(8.dp)) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Sync", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        if (activeSync) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f))
+                                    .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                    .clickable { onStopSyncClick() }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Stop,
+                                    contentDescription = "Stop Sync",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Stop",
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        } else {
+                            Box(modifier = Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), CircleShape).padding(8.dp)) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Sync", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            }
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
@@ -1609,7 +1650,6 @@ fun Profile(
             AcademicCalendarScreen(onBack = { currentPage = ProfilePage.MAIN })
         }
         ProfilePage.PORTAL -> {
-            // Portal is handled globally as a sub-screen overlay in MainScreen.kt
         }
     }
 }
