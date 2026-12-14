@@ -3,6 +3,8 @@
 package com.vtop.sync
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -13,7 +15,6 @@ import com.vtop.core.*
 import com.vtop.logic.*
 import com.vtop.models.AcademicCalendarEvent
 import com.vtop.models.ExamScheduleModel
-import com.vtop.models.OutingModel
 import com.vtop.network.FacultyScraper
 import com.vtop.network.VtopClient
 import com.vtop.network.VtopException
@@ -36,6 +37,7 @@ import kotlinx.coroutines.sync.withLock
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import kotlin.coroutines.coroutineContext
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -58,6 +60,9 @@ object SyncManager {
 
     private val syncScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val executionMutex = Mutex()
+
+    @Volatile
+    private var activeSyncJob: Job? = null
 
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing = _isSyncing.asStateFlow()
@@ -128,6 +133,8 @@ object SyncManager {
 
     fun cancelActiveSync() {
         Log.i(TAG, "User explicitly requested sync cancellation.")
+        activeSyncJob?.cancel(CancellationException("Cancelled by user"))
+        activeSyncJob = null
         _isSyncing.value = false
         EventBus.tryEmit(AppEvent.SyncStatusChanged("IDLE"))
     }
@@ -135,6 +142,20 @@ object SyncManager {
     fun cancelActiveSync(context: Context) {
         cancelActiveSync()
         WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIFIED_SYNC_WORK_NAME)
+    }
+
+    private fun hasValidatedNetwork(context: Context): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (e: Exception) {
+            Log.w(TAG, "Connectivity pre-flight check failed; proceeding anyway", e)
+            true
+        }
     }
 
     private fun String?.clean(): String {
@@ -157,6 +178,38 @@ object SyncManager {
                 msg.contains("reset")
     }
 
+    private suspend inline fun runIsolatedModule(
+        context: Context,
+        moduleKey: String,
+        moduleLabel: String,
+        crossinline block: suspend () -> Unit
+    ): Boolean {
+        return try {
+            block()
+            Vault.saveModuleSyncTimestamp(context, moduleKey)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VtopException.InvalidCredentials) {
+            throw e
+        } catch (e: VtopException.AuthenticationFailed) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Isolated module sync failed [$moduleKey]: ${e.message}", e)
+            Telemetry.log(
+                level = TelemetryStatus.ERROR,
+                tag = TAG,
+                message = "$moduleLabel sync failed: ${e.message ?: e.javaClass.simpleName}",
+                module = TelemetryModule.SYNC,
+                metadata = mapOf(
+                    "moduleKey" to moduleKey,
+                    "exception" to e.javaClass.simpleName
+                )
+            )
+            false
+        }
+    }
+
     suspend fun executeSync(
         context: Context,
         triggerTag: String = TAG_MANUAL,
@@ -167,6 +220,7 @@ object SyncManager {
         isExamSync: Boolean = false
     ): Boolean = executionMutex.withLock {
         val isManual = triggerTag == TAG_MANUAL
+        activeSyncJob = coroutineContext[Job]
 
         Telemetry.log(
             level = TelemetryStatus.INFO,
@@ -189,6 +243,22 @@ object SyncManager {
 
         try {
             _isSyncing.value = true
+            updateStatus("Checking network...")
+
+            if (!hasValidatedNetwork(context)) {
+                Telemetry.log(
+                    level = TelemetryStatus.WARNING,
+                    tag = TAG,
+                    message = "Sync skipped: No validated internet connection",
+                    module = TelemetryModule.SYNC,
+                    metadata = mapOf("triggerTag" to triggerTag)
+                )
+                if (isManual) {
+                    EventBus.tryEmit(AppEvent.ToastMessage("No internet connection."))
+                }
+                return false
+            }
+
             updateStatus("Initializing...")
 
             val existingClient = SessionManager.getSyncClient()
@@ -347,37 +417,54 @@ object SyncManager {
             val showOutings = SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "SHOW_OUTINGS", true)
             val priority = priorityTab?.takeIf { it.isNotBlank() }?.uppercase(Locale.ENGLISH)
 
+            val failedModules = mutableListOf<String>()
+
             TelemetryTracer.trace("Priority Fetch", TelemetryModule.SYNC) {
                 when (priority) {
                     "HOME" -> {
                         updateStatus("Syncing Timetable...")
-                        syncTimetable(context, client, semId)
+                        if (!runIsolatedModule(context, "HOME", "Timetable") {
+                                syncTimetable(context, client, semId)
+                            }) failedModules.add("Timetable")
                     }
                     "ATTENDANCE" -> {
                         updateStatus("Syncing Attendance...")
-                        AttendanceSyncEngine.sync(context, client, semId, authorizedId, AttendanceSyncMode.OPTIMIZED, "ATT_OPT")
+                        if (!runIsolatedModule(context, "ATTENDANCE", "Attendance") {
+                                AttendanceSyncEngine.sync(context, client, semId, authorizedId, AttendanceSyncMode.OPTIMIZED, "ATT_OPT")
+                            }) failedModules.add("Attendance")
                     }
                     "EXAMS" -> {
                         updateStatus("Syncing Exams...")
-                        syncExams(context, client, semId, notifySeatChanges = isExamSync)
+                        if (!runIsolatedModule(context, "EXAMS", "Exams") {
+                                syncExams(context, client, semId, notifySeatChanges = isExamSync)
+                            }) failedModules.add("Exams")
                     }
                     "MARKS" -> {
                         updateStatus("Syncing Marks & Grades...")
-                        syncMarks(context, client, semId, notifyNewMarks = !isManual)
+                        if (!runIsolatedModule(context, "MARKS", "Marks & Grades") {
+                                syncMarks(context, client, semId, notifyNewMarks = !isManual)
+                            }) failedModules.add("Marks")
                     }
                     "OUTINGS" -> {
                         if (showOutings) {
                             updateStatus("Syncing Outings...")
-                            syncOutings(context, client, authorizedId)
+                            if (!runIsolatedModule(context, "OUTINGS", "Outings") {
+                                    syncOutings(context, client, authorizedId)
+                                }) failedModules.add("Outings")
                         }
                     }
                     "PROFILE" -> {
                         updateStatus("Syncing Profile...")
-                        val profileHtml = client.fetchProfileRawHtml(null)
-                        ProfileRepository.update(context, ProfileParser.parse(profileHtml))
+                        if (!runIsolatedModule(context, "PROFILE", "Profile") {
+                                val profileHtml = client.fetchProfileRawHtml(null)
+                                    ?: throw VtopException.ServerError("Profile response was empty")
+                                ProfileRepository.update(context, ProfileParser.parse(profileHtml))
+                            }) failedModules.add("Profile")
                     }
                     "CALENDAR" -> {
-                        syncCalendar(context, client, semId, emitUpdatedEvent = !isManual)
+                        if (!runIsolatedModule(context, "CALENDAR", "Calendar") {
+                                syncCalendar(context, client, semId, emitUpdatedEvent = !isManual)
+                            }) failedModules.add("Calendar")
                     }
                 }
             }
@@ -385,41 +472,56 @@ object SyncManager {
             TelemetryTracer.trace("Background Sync", TelemetryModule.SYNC) {
                 if (priority != "HOME") {
                     updateStatus("Syncing Timetable...")
-                    syncTimetable(context, client, semId)
+                    if (!runIsolatedModule(context, "HOME", "Timetable") {
+                            syncTimetable(context, client, semId)
+                        }) failedModules.add("Timetable")
                 }
                 if (priority != "ATTENDANCE") {
                     updateStatus("Syncing Attendance...")
-                    AttendanceSyncEngine.sync(
-                        context,
-                        client,
-                        semId,
-                        authorizedId,
-                        AttendanceSyncMode.OPTIMIZED,
-                        if (isManual) "ATT_OPT" else "ATT_OPT_BG"
-                    )
+                    if (!runIsolatedModule(context, "ATTENDANCE", "Attendance") {
+                            AttendanceSyncEngine.sync(
+                                context,
+                                client,
+                                semId,
+                                authorizedId,
+                                AttendanceSyncMode.OPTIMIZED,
+                                if (isManual) "ATT_OPT" else "ATT_OPT_BG"
+                            )
+                        }) failedModules.add("Attendance")
                 }
                 if (priority != "EXAMS") {
                     updateStatus("Syncing Exams...")
-                    syncExams(context, client, semId, notifySeatChanges = isExamSync)
+                    if (!runIsolatedModule(context, "EXAMS", "Exams") {
+                            syncExams(context, client, semId, notifySeatChanges = isExamSync)
+                        }) failedModules.add("Exams")
                 }
                 if (priority != "MARKS") {
                     updateStatus("Syncing Marks & Grades...")
-                    syncMarks(context, client, semId, notifyNewMarks = !isManual)
+                    if (!runIsolatedModule(context, "MARKS", "Marks & Grades") {
+                            syncMarks(context, client, semId, notifyNewMarks = !isManual)
+                        }) failedModules.add("Marks")
                 }
                 if (priority != "OUTINGS" && showOutings) {
                     updateStatus("Syncing Outings...")
-                    syncOutings(context, client, authorizedId)
+                    if (!runIsolatedModule(context, "OUTINGS", "Outings") {
+                            syncOutings(context, client, authorizedId)
+                        }) failedModules.add("Outings")
                 }
                 if (priority != "PROFILE") {
                     updateStatus("Syncing Profile...")
-                    val profileHtml = client.fetchProfileRawHtml(null)
-                    ProfileRepository.update(context, ProfileParser.parse(profileHtml))
+                    if (!runIsolatedModule(context, "PROFILE", "Profile") {
+                            val profileHtml = client.fetchProfileRawHtml(null)
+                                ?: throw VtopException.ServerError("Profile response was empty")
+                            ProfileRepository.update(context, ProfileParser.parse(profileHtml))
+                        }) failedModules.add("Profile")
                 }
 
                 if (priority != "CALENDAR") {
                     val existingCalendar = Vault.getAcademicCalendar(context, semId)
                     if (existingCalendar.isEmpty()) {
-                        syncCalendar(context, client, semId, emitUpdatedEvent = !isManual)
+                        if (!runIsolatedModule(context, "CALENDAR", "Calendar") {
+                                syncCalendar(context, client, semId, emitUpdatedEvent = !isManual)
+                            }) failedModules.add("Calendar")
                     }
                 }
 
@@ -446,10 +548,28 @@ object SyncManager {
             Vault.saveLastSyncTime(context)
             if (isManual) {
                 EventBus.tryEmit(AppEvent.SyncCompleted)
-                EventBus.tryEmit(AppEvent.ToastMessage("Sync Complete!"))
+                if (failedModules.isEmpty()) {
+                    EventBus.tryEmit(AppEvent.ToastMessage("Sync Complete!"))
+                } else {
+                    EventBus.tryEmit(
+                        AppEvent.ToastMessage(
+                            "Synced with errors in: ${failedModules.joinToString(", ")}",
+                            isLong = true
+                        )
+                    )
+                }
             }
             return true
         } catch (e: CancellationException) {
+            Telemetry.log(
+                level = TelemetryStatus.WARNING,
+                tag = TAG,
+                message = "Sync cancelled by user ($triggerTag)",
+                module = TelemetryModule.SYNC
+            )
+            if (isManual) {
+                EventBus.tryEmit(AppEvent.ToastMessage("Sync stopped."))
+            }
             throw e
         } catch (e: VtopException.InvalidCredentials) {
             Telemetry.log(
@@ -505,6 +625,7 @@ object SyncManager {
             }
             return false
         } finally {
+            activeSyncJob = null
             _isSyncing.value = false
             EventBus.tryEmit(AppEvent.SyncStatusChanged("IDLE"))
         }
@@ -513,6 +634,7 @@ object SyncManager {
     private fun syncTimetable(context: Context, client: VtopClient, semId: String) {
         TelemetryTracer.trace("Timetable", TelemetryModule.SYNC) {
             val html = client.fetchTimetableRawHtml(semId, null)
+                ?: throw VtopException.ServerError("Timetable response was empty")
             val data = TimetableParser.parse(html)
             TimetableRepository.update(context, data)
         }
@@ -522,6 +644,7 @@ object SyncManager {
         TelemetryTracer.trace("Exam Schedule", TelemetryModule.SYNC) {
             val oldExams: List<ExamScheduleModel> = Vault.getExamSchedule(context) ?: emptyList()
             val html = client.fetchExamScheduleRawHtml(semId, null)
+                ?: throw VtopException.ServerError("Exam schedule response was empty")
             val data = ExamScheduleParser.parse(html)
             if (notifySeatChanges && data.isNotEmpty() && oldExams.isNotEmpty()) {
                 val sdf = SimpleDateFormat("dd-MMM-yyyy", Locale.ENGLISH)
@@ -571,8 +694,11 @@ object SyncManager {
         TelemetryTracer.trace("Marks & Grades", TelemetryModule.SYNC) {
             val oldMarks = Vault.getMarks(context) ?: emptyList()
             val marksHtml = client.fetchMarksRawHtml(semId, null)
+                ?: throw VtopException.ServerError("Marks response was empty")
             val gradesHtml = client.fetchGradesRawHtml(semId, null)
+                ?: throw VtopException.ServerError("Grades response was empty")
             val historyHtml = client.fetchHistoryRawHtml(null)
+                ?: throw VtopException.ServerError("Grade history response was empty")
 
             val registeredSemMaps = client.fetchSemesters()
             if (registeredSemMaps.isNotEmpty()) {
@@ -619,6 +745,9 @@ object SyncManager {
             val genHtml = client.fetchGeneralOutingRawHtml(authorizedId, null)
             val weekHtml = client.fetchWeekendOutingRawHtml(authorizedId, null)
             val vacHtml = client.fetchVacationOutingRawHtml(authorizedId, null)
+            if (genHtml == null && weekHtml == null && vacHtml == null) {
+                throw VtopException.ServerError("All outing endpoints returned empty responses")
+            }
             val allOutings = OutingParser.parseGeneral(genHtml ?: "") +
                     OutingParser.parseWeekend(weekHtml ?: "") +
                     OutingParser.parseVacation(vacHtml ?: "")

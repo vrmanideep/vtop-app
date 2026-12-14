@@ -50,6 +50,7 @@ public class Vault {
     private static final String KEY_MARKS_SEM_PREFIX = "OFFLINE_MARKS_SEM_";
     private static final String KEY_OUTINGS = "OFFLINE_OUTINGS";
     private static final String KEY_LAST_SYNC = "LAST_SYNC_TIME";
+    private static final String KEY_MODULE_SYNC_PREFIX = "MODULE_SYNC_TS_";
     private static final String KEY_SEM_ID = "SELECTED_SEM_ID";
     private static final String KEY_SEM_NAME = "SELECTED_SEM_NAME";
     private static final String KEY_SEMESTER_OPTIONS = "OFFLINE_SEM_OPTIONS";
@@ -240,6 +241,7 @@ public class Vault {
     public static void saveAttendance(Context context, List<AttendanceModel> list) {
         putStr(context, PUBLIC_PREFS, KEY_ATTENDANCE, new Gson().toJson(list));
     }
+
     @SuppressLint("ApplySharedPref")
     public static void saveAttendanceStartDatesForSem(Context context, String semId, Map<String, String> startDates) {
         if (semId == null || semId.trim().isEmpty()) return;
@@ -426,6 +428,26 @@ public class Vault {
 
     public static long getLastSyncTimestamp(Context context) {
         return SharedVaultBridge.getLong(context, PUBLIC_PREFS, "LAST_SYNC_TIMESTAMP", 0L);
+    }
+
+    public static void saveModuleSyncTimestamp(Context context, String moduleKey) {
+        if (moduleKey == null || moduleKey.trim().isEmpty()) return;
+        SharedVaultBridge.putLong(
+                context,
+                PUBLIC_PREFS,
+                KEY_MODULE_SYNC_PREFIX + moduleKey.trim().toUpperCase(Locale.ENGLISH),
+                System.currentTimeMillis()
+        );
+    }
+
+    public static long getModuleSyncTimestamp(Context context, String moduleKey) {
+        if (moduleKey == null || moduleKey.trim().isEmpty()) return 0L;
+        return SharedVaultBridge.getLong(
+                context,
+                PUBLIC_PREFS,
+                KEY_MODULE_SYNC_PREFIX + moduleKey.trim().toUpperCase(Locale.ENGLISH),
+                0L
+        );
     }
 
     public static void saveSelectedSemester(Context context, String id, String name) {
