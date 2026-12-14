@@ -80,6 +80,7 @@ class MainActivity : FragmentActivity() {
     private lateinit var sharedPrefs: SharedPreferences
     private val isDataLoaded = mutableStateOf(false)
     private val updateTriggerFlow = MutableStateFlow(false)
+    private val shortcutActionFlow = MutableStateFlow<String?>(null)
 
     private fun refreshAllOutingsSync(client: VtopClient, regNo: String) {
         try {
@@ -114,6 +115,13 @@ class MainActivity : FragmentActivity() {
         if (intent.getBooleanExtra("SHOW_UPDATE", false) || intent.action == "SHOW_UPDATE") {
             AppState.autoStartUpdateDownload.value = intent.getBooleanExtra("AUTO_DOWNLOAD_UPDATE", false)
             updateTriggerFlow.value = true
+        }
+        when (intent.action) {
+            AppShortcuts.ACTION_SIMULATOR,
+            AppShortcuts.ACTION_OUTINGS,
+            AppShortcuts.ACTION_OUTPASS -> {
+                shortcutActionFlow.value = intent.action
+            }
         }
     }
 
@@ -156,6 +164,15 @@ class MainActivity : FragmentActivity() {
         ThemeManager.customAccent.value = Color(SharedVaultBridge.getInt(this, "VTOP_PREFS", "CUSTOM_ACCENT", defaultAccentInt))
 
         NotificationHelper.createNotificationChannel(this)
+        AppShortcuts.setupDynamicShortcuts(this)
+
+        when (intent?.action) {
+            AppShortcuts.ACTION_SIMULATOR,
+            AppShortcuts.ACTION_OUTINGS,
+            AppShortcuts.ACTION_OUTPASS -> {
+                shortcutActionFlow.value = intent?.action
+            }
+        }
 
         if (intent?.getBooleanExtra("SHOW_UPDATE", false) == true || intent?.action == "SHOW_UPDATE") {
             AppState.autoStartUpdateDownload.value = intent?.getBooleanExtra("AUTO_DOWNLOAD_UPDATE", false) == true
@@ -249,8 +266,7 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            AppShortcuts.setupDynamicShortcuts(this)
-            val shortcutAction = intent?.action
+            val shortcutAction by shortcutActionFlow.collectAsState()
 
             var showOtaGooglePrompt by remember { mutableStateOf(!Vault.hasPromptedGoogleSignIn(this@MainActivity) && Vault.getGoogleEmail(this@MainActivity).isEmpty()) }
             val triggerUpdate by updateTriggerFlow.collectAsState()
@@ -307,6 +323,10 @@ class MainActivity : FragmentActivity() {
                                     MainScreen(
                                         navController = navController,
                                         initialShortcutAction = shortcutAction,
+                                        onShortcutConsumed = {
+                                            shortcutActionFlow.value = null
+                                            intent?.action = null
+                                        },
                                         onSyncClick = { activeTab, forceNewSession ->
                                             SyncManager.enqueueSync(
                                                 context = this@MainActivity,

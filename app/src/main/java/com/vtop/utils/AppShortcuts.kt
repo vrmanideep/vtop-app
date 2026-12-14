@@ -8,11 +8,27 @@ import androidx.core.graphics.drawable.IconCompat
 import com.vtop.ui.MainActivity
 
 object AppShortcuts {
+    const val ACTION_SIMULATOR = "com.vtop.SHORTCUT_SIMULATOR"
+    const val ACTION_OUTINGS = "com.vtop.SHORTCUT_OUTINGS"
+    const val ACTION_OUTPASS = "com.vtop.SHORTCUT_OUTPASS"
+
     fun setupDynamicShortcuts(context: Context) {
-        // 1. Bunk Simulator Shortcut
+        // 1. Latest Approved Outpass Shortcut
+        val outpassIntent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_OUTPASS
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val outpassShortcut = ShortcutInfoCompat.Builder(context, "id_outpass")
+            .setShortLabel("Outpass")
+            .setLongLabel("Open Approved Outpass")
+            .setIcon(IconCompat.createWithResource(context, android.R.drawable.ic_menu_agenda))
+            .setIntent(outpassIntent)
+            .build()
+
+        // 2. Bunk Simulator Shortcut
         val simulatorIntent = Intent(context, MainActivity::class.java).apply {
-            action = "com.vtop.SHORTCUT_SIMULATOR"
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            action = ACTION_SIMULATOR
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val simulatorShortcut = ShortcutInfoCompat.Builder(context, "id_simulator")
             .setShortLabel("Simulator")
@@ -21,10 +37,10 @@ object AppShortcuts {
             .setIntent(simulatorIntent)
             .build()
 
-        // 2. Outings Shortcut
+        // 3. Outings Shortcut
         val outingsIntent = Intent(context, MainActivity::class.java).apply {
-            action = "com.vtop.SHORTCUT_OUTINGS"
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            action = ACTION_OUTINGS
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val outingsShortcut = ShortcutInfoCompat.Builder(context, "id_outings")
             .setShortLabel("Outings")
@@ -33,6 +49,9 @@ object AppShortcuts {
             .setIntent(outingsIntent)
             .build()
 
-        ShortcutManagerCompat.setDynamicShortcuts(context, listOf(simulatorShortcut, outingsShortcut))
+        ShortcutManagerCompat.setDynamicShortcuts(
+            context,
+            listOf(outpassShortcut, simulatorShortcut, outingsShortcut)
+        )
     }
 }

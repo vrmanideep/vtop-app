@@ -74,6 +74,8 @@ import com.vtop.sync.SyncManager
 import com.vtop.ui.components.OtpForm
 import com.vtop.ui.screens.portal.VtopPortalScreen
 import com.vtop.ui.theme.*
+import com.vtop.utils.AppShortcuts
+import com.vtop.utils.OutpassCacheManager
 import com.vtop.utils.Vault
 import com.vtop.widget.NextClassWidget
 import com.vtop.ui.viewmodels.MainViewModel
@@ -81,6 +83,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
@@ -92,6 +95,7 @@ fun MainScreen(
     navController: NavController,
     viewModel: MainViewModel = viewModel(),
     initialShortcutAction: String? = null,
+    onShortcutConsumed: () -> Unit = {},
     onSyncClick: (String, Boolean) -> Unit,
     onLogoutClick: Runnable,
     outingHandler: OutingActionHandler,
@@ -125,15 +129,12 @@ fun MainScreen(
     var showHolidaysOnHome by remember { mutableStateOf(sharedPrefs.getBoolean("SHOW_HOLIDAYS_ON_HOME", true)) }
     var showCalculator by remember { mutableStateOf(false) }
     var selectedGradeDetailCourse by remember { mutableStateOf<GradeHistoryItem?>(null) }
+    var shortcutOutpassFile by remember { mutableStateOf<File?>(null) }
 
     LaunchedEffect(Unit) {
         if (sharedPrefs.contains("CUSTOM_ACCENT")) ThemeManager.customAccent.value = Color(sharedPrefs.getInt("CUSTOM_ACCENT", 0))
         if (sharedPrefs.contains("USE_DYNAMIC_COLOR")) ThemeManager.useDynamicColor.value = sharedPrefs.getBoolean("USE_DYNAMIC_COLOR", true)
         sharedPrefs.getString("APP_THEME", null)?.let { try { ThemeManager.themeMode.value = AppThemeMode.valueOf(it) } catch (_: Exception) {} }
-    }
-
-    LaunchedEffect(initialShortcutAction) {
-        if (initialShortcutAction == "com.vtop.SHORTCUT_SIMULATOR") navController.navigate("simulator")
     }
 
     val navItems = remember(uiState.showOutings) {
@@ -144,9 +145,38 @@ fun MainScreen(
         list
     }
 
-    LaunchedEffect(Unit) {
-        if (initialShortcutAction == "com.vtop.SHORTCUT_OUTINGS" && navItems.contains("OUTINGS")) {
-            viewModel.updateTab("OUTINGS")
+    LaunchedEffect(initialShortcutAction) {
+        val action = initialShortcutAction ?: return@LaunchedEffect
+        when (action) {
+            AppShortcuts.ACTION_SIMULATOR -> {
+                onShortcutConsumed()
+                navController.navigate("simulator")
+            }
+            AppShortcuts.ACTION_OUTINGS -> {
+                onShortcutConsumed()
+                viewModel.updateTab("OUTINGS")
+            }
+            AppShortcuts.ACTION_OUTPASS -> {
+                onShortcutConsumed()
+                val cachedOutings = outingsData.ifEmpty { Vault.getOutings(context) }
+                val latestApproved = cachedOutings
+                    .filter { OutpassCacheManager.isStrictlyApproved(it.status) }
+                    .sortedByDescending { it.fromDate }
+                    .firstOrNull { OutpassCacheManager.isPassCached(context, it.id) }
+
+                val cachedFile = latestApproved?.let { OutpassCacheManager.getCachedPass(context, it.id) }
+                    ?: File(context.filesDir, "outpasses")
+                        .takeIf { it.exists() }
+                        ?.listFiles { f -> f.isFile && f.extension.equals("pdf", ignoreCase = true) }
+                        ?.maxByOrNull { it.lastModified() }
+
+                if (cachedFile != null && cachedFile.exists()) {
+                    shortcutOutpassFile = cachedFile
+                } else {
+                    viewModel.updateTab("OUTINGS")
+                    Toast.makeText(context, "No cached approved outpass found.", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -162,7 +192,7 @@ fun MainScreen(
         Unit
     }
 
-    BackHandler(enabled = !showCalculator && selectedGradeDetailCourse == null && (uiState.showPortal || (uiState.currentTab != "HOME" && !uiState.isProfileSubPage))) {
+    BackHandler(enabled = shortcutOutpassFile == null && !showCalculator && selectedGradeDetailCourse == null && (uiState.showPortal || (uiState.currentTab != "HOME" && !uiState.isProfileSubPage))) {
         if (uiState.showPortal) viewModel.updatePortalVisibility(false) else viewModel.updateTab("HOME")
     }
 
@@ -482,6 +512,12 @@ fun MainScreen(
                     historyData = historyItems,
                     onBack = { selectedGradeDetailCourse = null }
                 )
+            }
+        }
+
+        shortcutOutpassFile?.let { pdfFile ->
+            InAppPdfViewer(pdfFile = pdfFile) {
+                shortcutOutpassFile = null
             }
         }
     }
