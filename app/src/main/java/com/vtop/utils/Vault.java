@@ -11,6 +11,7 @@ import androidx.security.crypto.MasterKey;
 
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
+import com.vtop.core.ReminderManager;
 import com.vtop.core.SharedVaultBridge;
 import com.vtop.logic.CreditBasketItem;
 import com.vtop.logic.CurriculumCourseMapping;
@@ -23,6 +24,7 @@ import com.vtop.models.CourseGrade;
 import com.vtop.models.GradeHistoryItem;
 import com.vtop.models.CGPASummary;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
@@ -534,6 +536,115 @@ public class Vault {
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) {
             return new ArrayList<>();
+        }
+    }
+
+    public static String exportBackupJson(Context context) {
+        try {
+            JSONObject root = new JSONObject();
+            root.put("schema", "vtop_vault_backup");
+            root.put("version", 1);
+            root.put("exportedAt", System.currentTimeMillis());
+
+            JSONObject prefs = new JSONObject();
+            prefs.put("APP_THEME", getStr(context, APP_PREFS, "APP_THEME", "SYSTEM"));
+            prefs.put("USE_DYNAMIC_COLOR", SharedVaultBridge.getBoolean(context, APP_PREFS, "USE_DYNAMIC_COLOR", true));
+            if (context.getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE).contains("CUSTOM_ACCENT")) {
+                prefs.put("CUSTOM_ACCENT", SharedVaultBridge.getInt(context, APP_PREFS, "CUSTOM_ACCENT", 0));
+            }
+            prefs.put("NAV_STYLE", getStr(context, APP_PREFS, "NAV_STYLE", "DOCK"));
+            prefs.put("MERGE_LABS", SharedVaultBridge.getBoolean(context, APP_PREFS, "MERGE_LABS", true));
+            prefs.put("MERGE_MARKS", SharedVaultBridge.getBoolean(context, APP_PREFS, "MERGE_MARKS", false));
+            prefs.put("SHOW_OUTINGS", SharedVaultBridge.getBoolean(context, APP_PREFS, "SHOW_OUTINGS", true));
+            prefs.put("SHOW_HOLIDAYS_ON_HOME", SharedVaultBridge.getBoolean(context, APP_PREFS, "SHOW_HOLIDAYS_ON_HOME", true));
+            prefs.put("SHOW_GRADE_BELL_CURVE", SharedVaultBridge.getBoolean(context, APP_PREFS, "SHOW_GRADE_BELL_CURVE", true));
+            prefs.put("AUTO_SYNC_INTERVAL", SharedVaultBridge.getInt(context, APP_PREFS, "AUTO_SYNC_INTERVAL", 8));
+            prefs.put("PARALLEL_PORTAL_SESSION", SharedVaultBridge.getBoolean(context, APP_PREFS, "PARALLEL_PORTAL_SESSION", false));
+            root.put("preferences", prefs);
+
+            JSONObject calTemplates = new JSONObject();
+            calTemplates.put("CALENDAR_TITLE", getStr(context, APP_PREFS, "CALENDAR_TITLE", "{courseCode} ({slot}) - {venue}"));
+            calTemplates.put("CALENDAR_DESC", getStr(context, APP_PREFS, "CALENDAR_DESC", "Instructor: {faculty}\nType: {courseType}\nClass ID: {classId}"));
+            calTemplates.put("CALENDAR_LOC", getStr(context, APP_PREFS, "CALENDAR_LOC", "{venue}"));
+            root.put("calendarTemplates", calTemplates);
+
+            String remindersJson = ReminderManager.INSTANCE.getExportJsonString(context);
+            root.put("reminders", new JSONArray(remindersJson));
+
+            return root.toString(2);
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to export backup JSON", e);
+            return null;
+        }
+    }
+
+    public static boolean importBackupJson(Context context, String rawJson) {
+        if (rawJson == null || rawJson.trim().isEmpty()) return false;
+        try {
+            JSONObject root = new JSONObject(rawJson);
+            if (!"vtop_vault_backup".equals(root.optString("schema"))) {
+                return false;
+            }
+
+            JSONObject prefs = root.optJSONObject("preferences");
+            if (prefs != null) {
+                if (prefs.has("APP_THEME")) {
+                    putStr(context, APP_PREFS, "APP_THEME", prefs.getString("APP_THEME"));
+                }
+                if (prefs.has("USE_DYNAMIC_COLOR")) {
+                    SharedVaultBridge.putBoolean(context, APP_PREFS, "USE_DYNAMIC_COLOR", prefs.getBoolean("USE_DYNAMIC_COLOR"));
+                }
+                if (prefs.has("CUSTOM_ACCENT")) {
+                    SharedVaultBridge.putInt(context, APP_PREFS, "CUSTOM_ACCENT", prefs.getInt("CUSTOM_ACCENT"));
+                }
+                if (prefs.has("NAV_STYLE")) {
+                    putStr(context, APP_PREFS, "NAV_STYLE", prefs.getString("NAV_STYLE"));
+                }
+                if (prefs.has("MERGE_LABS")) {
+                    SharedVaultBridge.putBoolean(context, APP_PREFS, "MERGE_LABS", prefs.getBoolean("MERGE_LABS"));
+                }
+                if (prefs.has("MERGE_MARKS")) {
+                    SharedVaultBridge.putBoolean(context, APP_PREFS, "MERGE_MARKS", prefs.getBoolean("MERGE_MARKS"));
+                }
+                if (prefs.has("SHOW_OUTINGS")) {
+                    SharedVaultBridge.putBoolean(context, APP_PREFS, "SHOW_OUTINGS", prefs.getBoolean("SHOW_OUTINGS"));
+                }
+                if (prefs.has("SHOW_HOLIDAYS_ON_HOME")) {
+                    SharedVaultBridge.putBoolean(context, APP_PREFS, "SHOW_HOLIDAYS_ON_HOME", prefs.getBoolean("SHOW_HOLIDAYS_ON_HOME"));
+                }
+                if (prefs.has("SHOW_GRADE_BELL_CURVE")) {
+                    SharedVaultBridge.putBoolean(context, APP_PREFS, "SHOW_GRADE_BELL_CURVE", prefs.getBoolean("SHOW_GRADE_BELL_CURVE"));
+                }
+                if (prefs.has("AUTO_SYNC_INTERVAL")) {
+                    SharedVaultBridge.putInt(context, APP_PREFS, "AUTO_SYNC_INTERVAL", prefs.getInt("AUTO_SYNC_INTERVAL"));
+                }
+                if (prefs.has("PARALLEL_PORTAL_SESSION")) {
+                    SharedVaultBridge.putBoolean(context, APP_PREFS, "PARALLEL_PORTAL_SESSION", prefs.getBoolean("PARALLEL_PORTAL_SESSION"));
+                }
+            }
+
+            JSONObject calTemplates = root.optJSONObject("calendarTemplates");
+            if (calTemplates != null) {
+                if (calTemplates.has("CALENDAR_TITLE")) {
+                    putStr(context, APP_PREFS, "CALENDAR_TITLE", calTemplates.getString("CALENDAR_TITLE"));
+                }
+                if (calTemplates.has("CALENDAR_DESC")) {
+                    putStr(context, APP_PREFS, "CALENDAR_DESC", calTemplates.getString("CALENDAR_DESC"));
+                }
+                if (calTemplates.has("CALENDAR_LOC")) {
+                    putStr(context, APP_PREFS, "CALENDAR_LOC", calTemplates.getString("CALENDAR_LOC"));
+                }
+            }
+
+            JSONArray remindersArray = root.optJSONArray("reminders");
+            if (remindersArray != null) {
+                ReminderManager.INSTANCE.importFromJsonString(context, remindersArray.toString());
+            }
+
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to import backup JSON", e);
+            return false;
         }
     }
 

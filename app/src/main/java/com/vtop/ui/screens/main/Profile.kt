@@ -124,6 +124,7 @@ import com.google.firebase.auth.GoogleAuthProvider
 import com.vtop.BuildConfig
 import com.vtop.core.AppState
 import com.vtop.core.CourseReminder
+import com.vtop.core.ReminderManager
 import com.vtop.core.SharedVaultBridge
 import com.vtop.models.ExamScheduleModel
 import com.vtop.models.SemesterOption
@@ -138,9 +139,12 @@ import com.vtop.ui.pages.ProfilePage
 import com.vtop.ui.screens.profile.LegalDocumentScreen
 import com.vtop.ui.screens.sub.*
 import com.vtop.ui.theme.AppThemeMode
+import com.vtop.ui.theme.VtopPrimaryBlue
 import com.vtop.utils.AnalyticsManager
+import com.vtop.utils.Vault
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
@@ -247,6 +251,79 @@ fun Profile(
     val context = LocalContext.current
     var showCalendarSheet by remember { mutableStateOf(false) }
     var availableCalendars by remember { mutableStateOf<List<CalendarInfo>>(emptyList()) }
+    var localReminders by remember(reminders) { mutableStateOf(reminders) }
+
+    var autoSyncInterval by remember { mutableIntStateOf(SharedVaultBridge.getInt(context, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 8)) }
+    var showGradeBellCurve by remember { mutableStateOf(SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "SHOW_GRADE_BELL_CURVE", true)) }
+    var keepPortalResponsiveDuringSync by remember { mutableStateOf(SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "PARALLEL_PORTAL_SESSION", false)) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val json = Vault.exportBackupJson(context)
+            if (json != null) {
+                try {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    }
+                    Toast.makeText(context, "Backup exported successfully", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Export failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            } else {
+                Toast.makeText(context, "Failed to generate backup", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val rawJson = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                if (rawJson != null && Vault.importBackupJson(context, rawJson)) {
+                    val restoredTheme = SharedVaultBridge.getString(context, "VTOP_PREFS", "APP_THEME", AppThemeMode.SYSTEM.name) ?: AppThemeMode.SYSTEM.name
+                    try { onThemeChange(AppThemeMode.valueOf(restoredTheme)) } catch (_: Exception) {}
+
+                    val restoredDynamic = SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "USE_DYNAMIC_COLOR", true)
+                    onDynamicColorChange(restoredDynamic)
+
+                    val restoredAccent = SharedVaultBridge.getInt(context, "VTOP_PREFS", "CUSTOM_ACCENT", VtopPrimaryBlue.toArgb())
+                    if (restoredAccent != 0) onAccentChange(Color(restoredAccent))
+
+                    val restoredNav = SharedVaultBridge.getString(context, "VTOP_PREFS", "NAV_STYLE", "DOCK") ?: "DOCK"
+                    onNavStyleChange(restoredNav)
+
+                    onMergeLabsChange(SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "MERGE_LABS", true))
+                    onMergeMarksChange(SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "MERGE_MARKS", false))
+                    onShowOutingsChange(SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "SHOW_OUTINGS", true))
+                    onShowHolidaysOnHomeChange(SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "SHOW_HOLIDAYS_ON_HOME", true))
+
+                    showGradeBellCurve = SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "SHOW_GRADE_BELL_CURVE", true)
+                    keepPortalResponsiveDuringSync = SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "PARALLEL_PORTAL_SESSION", false)
+
+                    val restoredInterval = SharedVaultBridge.getInt(context, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 8)
+                    autoSyncInterval = restoredInterval
+                    val workManager = WorkManager.getInstance(context)
+                    if (restoredInterval == 0 || !SharedVaultBridge.shouldRunBackgroundTasks(context)) {
+                        workManager.cancelUniqueWork("VTOP_BACKGROUND_SYNC")
+                    } else {
+                        val syncRequest = PeriodicWorkRequestBuilder<VtopSyncWorker>(restoredInterval.toLong(), TimeUnit.HOURS).build()
+                        workManager.enqueueUniquePeriodicWork("VTOP_BACKGROUND_SYNC", ExistingPeriodicWorkPolicy.REPLACE, syncRequest)
+                    }
+
+                    localReminders = ReminderManager.loadReminders(context)
+                    Toast.makeText(context, "Backup restored successfully", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Invalid backup file format", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(context, "Restore failed: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     val resources = LocalResources.current
     val googleSignInClient = remember(context, resources) {
@@ -270,7 +347,7 @@ fun Profile(
         }
     }
 
-    var googleEmail by remember { mutableStateOf(com.vtop.utils.Vault.getGoogleEmail(context)) }
+    var googleEmail by remember { mutableStateOf(Vault.getGoogleEmail(context)) }
     val googleSignInLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
         try {
@@ -282,7 +359,7 @@ fun Profile(
                 FirebaseAuth.getInstance().signInWithCredential(credential)
                     .addOnCompleteListener { authTask ->
                         if (authTask.isSuccessful) {
-                            com.vtop.utils.Vault.saveGoogleEmail(context, email)
+                            Vault.saveGoogleEmail(context, email)
                             googleEmail = email
                             Toast.makeText(context, "Email linked successfully!", Toast.LENGTH_SHORT).show()
                         } else {
@@ -314,9 +391,6 @@ fun Profile(
     var showCredDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
 
-    var autoSyncInterval by remember { mutableIntStateOf(SharedVaultBridge.getInt(context, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 8)) }
-    var showGradeBellCurve by remember { mutableStateOf(SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "SHOW_GRADE_BELL_CURVE", true)) }
-    var keepPortalResponsiveDuringSync by remember { mutableStateOf(SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "PARALLEL_PORTAL_SESSION", false)) }
     var syncDropdownExpanded by remember { mutableStateOf(false) }
     val syncOptions = mapOf(0 to "None", 1 to "1 hr", 2 to "2 hrs", 4 to "4 hrs", 8 to "8 hrs")
     val liveSyncStatus by AppState.syncStatus
@@ -563,7 +637,7 @@ fun Profile(
                             }
                             IconButton(onClick = {
                                 googleSignInClient.signOut().addOnCompleteListener {
-                                    com.vtop.utils.Vault.saveGoogleEmail(context, "")
+                                    Vault.saveGoogleEmail(context, "")
                                     googleEmail = ""
                                     Toast.makeText(context, "Google Account Unlinked", Toast.LENGTH_SHORT).show()
                                 }
@@ -1006,7 +1080,7 @@ fun Profile(
 
                 // --- REMINDERS ---
                 SectionHeader("UPCOMING REMINDERS")
-                if (reminders.isEmpty()) {
+                if (localReminders.isEmpty()) {
                     Text(
                         "No upcoming reminders.\nCreate one by tapping on a subject in home page.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1015,7 +1089,7 @@ fun Profile(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp)
                     )
                 } else {
-                    reminders.forEach { reminder ->
+                    localReminders.forEach { reminder ->
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             shape = RoundedCornerShape(12.dp),
@@ -1036,12 +1110,38 @@ fun Profile(
                                         Text(reminder.syllabus, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
-                                IconButton(onClick = { onDeleteReminder(reminder.id) }) {
+                                IconButton(onClick = {
+                                    localReminders = localReminders.filter { it.id != reminder.id }
+                                    onDeleteReminder(reminder.id)
+                                }) {
                                     Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
                     }
+                }
+
+                // --- BACKUP & RESTORE ---
+                SectionHeader("BACKUP & RESTORE")
+                CardGroup {
+                    SettingRow(
+                        label = "Export Backup (JSON)",
+                        value = "Preferences, accent colors, calendar templates & reminders",
+                        actionText = "Export",
+                        onClick = {
+                            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                            exportBackupLauncher.launch("vtop_backup_$stamp.json")
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
+                    SettingRow(
+                        label = "Restore from Backup",
+                        value = "Import settings & reminders from a JSON file",
+                        actionText = "Import",
+                        onClick = {
+                            importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                        }
+                    )
                 }
 
                 SectionHeader("SYSTEM")
@@ -1347,7 +1447,7 @@ fun Profile(
                         onDismissRequest = { showCalendarSelectionDialog = false },
                         title = { Text("Select Target Calendar", fontWeight = FontWeight.Bold) },
                         text = {
-                            androidx.compose.foundation.lazy.LazyColumn(
+                            LazyColumn(
                                 modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -1559,7 +1659,7 @@ fun Profile(
             }
 
             if (showCredDialog) {
-                val savedCreds = remember { com.vtop.utils.Vault.getCredentials(context) }
+                val savedCreds = remember { Vault.getCredentials(context) }
                 var tempReg by remember { mutableStateOf(savedCreds[0] ?: currentRegNo) }
                 var tempPass by remember { mutableStateOf(savedCreds[1] ?: currentPass) }
                 var passwordVisible by remember { mutableStateOf(false) }
@@ -1587,7 +1687,7 @@ fun Profile(
                     confirmButton = {
                         Button(
                             onClick = {
-                                com.vtop.utils.Vault.saveCredentials(context, tempReg, tempPass)
+                                Vault.saveCredentials(context, tempReg, tempPass)
                                 onCredentialsSave(tempReg, tempPass)
                                 onSyncClick(true)
                                 showCredDialog = false
