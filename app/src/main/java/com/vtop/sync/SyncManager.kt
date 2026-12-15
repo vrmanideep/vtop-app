@@ -363,7 +363,27 @@ object SyncManager {
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
                             loginSuccess = false
-                            Log.w(TAG, "Silent login retry on transient error (attempt ${attempts + 1}/$MAX_RETRY): ${e.message}")
+                            val attemptNum = attempts + 1
+                            val attemptMeta = mutableMapOf<String, Any>(
+                                "attempt" to attemptNum,
+                                "maxRetry" to MAX_RETRY,
+                                "exception" to e.javaClass.simpleName
+                            )
+                            e.message?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                                attemptMeta["errorMessage"] = it
+                            }
+                            e.cause?.takeIf { it !== e }?.let { c ->
+                                val cMsg = c.message?.trim()
+                                attemptMeta["cause"] = if (!cMsg.isNullOrEmpty()) "${c.javaClass.simpleName}: $cMsg" else c.javaClass.simpleName
+                            }
+                            Telemetry.log(
+                                level = TelemetryStatus.WARNING,
+                                tag = "AUTH",
+                                message = "Login attempt $attemptNum/$MAX_RETRY failed: ${e.message ?: e.javaClass.simpleName}",
+                                module = TelemetryModule.AUTH,
+                                metadata = attemptMeta
+                            )
+                            Log.w(TAG, "Silent login retry on transient error (attempt $attemptNum/$MAX_RETRY): ${e.message}")
                         } finally {
                             otpJob?.cancel()
                             otpJob = null

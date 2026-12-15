@@ -27,6 +27,7 @@
 
 # --- 5. NETWORK & UTILS ---
 -keep class com.vtop.network.** { *; }
+-keep class com.vtop.network.VtopException$* { *; }
 -keep class com.vtop.logic.** { *; }
 -keep class com.vtop.utils.** { *; }
 
