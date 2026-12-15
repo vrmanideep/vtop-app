@@ -69,6 +69,19 @@ data class DownloadedFileRecord(
     }
 }
 
+data class SavedCourseFileItem(
+    val id: String,
+    val fileName: String,
+    val subPath: String,
+    val courseCode: String,
+    val courseType: String,
+    val sizeBytes: Long,
+    val lastModified: Long,
+    val uri: Uri,
+    val historyKey: String? = null,
+    val isFromDisk: Boolean = true
+)
+
 object CourseFileManager {
     private const val PREF_SAVE_TO_DISK = "SAVE_COURSE_FILES_TO_DISK"
     private const val PREF_AUTO_OPEN = "AUTO_OPEN_COURSE_FILES"
@@ -170,6 +183,182 @@ object CourseFileManager {
 
     fun removeDownloadRecord(context: Context, key: String) {
         SharedVaultBridge.removeKey(context, PREF_FILE_HISTORY, key)
+    }
+
+    fun getAllSavedCourseFiles(context: Context): List<SavedCourseFileItem> {
+        val recordsByLocation = getAllDownloadRecords(context).associateBy {
+            "${it.subPath.trim('/')}/${it.fileName}".trim('/')
+        }
+        val items = mutableListOf<SavedCourseFileItem>()
+        val seenLocations = mutableSetOf<String>()
+
+        // 1. Direct filesystem walk of Downloads/vtop_course_files (picks up ALL files & nested folders, including foreign/user-added files)
+        try {
+            @Suppress("DEPRECATION")
+            val root = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), ROOT_FOLDER)
+            if (root.exists() && root.canRead()) {
+                root.walkTopDown().filter { it.isFile && it.length() > 0 && !it.name.startsWith(".") }.forEach { file ->
+                    val relFile = file.relativeTo(root).path.replace('\\', '/')
+                    val subPath = relFile.substringBeforeLast('/', "")
+                    if (!seenLocations.add(relFile)) return@forEach
+
+                    val matchedRecord = recordsByLocation[relFile]
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+                    val inferredCourse = matchedRecord?.courseCode
+                        ?: subPath.substringBefore('/').substringBefore('-').trim()
+
+                    items.add(
+                        SavedCourseFileItem(
+                            id = "fs_${file.absolutePath}",
+                            fileName = file.name,
+                            subPath = subPath,
+                            courseCode = inferredCourse,
+                            courseType = matchedRecord?.courseType.orEmpty(),
+                            sizeBytes = file.length(),
+                            lastModified = file.lastModified(),
+                            uri = uri,
+                            historyKey = matchedRecord?.key,
+                            isFromDisk = true
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        // 2. MediaStore.Downloads query (catches any app-owned entries if direct File walk was restricted; skips 0-byte directory rows)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val projection = arrayOf(
+                    MediaStore.Downloads._ID,
+                    MediaStore.Downloads.DISPLAY_NAME,
+                    MediaStore.Downloads.RELATIVE_PATH,
+                    MediaStore.Downloads.SIZE,
+                    MediaStore.Downloads.DATE_MODIFIED
+                )
+                val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ? AND ${MediaStore.Downloads.SIZE} > 0"
+                val selectionArgs = arrayOf("${Environment.DIRECTORY_DOWNLOADS}/$ROOT_FOLDER%")
+                context.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    projection,
+                    selection,
+                    selectionArgs,
+                    "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+                    val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
+                    val relCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.RELATIVE_PATH)
+                    val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
+                    val modCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED)
+
+                    val rootPrefix = "${Environment.DIRECTORY_DOWNLOADS}/$ROOT_FOLDER"
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(idCol)
+                        val name = cursor.getString(nameCol) ?: continue
+                        val size = cursor.getLong(sizeCol)
+                        if (size <= 0L || name.startsWith(".")) continue
+
+                        val relPath = (cursor.getString(relCol) ?: "").trim('/')
+                        val subPath = relPath.removePrefix(rootPrefix).trim('/')
+                        val locKey = if (subPath.isNotEmpty()) "$subPath/$name" else name
+                        if (!seenLocations.add(locKey)) continue
+
+                        val matchedRecord = recordsByLocation[locKey]
+                        val uri = Uri.withAppendedPath(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id.toString())
+                        val inferredCourse = matchedRecord?.courseCode
+                            ?: subPath.substringBefore('/').substringBefore('-').trim()
+
+                        items.add(
+                            SavedCourseFileItem(
+                                id = "ms_$id",
+                                fileName = name,
+                                subPath = subPath,
+                                courseCode = inferredCourse,
+                                courseType = matchedRecord?.courseType.orEmpty(),
+                                sizeBytes = size,
+                                lastModified = cursor.getLong(modCol) * 1000L,
+                                uri = uri,
+                                historyKey = matchedRecord?.key,
+                                isFromDisk = true
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // 3. Scan internal cacheDir/course_materials (for files saved when "Save to Disk" is disabled)
+        try {
+            val cacheDir = getCacheDir(context)
+            val recordsByName = getAllDownloadRecords(context).associateBy { it.fileName }
+            cacheDir.listFiles()?.filter { it.isFile && it.length() > 0 }?.forEach { file ->
+                val matchedRecord = recordsByName[file.name]
+                val subPath = matchedRecord?.subPath.orEmpty().trim('/')
+                val locKey = if (subPath.isNotEmpty()) "$subPath/${file.name}" else file.name
+                if (!seenLocations.add(locKey)) return@forEach
+
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+                items.add(
+                    SavedCourseFileItem(
+                        id = "cache_${file.name}",
+                        fileName = file.name,
+                        subPath = subPath,
+                        courseCode = matchedRecord?.courseCode.orEmpty(),
+                        courseType = matchedRecord?.courseType.orEmpty(),
+                        sizeBytes = file.length(),
+                        lastModified = file.lastModified(),
+                        uri = uri,
+                        historyKey = matchedRecord?.key,
+                        isFromDisk = false
+                    )
+                )
+            }
+        } catch (_: Exception) {
+        }
+
+        return items.sortedByDescending { it.lastModified }
+    }
+    fun deleteSavedCourseFile(context: Context, item: SavedCourseFileItem): Boolean {
+        val deleted = try {
+            if (item.isFromDisk) {
+                @Suppress("DEPRECATION")
+                val root = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), ROOT_FOLDER)
+                val target = if (item.subPath.isNotEmpty()) File(File(root, item.subPath), item.fileName) else File(root, item.fileName)
+                val fileDeleted = target.exists() && target.delete()
+                if (!fileDeleted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && item.uri.authority == MediaStore.AUTHORITY) {
+                    context.contentResolver.delete(item.uri, null, null) > 0
+                } else {
+                    fileDeleted
+                }
+            } else {
+                val cached = File(getCacheDir(context), item.fileName)
+                cached.exists() && cached.delete()
+            }
+        } catch (_: Exception) {
+            false
+        }
+        item.historyKey?.let { removeDownloadRecord(context, it) }
+        return deleted
+    }
+
+    fun deleteDownloadedFile(context: Context, record: DownloadedFileRecord): Boolean {
+        val uri = findExistingUri(context, record)
+        var deleted = false
+        if (uri != null) {
+            deleted = try {
+                if (uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY) {
+                    context.contentResolver.delete(uri, null, null) > 0
+                } else {
+                    val cached = File(getCacheDir(context), record.fileName)
+                    if (cached.exists()) cached.delete() else false
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+        removeDownloadRecord(context, record.key)
+        return deleted
     }
 
     fun getDownloadedKeys(context: Context, keys: List<String>): Set<String> {

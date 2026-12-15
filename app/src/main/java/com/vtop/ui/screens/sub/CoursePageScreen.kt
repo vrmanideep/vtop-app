@@ -65,6 +65,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import android.text.format.DateUtils
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import com.vtop.utils.SavedCourseFileItem
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.ViewAgenda
 
 private enum class CoursePageStep { COURSES, SECTIONS, DETAIL }
 
@@ -109,6 +117,7 @@ fun CoursePageScreen(
     var downloadedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     val isDevOptionsEnabled = remember { CourseFileManager.isDevOptionsEnabled(context) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showSavedFilesSheet by remember { mutableStateOf(false) }
     var saveToDiskEnabled by remember { mutableStateOf(CourseFileManager.isSaveToDiskEnabled(context)) }
 
     LaunchedEffect(courseDetail, refreshDownloadTick) {
@@ -468,6 +477,16 @@ fun CoursePageScreen(
         return
     }
 
+    if (showSavedFilesSheet) {
+        SavedFilesSheet(
+            initialCourseFilter = if (step == CoursePageStep.DETAIL) courseDetail?.courseCode else null,
+            onDismiss = {
+                showSavedFilesSheet = false
+                refreshDownloadTick++
+            }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -504,6 +523,16 @@ fun CoursePageScreen(
                 color = MaterialTheme.colorScheme.onBackground
             )
             Spacer(Modifier.weight(1f))
+            IconButton(onClick = {
+                focusManager.clearFocus()
+                showSavedFilesSheet = true
+            }) {
+                Icon(
+                    imageVector = Icons.Default.Folder,
+                    contentDescription = "Saved Files",
+                    tint = MaterialTheme.colorScheme.onBackground
+                )
+            }
             IconButton(onClick = {
                 focusManager.clearFocus()
                 showSettingsSheet = true
@@ -1231,3 +1260,518 @@ private fun cardContainerColor(): androidx.compose.ui.graphics.Color =
     } else {
         MaterialTheme.colorScheme.surface
     }
+
+private enum class SavedFileSortOption(val label: String) {
+    NAME_ASC("Name (A–Z)"),
+    NAME_DESC("Name (Z–A)"),
+    LATEST("Latest first"),
+    OLDEST("Oldest first"),
+    SIZE_DESC("Largest first"),
+    SIZE_ASC("Smallest first")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SavedFilesSheet(
+    initialCourseFilter: String? = null,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var files by remember { mutableStateOf<List<SavedCourseFileItem>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
+    var searchQuery by remember { mutableStateOf(initialCourseFilter.orEmpty()) }
+    var sortOption by remember { mutableStateOf(SavedFileSortOption.NAME_ASC) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var isDirectoryView by remember { mutableStateOf(false) }
+    var currentDirPath by remember { mutableStateOf("") }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var hasAllFilesAccess by remember {
+        mutableStateOf(
+            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
+                    android.os.Environment.isExternalStorageManager()
+        )
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                hasAllFilesAccess = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
+                        android.os.Environment.isExternalStorageManager()
+                refreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(refreshTick) {
+        isLoading = true
+        files = withContext(Dispatchers.IO) {
+            CourseFileManager.getAllSavedCourseFiles(context)
+        }
+        isLoading = false
+    }
+
+    val sortedAndFilteredFiles = remember(files, searchQuery, sortOption) {
+        val q = searchQuery.trim()
+        val filtered = if (q.isEmpty()) {
+            files
+        } else {
+            files.filter {
+                it.fileName.contains(q, ignoreCase = true) ||
+                        it.courseCode.contains(q, ignoreCase = true) ||
+                        it.subPath.contains(q, ignoreCase = true)
+            }
+        }
+        when (sortOption) {
+            SavedFileSortOption.NAME_ASC -> filtered.sortedBy { it.fileName.lowercase() }
+            SavedFileSortOption.NAME_DESC -> filtered.sortedByDescending { it.fileName.lowercase() }
+            SavedFileSortOption.LATEST -> filtered.sortedByDescending { it.lastModified }
+            SavedFileSortOption.OLDEST -> filtered.sortedBy { it.lastModified }
+            SavedFileSortOption.SIZE_DESC -> filtered.sortedByDescending { it.sizeBytes }
+            SavedFileSortOption.SIZE_ASC -> filtered.sortedBy { it.sizeBytes }
+        }
+    }
+
+    // Directory structure entries for currentDirPath when isDirectoryView == true and searchQuery is empty
+    val directoryEntries = remember(sortedAndFilteredFiles, isDirectoryView, currentDirPath, searchQuery) {
+        if (!isDirectoryView || searchQuery.isNotBlank()) {
+            emptyList<String>() to sortedAndFilteredFiles
+        } else {
+            val prefix = if (currentDirPath.isEmpty()) "" else "$currentDirPath/"
+            val childFolders = sortedSetOf<String>(String.CASE_INSENSITIVE_ORDER)
+            val directFiles = mutableListOf<SavedCourseFileItem>()
+
+            for (item in sortedAndFilteredFiles) {
+                val path = item.subPath.trim('/')
+                if (path == currentDirPath) {
+                    directFiles.add(item)
+                } else if (prefix.isEmpty() && path.isNotEmpty()) {
+                    childFolders.add(path.substringBefore('/'))
+                } else if (prefix.isNotEmpty() && path.startsWith(prefix)) {
+                    val remainder = path.removePrefix(prefix)
+                    if (remainder.isNotEmpty()) {
+                        childFolders.add(remainder.substringBefore('/'))
+                    }
+                }
+            }
+            val orderedFolders = if (sortOption == SavedFileSortOption.NAME_DESC) {
+                childFolders.toList().asReversed()
+            } else {
+                childFolders.toList()
+            }
+            orderedFolders to directFiles
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.78f)
+                .padding(horizontal = 20.dp)
+        ) {
+            // Header row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Saved Files",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Black,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    val totalSize = remember(files) {
+                        CourseFileManager.formatFileSize(files.sumOf { it.sizeBytes })
+                    }
+                    Text(
+                        text = "${files.size} ${if (files.size == 1) "file" else "files"} · $totalSize",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Toggle Flat List vs Directory Tree View
+                    OutlinedButton(
+                        onClick = {
+                            isDirectoryView = !isDirectoryView
+                            currentDirPath = ""
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isDirectoryView) Icons.Default.ViewAgenda else Icons.Default.AccountTree,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (isDirectoryView) "List" else "Folders",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { CourseFileManager.openDownloadsFolder(context) },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("System", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            if (!hasAllFilesAccess && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                OutlinedButton(
+                    onClick = {
+                        try {
+                            val intent = Intent(
+                                android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                "package:${context.packageName}".toUri()
+                            )
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
+                            context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Grant All Files Access to view external files", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+
+            // Search bar + Sort dropdown button beside it
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search course, folder, file...", fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                )
+
+                Box {
+                    Surface(
+                        onClick = { showSortMenu = true },
+                        shape = RoundedCornerShape(12.dp),
+                        color = cardContainerColor(),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 15.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Sort,
+                                contentDescription = "Sort files",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = when (sortOption) {
+                                    SavedFileSortOption.NAME_ASC -> "A–Z"
+                                    SavedFileSortOption.NAME_DESC -> "Z–A"
+                                    SavedFileSortOption.LATEST -> "New"
+                                    SavedFileSortOption.OLDEST -> "Old"
+                                    SavedFileSortOption.SIZE_DESC -> "Size↓"
+                                    SavedFileSortOption.SIZE_ASC -> "Size↑"
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = showSortMenu,
+                        onDismissRequest = { showSortMenu = false }
+                    ) {
+                        SavedFileSortOption.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = option.label,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (sortOption == option) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (sortOption == option) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                onClick = {
+                                    sortOption = option
+                                    showSortMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Directory breadcrumb / back bar when browsing folders
+            if (isDirectoryView && searchQuery.isBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(cardContainerColor())
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (currentDirPath.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                currentDirPath = currentDirPath.substringBeforeLast('/', "")
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Parent folder",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    } else {
+                        Icon(
+                            Icons.Default.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Text(
+                        text = if (currentDirPath.isEmpty()) "vtop_course_files /" else "vtop_course_files / $currentDirPath",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            val (subFolders, visibleFiles) = directoryEntries
+
+            when {
+                isLoading -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                subFolders.isEmpty() && visibleFiles.isEmpty() -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(44.dp)
+                            )
+                            Text(
+                                text = if (files.isEmpty()) "No saved course files yet" else "No matching files",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // Subfolders (shown when Directory view is active)
+                        items(subFolders, key = { "dir_$it" }) { folderName ->
+                            val folderFullPath = if (currentDirPath.isEmpty()) folderName else "$currentDirPath/$folderName"
+                            val itemCount = remember(sortedAndFilteredFiles, folderFullPath) {
+                                sortedAndFilteredFiles.count {
+                                    val p = it.subPath.trim('/')
+                                    p == folderFullPath || p.startsWith("$folderFullPath/")
+                                }
+                            }
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { currentDirPath = folderFullPath }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Folder,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = folderName,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "$itemCount ${if (itemCount == 1) "file" else "files"}",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        // Files
+                        items(visibleFiles, key = { it.id }) { item ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        CourseFileManager.openFile(context, item.uri, item.fileName)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        val headerBadge = buildList {
+                                            if (item.courseCode.isNotBlank()) add(item.courseCode)
+                                            if (item.courseType.isNotBlank()) add(formatCourseTypeLabel(item.courseType))
+                                            if (item.subPath.isNotBlank() && item.courseCode.isBlank()) add(item.subPath)
+                                        }.joinToString(" · ").ifBlank {
+                                            if (item.isFromDisk) "vtop_course_files" else "App Cache"
+                                        }
+
+                                        Text(
+                                            text = headerBadge,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = item.fileName,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val metaLine = buildList {
+                                            if (item.sizeBytes > 0L) add(CourseFileManager.formatFileSize(item.sizeBytes))
+                                            if (!isDirectoryView && item.subPath.isNotBlank()) add(item.subPath)
+                                            if (item.lastModified > 0L) {
+                                                add(
+                                                    DateUtils.getRelativeTimeSpanString(
+                                                        item.lastModified,
+                                                        System.currentTimeMillis(),
+                                                        DateUtils.MINUTE_IN_MILLIS
+                                                    ).toString()
+                                                )
+                                            }
+                                        }.joinToString(" · ")
+
+                                        if (metaLine.isNotEmpty()) {
+                                            Text(
+                                                text = metaLine,
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            CourseFileManager.deleteSavedCourseFile(context, item)
+                                            refreshTick++
+                                        },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.DeleteOutline,
+                                            contentDescription = "Delete file",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
