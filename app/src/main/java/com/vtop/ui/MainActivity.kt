@@ -204,9 +204,20 @@ class MainActivity : FragmentActivity() {
             } else {
                 WorkManager.getInstance(this).cancelUniqueWork(SyncManager.PERIODIC_SYNC_WORK_NAME)
             }
-            SyncManager.enqueueSync(this, triggerTag = SyncManager.TAG_BG)
         } else {
             WorkManager.getInstance(this).cancelUniqueWork(SyncManager.PERIODIC_SYNC_WORK_NAME)
+        }
+
+        val isExplicitlyLoggedOut = SharedVaultBridge.getBoolean(this, "VTOP_PREFS", "IS_EXPLICITLY_LOGGED_OUT", false)
+        val creds = Vault.getCredentials(this)
+        val hasCredentials = !creds[0].isNullOrBlank() && !creds[1].isNullOrBlank()
+        if (!isExplicitlyLoggedOut && hasCredentials && SessionManager.getSyncClient() == null) {
+            SyncManager.enqueueSync(
+                context = this,
+                triggerTag = SyncManager.TAG_INIT,
+                priorityTab = "HOME",
+                forceNewSession = false
+            )
         }
 
         lifecycleScope.launch(Dispatchers.IO) {
@@ -584,7 +595,6 @@ class MainActivity : FragmentActivity() {
                                                         val resultMsg = client.deleteOuting(id, type)
 
                                                         if (resultMsg.startsWith("SUCCESS")) {
-                                                            // 1. Optimistically remove from repository so UI & widget update immediately
                                                             val currentList = OutingsRepository.outings.value.ifEmpty {
                                                                 Vault.getOutings(this@MainActivity)
                                                             }
@@ -593,7 +603,6 @@ class MainActivity : FragmentActivity() {
                                                             }
                                                             OutingsRepository.update(this@MainActivity, filtered)
 
-                                                            // 2. Re-fetch fresh outings HTML directly from VTOP
                                                             refreshAllOutingsSync(client, regNo)
 
                                                             withContext(Dispatchers.Main) {
@@ -746,6 +755,7 @@ class MainActivity : FragmentActivity() {
             }
         }
     }
+
 }
 
 @Composable
