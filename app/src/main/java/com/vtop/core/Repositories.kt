@@ -1,11 +1,13 @@
 package com.vtop.core
 
 import android.content.Context
+import androidx.glance.appwidget.updateAll
 import com.vtop.models.*
 import com.vtop.utils.Vault
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 object AppRepositories {
     fun loadAll(context: Context) {
@@ -87,7 +89,15 @@ object OutingsRepository {
     val outings: StateFlow<List<OutingModel>> = _outings.asStateFlow()
 
     fun load(context: Context) { _outings.value = Vault.getOutings(context) ?: emptyList() }
-    fun update(context: Context, data: List<OutingModel>) { Vault.saveOutings(context, data); _outings.value = data }
+    fun update(context: Context, data: List<OutingModel>) {
+        Vault.saveOutings(context, data)
+        _outings.value = data
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            try {
+                com.vtop.widget.OutingTrackerWidget().updateAll(context)
+            } catch (_: Exception) {}
+        }
+    }
 }
 
 object CalendarRepository {

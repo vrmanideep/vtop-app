@@ -583,12 +583,26 @@ class MainActivity : FragmentActivity() {
                                                         client.authorizedId = regNo
                                                         val resultMsg = client.deleteOuting(id, type)
 
-                                                        withContext(Dispatchers.Main) {
-                                                            if (resultMsg.startsWith("SUCCESS")) {
+                                                        if (resultMsg.startsWith("SUCCESS")) {
+                                                            // 1. Optimistically remove from repository so UI & widget update immediately
+                                                            val currentList = OutingsRepository.outings.value.ifEmpty {
+                                                                Vault.getOutings(this@MainActivity)
+                                                            }
+                                                            val filtered = currentList.filterNot {
+                                                                it.id == id && it.type.equals(type, ignoreCase = true)
+                                                            }
+                                                            OutingsRepository.update(this@MainActivity, filtered)
+
+                                                            // 2. Re-fetch fresh outings HTML directly from VTOP
+                                                            refreshAllOutingsSync(client, regNo)
+
+                                                            withContext(Dispatchers.Main) {
                                                                 val msg = resultMsg.substringAfter(":", "Leave Cancelled!").ifBlank { "Leave Cancelled!" }
                                                                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
                                                                 SyncManager.enqueueSync(this@MainActivity, triggerTag = SyncManager.TAG_OUTING, priorityTab = "OUTINGS")
-                                                            } else {
+                                                            }
+                                                        } else {
+                                                            withContext(Dispatchers.Main) {
                                                                 val err = resultMsg.substringAfter(":", "Failed to cancel request.")
                                                                 Toast.makeText(this@MainActivity, err, Toast.LENGTH_LONG).show()
                                                             }

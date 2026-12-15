@@ -99,6 +99,21 @@
                 android:resource="@xml/next_class_widget_info" />
         </receiver>
 
+        <receiver
+            android:name=".widget.OutingTrackerWidgetReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="com.vtop.widget.OUTING_SMART_TICK" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/outing_tracker_widget_info" />
+        </receiver>
+
         <!-- Boot Receiver for rescheduling alarms -->
         <receiver
             android:name=".receivers.BootReceiver"
