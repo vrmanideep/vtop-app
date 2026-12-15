@@ -151,6 +151,8 @@ fun FacultyScreen(
             val matchesSearch = if (searchQuery.isBlank()) true else {
                 faculty.name.contains(searchQuery, true) ||
                         faculty.department?.contains(searchQuery, true) == true ||
+                        faculty.office?.contains(searchQuery, true) == true ||
+                        faculty.email?.contains(searchQuery, true) == true ||
                         faculty.id.toString().contains(searchQuery)
             }
             val matchesSchool = if (selectedSchool == "All") true else getShortDept(faculty.department) == selectedSchool
@@ -244,9 +246,15 @@ fun FacultyScreen(
                     LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
                         items(filteredList, key = { it.id }) { faculty ->
                             FacultyCard(
-                                faculty = faculty, vtopClient = vtopClient, isExpanded = expandedId == faculty.id,
+                                faculty = faculty,
+                                vtopClient = vtopClient,
+                                isExpanded = expandedId == faculty.id,
                                 onClick = { expandedId = if (expandedId == faculty.id) null else faculty.id },
-                                onImageClick = { expandedFacultyImage = it }
+                                onImageClick = { expandedFacultyImage = it },
+                                onSearchCabin = { cabin ->
+                                    searchQuery = cabin
+                                    selectedSchool = "All"
+                                }
                             )
                         }
                     }
@@ -299,7 +307,14 @@ fun FacultyScreen(
 }
 
 @Composable
-fun FacultyCard(faculty: FacultyEntity, vtopClient: VtopClient, isExpanded: Boolean, onClick: () -> Unit, onImageClick: (FacultyEntity) -> Unit) {
+fun FacultyCard(
+    faculty: FacultyEntity,
+    vtopClient: VtopClient,
+    isExpanded: Boolean,
+    onClick: () -> Unit,
+    onImageClick: (FacultyEntity) -> Unit,
+    onSearchCabin: (String) -> Unit = {}
+) {
     val context = LocalContext.current
     var details by remember { mutableStateOf<FacultyDetails?>(null) }
     var isLoadingDetails by remember { mutableStateOf(false) }
@@ -369,37 +384,115 @@ fun FacultyCard(faculty: FacultyEntity, vtopClient: VtopClient, isExpanded: Bool
                 } else {
                     val rawOffice = details?.office ?: "N/A"
                     val formattedOffice = rawOffice.replace(";", "-")
+                    val hasValidOffice = rawOffice != "N/A" && rawOffice.isNotBlank()
+                    val safeEmail = details?.email ?: "N/A"
+                    val hasValidEmail = safeEmail != "N/A" && safeEmail.contains("@")
+
+                    // Cabin / Office row (tap to filter faculty sharing this cabin/block)
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Outlined.LocationOn, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(8.dp))
-                        Text(formattedOffice, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-                        Spacer(Modifier.weight(1f))
-                        if (rawOffice != "N/A" && rawOffice.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = hasValidOffice) {
+                                    onSearchCabin(rawOffice)
+                                    Toast.makeText(context, "Filtering by cabin: $formattedOffice", Toast.LENGTH_SHORT).show()
+                                }
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Outlined.LocationOn, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = formattedOffice,
+                                fontSize = 14.sp,
+                                color = if (hasValidOffice) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (hasValidOffice) {
                             IconButton(onClick = {
                                 val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 val clip = ClipData.newPlainText("Cabin", formattedOffice)
                                 clipboardManager.setPrimaryClip(clip)
                                 Toast.makeText(context, "Copied: $formattedOffice", Toast.LENGTH_SHORT).show()
-                            }, modifier = Modifier.size(24.dp)) { Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            }, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
+
                     Spacer(Modifier.height(8.dp))
-                    val safeEmail = details?.email ?: "N/A"
+
+                    // Email row (tap to launch mailto:)
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).clickable(enabled = safeEmail != "N/A") {
-                            try { context.startActivity(Intent(Intent.ACTION_SENDTO, "mailto:$safeEmail".toUri())) } catch (_: Exception) {}
-                        }.padding(vertical = 4.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = hasValidEmail) {
+                                    try {
+                                        context.startActivity(Intent(Intent.ACTION_SENDTO, "mailto:$safeEmail".toUri()))
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "No email app found", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                                .padding(vertical = 4.dp)
+                        ) {
                             Icon(Icons.Outlined.Email, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(8.dp))
-                            Text(safeEmail, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                text = safeEmail,
+                                fontSize = 14.sp,
+                                color = if (hasValidEmail) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        if (safeEmail != "N/A" && safeEmail.isNotBlank()) {
+                        if (hasValidEmail) {
                             IconButton(onClick = {
                                 val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 val clip = ClipData.newPlainText("Email", safeEmail)
                                 clipboardManager.setPrimaryClip(clip)
                                 Toast.makeText(context, "Copied: $safeEmail", Toast.LENGTH_SHORT).show()
-                            }, modifier = Modifier.size(24.dp)) { Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            }, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+
+                    // One-tap Quick-Action Chips
+                    if (hasValidEmail || hasValidOffice) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (hasValidEmail) {
+                                AssistChip(
+                                    onClick = {
+                                        try {
+                                            context.startActivity(Intent(Intent.ACTION_SENDTO, "mailto:$safeEmail".toUri()))
+                                        } catch (_: Exception) {
+                                            Toast.makeText(context, "No email app found", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    label = { Text("Email", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                                    leadingIcon = { Icon(Icons.Outlined.Email, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                                )
+                            }
+                            if (hasValidOffice) {
+                                AssistChip(
+                                    onClick = {
+                                        onSearchCabin(rawOffice)
+                                        Toast.makeText(context, "Showing cabin $formattedOffice", Toast.LENGTH_SHORT).show()
+                                    },
+                                    label = { Text("Cabin Lookup", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                                    leadingIcon = { Icon(Icons.Outlined.LocationOn, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                                )
+                            }
                         }
                     }
 

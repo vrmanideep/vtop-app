@@ -1390,12 +1390,29 @@ fun ExpandableFacultyRow(facultyName: String, vtopClient: VtopClient? = null) {
             } else if (matchedFaculty != null) {
                 val rawOffice = matchedFaculty?.office?.takeIf { it.isNotBlank() } ?: "Not Provided"
                 val formattedOffice = rawOffice.replace(";", "-")
+                val hasValidCabin = formattedOffice != "Not Provided" && formattedOffice != "Not found"
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(text = "Cabin", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(text = formattedOffice, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium, textAlign = TextAlign.End)
-                        if (formattedOffice != "Not Provided" && formattedOffice != "Not found") {
+                        Text(
+                            text = formattedOffice,
+                            fontSize = 14.sp,
+                            color = if (hasValidCabin) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.clickable(enabled = hasValidCabin) {
+                                try {
+                                    val q = android.net.Uri.encode("VIT-AP $formattedOffice")
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, "geo:0,0?q=$q".toUri()))
+                                } catch (_: Exception) {
+                                    val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboardManager.setPrimaryClip(ClipData.newPlainText("Cabin", formattedOffice))
+                                    Toast.makeText(context, "Copied: $formattedOffice", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        )
+                        if (hasValidCabin) {
                             Spacer(Modifier.width(8.dp))
                             Icon(
                                 imageVector = Icons.Outlined.ContentCopy, contentDescription = "Copy Cabin", tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1420,7 +1437,7 @@ fun ExpandableFacultyRow(facultyName: String, vtopClient: VtopClient? = null) {
                             text = rawEmail, fontSize = 14.sp, color = if (rawEmail.contains("@")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             fontWeight = FontWeight.Medium, textAlign = TextAlign.End,
                             modifier = Modifier.clickable(enabled = rawEmail.contains("@")) {
-                                try { context.startActivity(Intent(Intent.ACTION_SENDTO, android.net.Uri.parse("mailto:$rawEmail"))) } catch (_: Exception) {}
+                                try { context.startActivity(Intent(Intent.ACTION_SENDTO, "mailto:$rawEmail".toUri())) } catch (_: Exception) {}
                             }
                         )
                         if (rawEmail.contains("@")) {

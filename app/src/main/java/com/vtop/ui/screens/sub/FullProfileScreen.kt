@@ -76,6 +76,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import android.content.Intent
+import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material3.AssistChip
+import androidx.core.net.toUri
 
 private fun decodeBase64ImageBitmap(base64Str: String?): ImageBitmap? {
     if (base64Str.isNullOrBlank()) return null
@@ -482,10 +488,29 @@ private fun ProfileDetailSectionCard(
     onToggleSensitive: () -> Unit,
     onCopyValue: (String, String) -> Unit
 ) {
+    val context = LocalContext.current
     val arrowRot by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         label = "secArrow_$title"
     )
+
+    val proctorEmail = remember(entries) {
+        entries.firstOrNull { (k, v) ->
+            (k.contains("EMAIL", true) || v.contains("@")) && v != "-" && v.contains("@")
+        }?.second?.trim()
+    }
+    val proctorPhone = remember(entries) {
+        entries.firstOrNull { (k, v) ->
+            (k.contains("MOBILE", true) || k.contains("PHONE", true) || k.contains("CONTACT", true)) &&
+                    v != "-" && v.any { it.isDigit() }
+        }?.second?.trim()
+    }
+    val proctorCabin = remember(entries) {
+        entries.firstOrNull { (k, v) ->
+            (k.contains("CABIN", true) || k.contains("OFFICE", true) || k.contains("ROOM", true)) &&
+                    v != "-" && v.isNotBlank()
+        }?.second?.trim()
+    }
 
     Card(
         modifier = Modifier
@@ -538,11 +563,70 @@ private fun ProfileDetailSectionCard(
             }
 
             if (expanded) {
+                if (title.contains("Proctor", ignoreCase = true) &&
+                    (proctorEmail != null || proctorPhone != null || proctorCabin != null)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (proctorEmail != null) {
+                            AssistChip(
+                                onClick = {
+                                    try {
+                                        context.startActivity(Intent(Intent.ACTION_SENDTO, "mailto:$proctorEmail".toUri()))
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "No email app found", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                label = { Text("Email", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                                leadingIcon = { Icon(Icons.Outlined.Email, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                            )
+                        }
+                        if (proctorPhone != null) {
+                            AssistChip(
+                                onClick = {
+                                    try {
+                                        val cleanTel = proctorPhone.filter { it.isDigit() || it == '+' }
+                                        context.startActivity(Intent(Intent.ACTION_DIAL, "tel:$cleanTel".toUri()))
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "Unable to open dialer", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                label = { Text("Call", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                                leadingIcon = { Icon(Icons.Outlined.Call, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                            )
+                        }
+                        if (proctorCabin != null) {
+                            AssistChip(
+                                onClick = {
+                                    try {
+                                        val q = android.net.Uri.encode("VIT-AP $proctorCabin")
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, "geo:0,0?q=$q".toUri()))
+                                    } catch (_: Exception) {
+                                        onCopyValue("Cabin", proctorCabin)
+                                    }
+                                },
+                                label = { Text("Cabin", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                                leadingIcon = { Icon(Icons.Outlined.LocationOn, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                            )
+                        }
+                    }
+                }
+
                 entries.forEach { (rawKey, rawVal) ->
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
                     val displayLabel = formatFieldLabel(rawKey)
                     val upperKey = rawKey.uppercase(Locale.ENGLISH)
                     val isSensitive = upperKey.contains("AADHAR") || upperKey.contains("AADHAAR")
+                    val isEmailRow = (upperKey.contains("EMAIL") || rawVal.contains("@")) && rawVal != "-" && rawVal.contains("@")
+                    val isPhoneRow = (upperKey.contains("MOBILE") || upperKey.contains("PHONE") || upperKey.contains("CONTACT")) &&
+                            rawVal != "-" && rawVal.any { it.isDigit() }
+                    val isCabinRow = (upperKey.contains("CABIN") || upperKey.contains("OFFICE") || upperKey.contains("ROOM")) &&
+                            rawVal != "-" && rawVal.isNotBlank()
+
                     val displayValue = if (isSensitive && !showSensitiveIds && rawVal.length >= 4) {
                         "••••••••" + rawVal.takeLast(4)
                     } else {
@@ -553,7 +637,32 @@ private fun ProfileDetailSectionCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(enabled = rawVal != "-" && rawVal.isNotBlank()) {
-                                onCopyValue(displayLabel, rawVal)
+                                when {
+                                    isEmailRow -> {
+                                        try {
+                                            context.startActivity(Intent(Intent.ACTION_SENDTO, "mailto:${rawVal.trim()}".toUri()))
+                                        } catch (_: Exception) {
+                                            onCopyValue(displayLabel, rawVal)
+                                        }
+                                    }
+                                    isPhoneRow -> {
+                                        try {
+                                            val cleanTel = rawVal.filter { it.isDigit() || it == '+' }
+                                            context.startActivity(Intent(Intent.ACTION_DIAL, "tel:$cleanTel".toUri()))
+                                        } catch (_: Exception) {
+                                            onCopyValue(displayLabel, rawVal)
+                                        }
+                                    }
+                                    isCabinRow -> {
+                                        try {
+                                            val q = android.net.Uri.encode("VIT-AP ${rawVal.trim()}")
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, "geo:0,0?q=$q".toUri()))
+                                        } catch (_: Exception) {
+                                            onCopyValue(displayLabel, rawVal)
+                                        }
+                                    }
+                                    else -> onCopyValue(displayLabel, rawVal)
+                                }
                             }
                             .padding(horizontal = 16.dp, vertical = 11.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -578,7 +687,7 @@ private fun ProfileDetailSectionCard(
                                 text = displayValue,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = if (isEmailRow || isPhoneRow || isCabinRow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                 textAlign = TextAlign.End,
                                 modifier = Modifier.weight(1f)
                             )
@@ -599,7 +708,9 @@ private fun ProfileDetailSectionCard(
                                     imageVector = Icons.Default.ContentCopy,
                                     contentDescription = "Copy",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                    modifier = Modifier.size(13.dp)
+                                    modifier = Modifier
+                                        .size(15.dp)
+                                        .clickable { onCopyValue(displayLabel, rawVal) }
                                 )
                             }
                         }
