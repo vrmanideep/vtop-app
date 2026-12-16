@@ -13,52 +13,62 @@ package com.vtop.ui.screens.sub
 import android.annotation.SuppressLint
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.InlineTextContent
-import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.*
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
-import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.pullrefresh.PullRefreshIndicator
 import androidx.compose.material.pullrefresh.pullRefresh
 import androidx.compose.material.pullrefresh.rememberPullRefreshState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.Placeholder
-import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -67,13 +77,20 @@ import androidx.compose.ui.unit.sp
 import com.vtop.logic.ExamAttendanceProjector
 import com.vtop.models.*
 import com.vtop.sync.SyncManager
+import com.vtop.ui.screens.main.premiumBorderColor
+import com.vtop.ui.screens.main.premiumSurfaceColor
+import com.vtop.ui.theme.VtopGreen
+import com.vtop.ui.theme.VtopPrimaryBlue
+import com.vtop.ui.theme.VtopYellow
 import com.vtop.utils.AnalyticsManager
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
@@ -92,7 +109,6 @@ data class BunkOccurrence(
         get() = "$date|$courseCode|$courseType|$slot"
 }
 
-
 data class AuditLogEntry(
     val dateStr: String,
     val dayOfWeek: String,
@@ -100,11 +116,26 @@ data class AuditLogEntry(
     val deltaClasses: Int,
     val isBunk: Boolean,
     val occurrences: List<BunkOccurrence>,
-    val isPosted: Boolean = false
+    val isPosted: Boolean = false,
+    val isNotPostedRow: Boolean = false
+)
+
+data class ExamMilestoneProjection(
+    val label: String,
+    val projectedAttended: Int,
+    val projectedTotal: Int,
+    val projectedPct: Float
+)
+
+data class ExamMilestoneTarget(
+    val name: String,
+    val startDate: LocalDate,
+    val cutoffDate: LocalDate
 )
 
 data class CourseTypeBunkUiModel(
     val displayType: String,
+    val slotSummary: String,
     val currentAttended: Int,
     val currentTotal: Int,
     val currentPct: Float,
@@ -114,7 +145,9 @@ data class CourseTypeBunkUiModel(
     val projectedAttended: Int,
     val projectedTotal: Int,
     val projectedPct: Float,
+    val pendingExamProjections: List<ExamMilestoneProjection>,
     val additionalSafeBunks: Int,
+    val requiredToAttend: Int,
     val auditStartDateStr: String,
     val auditStartAttended: Int,
     val auditStartTotal: Int,
@@ -131,14 +164,20 @@ data class CourseBunkUiModel(
 
 data class CalendarContext(
     val semesterName: String = "Unknown Semester",
-    val startDate: LocalDate = LocalDate.MIN,
-    val endDate: LocalDate = LocalDate.MAX,
-    val trueEndDate: LocalDate = LocalDate.MAX,
-    val weekOffs: List<String> = emptyList(),
-    val holidays: Map<LocalDate, String> = emptyMap()
+    val startDate: LocalDate = LocalDate.now().minusMonths(4),
+    val endDate: LocalDate = LocalDate.now().plusMonths(5),
+    val trueEndDate: LocalDate = LocalDate.now().plusMonths(5),
+    val weekOffs: Set<DayOfWeek> = setOf(DayOfWeek.SUNDAY),
+    val holidays: Map<LocalDate, String> = emptyMap(),
+    val isResolvedFromCalendar: Boolean = false
 )
 
 // --- Helper Functions ---
+
+private val SHORT_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd-MMM-yy", Locale.ENGLISH)
+private val DAY_MONTH_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM", Locale.ENGLISH)
+private val DAY_SHORT_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE", Locale.ENGLISH)
+private val FULL_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH)
 
 private fun parseAttendanceDate(
     dateStr: String?,
@@ -150,29 +189,14 @@ private fun parseAttendanceDate(
         val value = dateStr.trim()
         val datePart = value.substringAfter(",").trim()
         val parts = datePart.split("-")
-
         if (parts.size != 2) return null
 
-        val (dayStr, monthStr) = parts
-        val day = dayStr.toInt()
-        val month = monthStr.toInt()
-
+        val day = parts[0].toInt()
+        val month = parts[1].toInt()
         LocalDate.of(referenceDate.year, month, day)
     } catch (_: Exception) {
         null
     }
-}
-
-private fun getPostedDates(
-    attendance: AttendanceModel,
-    referenceDate: LocalDate
-): Set<LocalDate> {
-    return attendance.history
-        ?.mapNotNull {
-            parseAttendanceDate(it.date, referenceDate)
-        }
-        ?.toSet()
-        .orEmpty()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -189,29 +213,29 @@ fun MultiSelectDatePickerDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = {
             TextButton(onClick = { onDatesSelected(localSelectedDates) }) {
-                Text("Done", fontWeight = FontWeight.Bold)
+                Text("Done", fontSize = 13.sp, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismissRequest) {
-                Text("Cancel", fontWeight = FontWeight.Bold)
+                Text("Cancel", fontSize = 13.sp, fontWeight = FontWeight.Bold)
             }
         }
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 12.dp)) {
                 Text(
-                    text = "SELECT DATES",
+                    text = "Select Dates",
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    letterSpacing = 0.5.sp
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = if (localSelectedDates.isEmpty()) "No dates selected"
                     else "${localSelectedDates.size} days selected",
-                    fontSize = 28.sp,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Black,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
@@ -219,14 +243,16 @@ fun MultiSelectDatePickerDialog(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = currentMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy")),
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(start = 12.dp)
                 )
                 Row {
@@ -243,7 +269,12 @@ fun MultiSelectDatePickerDialog(
             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 daysOfWeek.forEach { dow ->
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        Text(text = dow, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = dow,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -251,10 +282,11 @@ fun MultiSelectDatePickerDialog(
             Spacer(Modifier.height(8.dp))
 
             val firstDayOfMonth = currentMonth.atDay(1)
-            val startOffset = (firstDayOfMonth.dayOfWeek.value % 7) // Shift so Sunday = 0
+            val startOffset = (firstDayOfMonth.dayOfWeek.value % 7)
             val daysInMonth = currentMonth.lengthOfMonth()
             val totalCells = startOffset + daysInMonth
-            val rows = kotlin.math.ceil(totalCells / 7f).toInt()
+            val rows = ceil(totalCells / 7f).toInt()
+            val today = remember { LocalDate.now() }
 
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 for (row in 0 until rows) {
@@ -266,7 +298,7 @@ fun MultiSelectDatePickerDialog(
                             if (day in 1..daysInMonth) {
                                 val date = currentMonth.atDay(day)
                                 val isSelected = localSelectedDates.contains(date)
-                                val isToday = date == LocalDate.now()
+                                val isToday = date == today
 
                                 Box(
                                     modifier = Modifier
@@ -290,7 +322,8 @@ fun MultiSelectDatePickerDialog(
                                         color = if (isSelected) MaterialTheme.colorScheme.onPrimary
                                         else if (isToday) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.onSurface,
-                                        fontSize = 14.sp
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Medium
                                     )
                                 }
                             } else {
@@ -307,7 +340,7 @@ fun MultiSelectDatePickerDialog(
 
 fun isInstructionalDay(date: LocalDate, ctx: CalendarContext): Boolean {
     if (date.isBefore(ctx.startDate) || date.isAfter(ctx.endDate)) return false
-    if (ctx.weekOffs.any { it.equals(date.dayOfWeek.name, ignoreCase = true) }) return false
+    if (ctx.weekOffs.contains(date.dayOfWeek)) return false
     if (ctx.holidays.containsKey(date)) return false
     return true
 }
@@ -320,7 +353,7 @@ private fun isSameTypeGroup(a: String?, b: String?): Boolean {
 }
 
 private fun isLabType(type: String?): Boolean {
-    val t = type?.uppercase() ?: return false
+    val t = type?.uppercase(Locale.ENGLISH) ?: return false
     return t.contains("L") || t.contains("P") || t.contains("PRACTICAL") || t.contains("ELA")
 }
 
@@ -329,24 +362,46 @@ private fun getSlotWeight(slotStr: String?): Int {
     return slotStr.split("+").size
 }
 
-private fun getClassesForDate(
-    timetable: TimetableModel,
-    date: LocalDate
-): List<CourseSession> {
-    val dayKey = date.dayOfWeek.name
-    return timetable.scheduleMap.entries.firstOrNull {
-        it.key.equals(dayKey, ignoreCase = true)
-    }?.value.orEmpty()
+private fun parseDayOfWeekKey(rawKey: String): DayOfWeek? {
+    return when (rawKey.trim().uppercase(Locale.ENGLISH).take(3)) {
+        "MON" -> DayOfWeek.MONDAY
+        "TUE" -> DayOfWeek.TUESDAY
+        "WED" -> DayOfWeek.WEDNESDAY
+        "THU" -> DayOfWeek.THURSDAY
+        "FRI" -> DayOfWeek.FRIDAY
+        "SAT" -> DayOfWeek.SATURDAY
+        "SUN" -> DayOfWeek.SUNDAY
+        else -> null
+    }
+}
+
+private fun examSortPriority(name: String): Int {
+    val u = name.uppercase(Locale.ENGLISH)
+    return when {
+        u.contains("CAT") && (u.contains("1") || (u.contains("-I") && !u.contains("II"))) -> 1
+        u.contains("CAT") && (u.contains("2") || u.contains("II")) -> 2
+        u.contains("FAT") -> 3
+        else -> 4
+    }
 }
 
 @SuppressLint("NewApi")
 fun getCalendarContext(context: Context, selectedSemester: String): CalendarContext {
+    val fallbackStart = LocalDate.now().minusMonths(4)
+    val fallbackEnd = LocalDate.now().plusMonths(5)
     val (semId) = com.vtop.utils.Vault.getSelectedSemester(context)
     val liveEvents = com.vtop.utils.Vault.getAcademicCalendar(context, semId ?: "")
 
-    if (liveEvents.isEmpty()) return CalendarContext(semesterName = selectedSemester)
+    if (liveEvents.isEmpty()) {
+        return CalendarContext(
+            semesterName = selectedSemester,
+            startDate = fallbackStart,
+            endDate = fallbackEnd,
+            trueEndDate = fallbackEnd,
+            isResolvedFromCalendar = false
+        )
+    }
 
-    // 1. Multi-format parsing to catch both "AUG" and "AUGUST"
     val parseFormats = listOf(
         java.text.SimpleDateFormat("dd-MMM-yyyy", Locale.ENGLISH),
         java.text.SimpleDateFormat("dd-MMMM-yyyy", Locale.ENGLISH)
@@ -363,12 +418,10 @@ fun getCalendarContext(context: Context, selectedSemester: String): CalendarCont
         return null
     }
 
-    var startDate = java.time.LocalDate.MAX
-    var endDate = java.time.LocalDate.MIN
+    var startDate = LocalDate.MAX
+    var endDate = LocalDate.MIN
     val holidays = mutableMapOf<LocalDate, String>()
-    val weekOffs = listOf("SUNDAY")
 
-    // 2. Safe property access (bypassing the dangerous destructuring order)
     for (event in liveEvents) {
         try {
             val dateObj = parseEventDateSafely(event.date) ?: continue
@@ -382,7 +435,6 @@ fun getCalendarContext(context: Context, selectedSemester: String): CalendarCont
                 if (localDate.isAfter(endDate)) endDate = localDate
             }
 
-            // Exclude holidays and exam days safely, but ensure LAB FAT remains instructional
             val isHoliday = title.contains("holiday") ||
                     title.contains("no instructional") ||
                     title.contains("non instructional") ||
@@ -397,18 +449,27 @@ fun getCalendarContext(context: Context, selectedSemester: String): CalendarCont
         } catch (_: Exception) {}
     }
 
-    if (startDate == java.time.LocalDate.MAX) {
-        startDate = try {
-            val d = parseEventDateSafely(liveEvents.first().date)
-            Instant.ofEpochMilli(d!!.time).atZone(ZoneId.systemDefault()).toLocalDate()
-        } catch (_: Exception) { LocalDate.MIN }
+    var resolved = true
+    if (startDate == LocalDate.MAX) {
+        startDate = liveEvents.firstOrNull()?.date?.let { parseEventDateSafely(it) }?.let {
+            Instant.ofEpochMilli(it.time).atZone(ZoneId.systemDefault()).toLocalDate()
+        } ?: run {
+            resolved = false
+            fallbackStart
+        }
     }
 
-    if (endDate == java.time.LocalDate.MIN) {
-        endDate = try {
-            val d = parseEventDateSafely(liveEvents.last().date)
-            Instant.ofEpochMilli(d!!.time).atZone(ZoneId.systemDefault()).toLocalDate()
-        } catch (_: Exception) { LocalDate.MAX }
+    if (endDate == LocalDate.MIN) {
+        endDate = liveEvents.lastOrNull()?.date?.let { parseEventDateSafely(it) }?.let {
+            Instant.ofEpochMilli(it.time).atZone(ZoneId.systemDefault()).toLocalDate()
+        } ?: run {
+            resolved = false
+            fallbackEnd
+        }
+    }
+
+    if (endDate.isBefore(startDate)) {
+        endDate = startDate.plusMonths(5)
     }
 
     return CalendarContext(
@@ -416,9 +477,78 @@ fun getCalendarContext(context: Context, selectedSemester: String): CalendarCont
         startDate = startDate,
         endDate = endDate,
         trueEndDate = endDate,
-        weekOffs = weekOffs,
-        holidays = holidays
+        weekOffs = setOf(DayOfWeek.SUNDAY),
+        holidays = holidays,
+        isResolvedFromCalendar = resolved
     )
+}
+
+@Composable
+private fun HowThisWorksAccordion(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    description: String
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = premiumSurfaceColor()),
+        border = BorderStroke(1.dp, premiumBorderColor())
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggle() }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "How this works",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse" else "Expand",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column {
+                    HorizontalDivider(color = premiumBorderColor())
+                    Text(
+                        text = description,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                }
+            }
+        }
+    }
 }
 
 // --- Main Composable ---
@@ -435,6 +565,7 @@ fun BunkSimulatorTab(
     LaunchedEffect(Unit) { AnalyticsManager.logScreenView("Bunk_Simulator_Screen") }
 
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val prefs = remember { context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE) }
 
     val isSyncing by SyncManager.isSyncing.collectAsState()
@@ -446,79 +577,165 @@ fun BunkSimulatorTab(
     val (semesterId) = remember(selectedSemester) { com.vtop.utils.Vault.getSelectedSemester(context) }
     val academicCalendar = remember(selectedSemester) { com.vtop.utils.Vault.getAcademicCalendar(context, semesterId ?: "") }
     val calCtx = remember(selectedSemester) { getCalendarContext(context, selectedSemester) }
-    val today = LocalDate.now()
+    val today = remember { LocalDate.now() }
+
+    val scheduleByDay = remember(timetable) {
+        val map = mutableMapOf<DayOfWeek, List<CourseSession>>()
+        timetable.scheduleMap.forEach { (key, sessions) ->
+            parseDayOfWeekKey(key)?.let { dow -> map[dow] = sessions }
+        }
+        map
+    }
+
+    val courseNameByCode = remember(timetable) {
+        val map = mutableMapOf<String, String>()
+        timetable.scheduleMap.values.forEach { sessions ->
+            sessions.forEach { s ->
+                val code = s.courseCode?.trim()
+                val name = s.courseName?.trim()
+                if (!code.isNullOrEmpty() && !name.isNullOrEmpty() && !map.containsKey(code)) {
+                    map[code] = name
+                }
+            }
+        }
+        map
+    }
+
+    val slotsByCourseComponent = remember(timetable) {
+        val map = mutableMapOf<Pair<String, Boolean>, LinkedHashSet<String>>()
+        timetable.scheduleMap.values.forEach { sessions ->
+            sessions.forEach { s ->
+                val code = s.courseCode?.trim().orEmpty()
+                val rawSlot = s.slot?.trim().orEmpty()
+                if (code.isNotEmpty() && rawSlot.isNotEmpty() && rawSlot != "-" && !rawSlot.equals("N/A", ignoreCase = true)) {
+                    val isLab = isLabType(s.courseType)
+                    val set = map.getOrPut(code to isLab) { LinkedHashSet() }
+                    rawSlot.split("+").forEach { token ->
+                        val clean = token.trim()
+                        if (clean.isNotEmpty()) set.add(clean)
+                    }
+                }
+            }
+        }
+        map.mapValues { (_, set) -> set.joinToString("+") }
+    }
 
     // --- Persistent State & Exam Lookups ---
-    var selectedTarget by remember {
-        mutableStateOf(prefs.getString("BUNK_TARGET", "AUTO") ?: "AUTO")
-    }
     var customTargetDate by remember {
         val savedEpoch = prefs.getLong("BUNK_CUSTOM_DATE", -1L)
         val initialDate = if (savedEpoch != -1L) Instant.ofEpochMilli(savedEpoch).atZone(ZoneId.of("UTC")).toLocalDate() else null
         mutableStateOf(initialDate)
     }
+    var targetAttendanceInput by rememberSaveable {
+        mutableStateOf(prefs.getInt("BUNK_TARGET_PCT", 75).toString())
+    }
+    var isTargetFieldFocused by remember { mutableStateOf(false) }
+
+    fun commitTargetAttendanceInput() {
+        val parsed = targetAttendanceInput.toIntOrNull()?.coerceIn(1, 100) ?: 75
+        targetAttendanceInput = parsed.toString()
+        prefs.edit().putInt("BUNK_TARGET_PCT", parsed).apply()
+    }
+
+    val targetThresholdPct = (targetAttendanceInput.toIntOrNull() ?: 75).coerceIn(1, 100)
+    val targetFraction = targetThresholdPct / 100.0
 
     var showTargetDatePicker by remember { mutableStateOf(false) }
+    var mainHowItWorksExpanded by rememberSaveable { mutableStateOf(false) }
+    var detailsHowItWorksExpanded by rememberSaveable { mutableStateOf(false) }
 
     val allExams = remember(academicCalendar) { ExamAttendanceProjector.getAllExams(academicCalendar) }
 
-    val examTarget = remember(selectedTarget, allExams, today, customTargetDate) {
-        when (selectedTarget) {
-            "AUTO" -> allExams.firstOrNull { !it.startDate.isBefore(today) }
-            "EOS" -> null
-            "CUSTOM" -> {
-                val referenceDate = customTargetDate ?: today
-                allExams.firstOrNull { !it.startDate.isBefore(referenceDate) }
-            }
-            else -> allExams.firstOrNull { it.name == selectedTarget }
+    // Pending exams ordered nearest -> farthest (CAT-1, CAT-2, FAT), guaranteeing FAT is present
+    val pendingExams = remember(allExams, calCtx.trueEndDate, today) {
+        val upcoming = allExams
+            .filter { !it.startDate.isBefore(today) }
+            .map { ExamMilestoneTarget(it.name, it.startDate, it.cutoffDate) }
+            .sortedWith(compareBy({ it.startDate }, { examSortPriority(it.name) }))
+            .toMutableList()
+
+        val hasFat = upcoming.any { it.name.contains("FAT", ignoreCase = true) }
+        if (!hasFat && !calCtx.trueEndDate.isBefore(today) && calCtx.trueEndDate.year in 2000..2100) {
+            upcoming.add(
+                ExamMilestoneTarget(
+                    name = "FAT",
+                    startDate = calCtx.trueEndDate.plusDays(1),
+                    cutoffDate = calCtx.trueEndDate
+                )
+            )
         }
+        upcoming.sortedWith(compareBy({ it.startDate }, { examSortPriority(it.name) }))
     }
 
-    val calculationEndDate = when (selectedTarget) {
-        "CUSTOM" -> customTargetDate ?: calCtx.trueEndDate
-        "EOS" -> calCtx.trueEndDate
-        else -> examTarget?.cutoffDate ?: calCtx.trueEndDate
-    }
-
-    val examName = when (selectedTarget) {
-        "CUSTOM" -> "CUSTOM DATE"
-        "EOS" -> "END OF SEMESTER"
-        else -> examTarget?.name ?: "END OF SEMESTER"
-    }
+    val nearestExam = pendingExams.firstOrNull()
+    val calculationEndDate = customTargetDate ?: nearestExam?.cutoffDate ?: calCtx.trueEndDate
 
     var selectedDates by remember { mutableStateOf(emptySet<LocalDate>()) }
     var attendanceOverrides by remember { mutableStateOf(emptySet<String>()) }
     var postedOverrides by remember { mutableStateOf(emptyMap<String, Boolean>()) }
     var showBunkDatePicker by remember { mutableStateOf(false) }
 
-    // Full-screen View Calculation sub-view state
     var viewingCourseCode by rememberSaveable { mutableStateOf<String?>(null) }
     var viewingDisplayType by rememberSaveable { mutableStateOf<String?>(null) }
     var showPostedClassesInDetails by rememberSaveable { mutableStateOf(false) }
 
-    // --- Core Calculation Pipeline (Derived State) ---
-    val groupedCourses = remember(selectedDates, attendanceOverrides, postedOverrides, timetable, attendanceData, calculationEndDate, calCtx) {
-        val courseMap = mutableMapOf<String, MutableList<AttendanceModel>>()
+    // --- Single-Pass CPU & Battery-Efficient Calculation Pipeline ---
+    val groupedCourses = remember(
+        selectedDates,
+        attendanceOverrides,
+        postedOverrides,
+        scheduleByDay,
+        courseNameByCode,
+        slotsByCourseComponent,
+        timetable.courseStartDates,
+        attendanceData,
+        calculationEndDate,
+        customTargetDate,
+        pendingExams,
+        calCtx,
+        targetFraction,
+        targetThresholdPct
+    ) {
+        val courseMap = linkedMapOf<String, MutableList<AttendanceModel>>()
         attendanceData.forEach { att ->
-            val code = att.courseCode ?: return@forEach
+            val code = att.courseCode?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
             courseMap.getOrPut(code) { mutableListOf() }.add(att)
+        }
+
+        val rawMilestones = buildList {
+            if (pendingExams.isNotEmpty()) {
+                pendingExams.forEach { exam ->
+                    val bounded = if (exam.cutoffDate.year in 2000..2100) exam.cutoffDate else today.plusMonths(5)
+                    add(exam.name to bounded)
+                }
+            } else {
+                val eos = if (calCtx.trueEndDate.year in 2000..2100) calCtx.trueEndDate else today.plusMonths(5)
+                add("FAT" to eos)
+            }
+            if (customTargetDate != null) {
+                val customBounded = if (customTargetDate!!.year in 2000..2100) customTargetDate!! else today.plusMonths(5)
+                add("Custom (${customTargetDate!!.format(SHORT_DATE_FMT)})" to customBounded)
+            }
         }
 
         courseMap.mapNotNull { (code, attList) ->
             var theoryModel: CourseTypeBunkUiModel? = null
             var labModel: CourseTypeBunkUiModel? = null
-
-            val courseName = timetable.scheduleMap.values.flatten().firstOrNull { it.courseCode == code }?.courseName
+            val courseName = courseNameByCode[code]
 
             attList.forEach { att ->
                 val isLab = isLabType(att.courseType)
                 val displayType = if (isLab) "Lab" else "Theory"
+                val slotSummary = slotsByCourseComponent[code to isLab].orEmpty()
+                val noData = att.history.isNullOrEmpty()
 
-                val noData = try { att.history.isNullOrEmpty() } catch (_: Exception) { true }
-                val postedDates = getPostedDates(att, today)
+                val historyByDate = att.history
+                    .orEmpty()
+                    .mapNotNull { h -> parseAttendanceDate(h.date, today)?.let { d -> d to h } }
+                    .groupBy({ it.first }, { it.second })
+                val postedDates = historyByDate.keys
 
-                // Robust binary matching for Course Start Dates
-                val specificStartDateStr = timetable.courseStartDates.entries.find { (key, _) ->
+                val specificStartDateStr = timetable.courseStartDates.entries.firstOrNull { (key, _) ->
                     if (key.startsWith("$code|")) {
                         val typePart = key.substringAfter("|").uppercase(Locale.ENGLISH)
                         val isMapKeyLab = typePart.contains("LAB") || typePart.contains("PRACTICAL") || typePart.contains("ELA") || typePart == "LO" || typePart == "L" || typePart == "P"
@@ -526,37 +743,48 @@ fun BunkSimulatorTab(
                     } else false
                 }?.value
 
-                val projectionStartDate = specificStartDateStr?.let {
+                val rawStartDate = specificStartDateStr?.let {
                     try {
-                        val formatter = DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH)
-                        val parsed = LocalDate.parse(it, formatter)
+                        val parsed = LocalDate.parse(it, FULL_DATE_FMT)
                         if (parsed.isAfter(calCtx.startDate.minusMonths(1)) && parsed.isBefore(calCtx.trueEndDate.plusMonths(1))) parsed else calCtx.startDate
                     } catch (_: Exception) { calCtx.startDate }
                 } ?: calCtx.startDate
+
+                val projectionStartDate = if (rawStartDate.year !in 2000..2100) today.minusMonths(4) else rawStartDate
+                val safeEndDate = if (calculationEndDate.year !in 2000..2100) today.plusMonths(5) else calculationEndDate
+
+                var loopMaxDate = safeEndDate
+                for ((_, mDate) in rawMilestones) {
+                    if (mDate.isAfter(loopMaxDate)) loopMaxDate = mDate
+                }
 
                 val attended = att.attendedClasses?.toIntOrNull() ?: 0
                 val total = att.totalClasses?.toIntOrNull() ?: 0
                 val currentPct = if (total > 0) attended.toFloat() / total * 100f else 0f
 
-                var remaining = 0
+                var runningSimulatedAttended = attended
+                var runningAddedTotal = 0
+
+                var targetRemaining = 0
+                var targetSimulatedAttended = attended
                 var plannedBunks = 0
                 var futureBunks = 0
-                var simulatedAttended = attended
+
+                val milestoneSnapshots = arrayOfNulls<ExamMilestoneProjection>(rawMilestones.size)
 
                 val selectedOccurrences = mutableListOf<BunkOccurrence>()
                 val auditLog = mutableListOf<AuditLogEntry>()
-
-                val dateOnlyFmt = DateTimeFormatter.ofPattern("dd MMM", Locale.ENGLISH)
-                val dayOnlyFmt = DateTimeFormatter.ofPattern("EEE", Locale.ENGLISH)
-
                 val auditStartStr = "Current Standings"
 
                 var curr = projectionStartDate
-                while (!curr.isAfter(calculationEndDate)) {
+                var guardSteps = 0
+                while (!curr.isAfter(loopMaxDate) && guardSteps < 400) {
+                    guardSteps++
+                    val withinTargetWindow = !curr.isAfter(safeEndDate)
                     val isPosted = postedDates.contains(curr)
 
                     if (isInstructionalDay(curr, calCtx) || isPosted) {
-                        val matchingClasses = getClassesForDate(timetable, curr).filter {
+                        val matchingClasses = scheduleByDay[curr.dayOfWeek].orEmpty().filter {
                             it.courseCode == code && isSameTypeGroup(it.courseType, att.courseType)
                         }
 
@@ -564,11 +792,11 @@ fun BunkSimulatorTab(
 
                         if (weight > 0) {
                             val isPast = !curr.isAfter(today)
-                            val dStr = curr.format(dateOnlyFmt)
-                            val dayStr = curr.format(dayOnlyFmt)
+                            val dStr = curr.format(DAY_MONTH_FMT)
+                            val dayStr = curr.format(DAY_SHORT_FMT)
 
                             if (isPosted) {
-                                val historyMatches = att.history?.filter { parseAttendanceDate(it.date, today) == curr }.orEmpty()
+                                val historyMatches = historyByDate[curr].orEmpty()
 
                                 val bunkOccs = mutableListOf<BunkOccurrence>()
                                 val attendOccs = mutableListOf<BunkOccurrence>()
@@ -577,41 +805,65 @@ fun BunkSimulatorTab(
                                 matchingClasses.forEach { session ->
                                     val sessionWeight = getSlotWeight(session.slot)
                                     if (sessionWeight > 0) {
-                                        val occurrence = BunkOccurrence(curr, code, att.courseType ?: "", session.slot ?: "", sessionWeight, isDefaultBunk = false, isPosted = true)
+                                        val occurrence = BunkOccurrence(
+                                            date = curr,
+                                            courseCode = code,
+                                            courseType = att.courseType ?: "",
+                                            slot = session.slot ?: "",
+                                            weight = sessionWeight,
+                                            isDefaultBunk = false,
+                                            isPosted = true
+                                        )
 
                                         val overriddenStatus = postedOverrides[occurrence.key]
-                                        val isActuallyPresent = historyMatches.any { it.slot?.contains(session.slot ?: "") == true && (it.status?.contains("Present", true) == true || it.status?.contains("Attended", true) == true) }
-                                        val isActuallyOD = historyMatches.any { it.slot?.contains(session.slot ?: "") == true && it.status?.contains("On Duty", true) == true }
+                                        val isActuallyPresent = historyMatches.any {
+                                            it.slot?.contains(session.slot ?: "") == true &&
+                                                    (it.status?.contains("Present", true) == true || it.status?.contains("Attended", true) == true)
+                                        }
+                                        val isActuallyOD = historyMatches.any {
+                                            it.slot?.contains(session.slot ?: "") == true &&
+                                                    it.status?.contains("On Duty", true) == true
+                                        }
 
                                         val wasAttended = isActuallyPresent || isActuallyOD
                                         val finalIsPresent = overriddenStatus ?: wasAttended
 
                                         if (wasAttended && !finalIsPresent) {
-                                            simulatedAttended -= sessionWeight
+                                            runningSimulatedAttended -= sessionWeight
                                         } else if (!wasAttended && finalIsPresent) {
-                                            simulatedAttended += sessionWeight
+                                            runningSimulatedAttended += sessionWeight
                                         }
 
                                         if (finalIsPresent) {
-                                            if (isActuallyOD && overriddenStatus == null) odOccs += occurrence else attendOccs += occurrence
+                                            if (isActuallyOD && overriddenStatus == null) odOccs.add(occurrence)
+                                            else attendOccs.add(occurrence)
                                         } else {
-                                            bunkOccs += occurrence
+                                            bunkOccs.add(occurrence)
                                         }
 
                                         if (overriddenStatus != null) {
                                             selectedOccurrences += occurrence
-                                            if (!finalIsPresent) plannedBunks += sessionWeight
+                                            if (!finalIsPresent && withinTargetWindow) {
+                                                plannedBunks += sessionWeight
+                                            }
                                         }
                                     }
                                 }
 
-                                if (attendOccs.isNotEmpty()) auditLog.add(AuditLogEntry(dStr, dayStr, "Present", attendOccs.sumOf { it.weight }, false, attendOccs, true))
-                                if (odOccs.isNotEmpty()) auditLog.add(AuditLogEntry(dStr, dayStr, "On Duty", odOccs.sumOf { it.weight }, false, odOccs, true))
-                                if (bunkOccs.isNotEmpty()) auditLog.add(AuditLogEntry(dStr, dayStr, "Absent", bunkOccs.sumOf { it.weight }, true, bunkOccs, true))
-                                if (attendOccs.isEmpty() && odOccs.isEmpty() && bunkOccs.isEmpty()) auditLog.add(AuditLogEntry(dStr, dayStr, "Posted", weight, false, emptyList(), true))
-
+                                if (attendOccs.isNotEmpty()) {
+                                    auditLog.add(AuditLogEntry(dStr, dayStr, "Present", attendOccs.sumOf { it.weight }, false, attendOccs, isPosted = true))
+                                }
+                                if (odOccs.isNotEmpty()) {
+                                    auditLog.add(AuditLogEntry(dStr, dayStr, "On Duty", odOccs.sumOf { it.weight }, false, odOccs, isPosted = true))
+                                }
+                                if (bunkOccs.isNotEmpty()) {
+                                    auditLog.add(AuditLogEntry(dStr, dayStr, "Absent", bunkOccs.sumOf { it.weight }, true, bunkOccs, isPosted = true))
+                                }
+                                if (attendOccs.isEmpty() && odOccs.isEmpty() && bunkOccs.isEmpty()) {
+                                    auditLog.add(AuditLogEntry(dStr, dayStr, "Posted", weight, false, emptyList(), isPosted = true))
+                                }
                             } else {
-                                remaining += weight
+                                runningAddedTotal += weight
                                 val isSelected = selectedDates.contains(curr)
 
                                 val bunkOccs = mutableListOf<BunkOccurrence>()
@@ -619,52 +871,127 @@ fun BunkSimulatorTab(
 
                                 matchingClasses.forEach { session ->
                                     val sessionWeight = getSlotWeight(session.slot)
-
                                     if (sessionWeight > 0) {
-                                        val occurrence = BunkOccurrence(curr, code, att.courseType ?: "", session.slot ?: "", sessionWeight, isDefaultBunk = isSelected, isPosted = false)
+                                        val occurrence = BunkOccurrence(
+                                            date = curr,
+                                            courseCode = code,
+                                            courseType = att.courseType ?: "",
+                                            slot = session.slot ?: "",
+                                            weight = sessionWeight,
+                                            isDefaultBunk = isSelected,
+                                            isPosted = false
+                                        )
                                         val isBunking = if (isSelected) occurrence.key !in attendanceOverrides else occurrence.key in attendanceOverrides
 
-                                        if (isSelected || isPast || isBunking) selectedOccurrences += occurrence
+                                        if (isSelected || isPast || isBunking) {
+                                            selectedOccurrences += occurrence
+                                        }
 
                                         if (isBunking) {
-                                            plannedBunks += sessionWeight
-                                            futureBunks += sessionWeight
-                                            bunkOccs += occurrence
+                                            bunkOccs.add(occurrence)
+                                            if (withinTargetWindow) {
+                                                plannedBunks += sessionWeight
+                                                futureBunks += sessionWeight
+                                            }
                                         } else {
-                                            simulatedAttended += sessionWeight
-                                            attendOccs += occurrence
+                                            runningSimulatedAttended += sessionWeight
+                                            attendOccs.add(occurrence)
                                         }
                                     }
                                 }
 
-                                if (bunkOccs.isNotEmpty()) auditLog.add(AuditLogEntry(dStr, dayStr, if (isPast) "Not posted (Bunked)" else "Planned Bunk", bunkOccs.sumOf { it.weight }, true, bunkOccs))
-                                if (attendOccs.isNotEmpty()) auditLog.add(AuditLogEntry(dStr, dayStr, if (isPast) "Not posted (Attended)" else "Future class", attendOccs.sumOf { it.weight }, false, attendOccs))
+                                if (bunkOccs.isNotEmpty()) {
+                                    auditLog.add(
+                                        AuditLogEntry(
+                                            dateStr = dStr,
+                                            dayOfWeek = dayStr,
+                                            reason = if (isPast) "Not posted (Bunked)" else "Planned Bunk",
+                                            deltaClasses = bunkOccs.sumOf { it.weight },
+                                            isBunk = true,
+                                            occurrences = bunkOccs,
+                                            isPosted = false,
+                                            isNotPostedRow = isPast
+                                        )
+                                    )
+                                }
+                                if (attendOccs.isNotEmpty()) {
+                                    auditLog.add(
+                                        AuditLogEntry(
+                                            dateStr = dStr,
+                                            dayOfWeek = dayStr,
+                                            reason = if (isPast) "Not posted (Attended)" else "Future class",
+                                            deltaClasses = attendOccs.sumOf { it.weight },
+                                            isBunk = false,
+                                            occurrences = attendOccs,
+                                            isPosted = false,
+                                            isNotPostedRow = isPast
+                                        )
+                                    )
+                                }
                             }
                         }
                     }
+
+                    if (curr == safeEndDate) {
+                        targetRemaining = runningAddedTotal
+                        targetSimulatedAttended = runningSimulatedAttended
+                    }
+
+                    for (idx in rawMilestones.indices) {
+                        if (curr == rawMilestones[idx].second) {
+                            val mAtt = runningSimulatedAttended
+                            val mTot = total + runningAddedTotal
+                            val mPct = if (mTot > 0) mAtt.toFloat() / mTot * 100f else 0f
+                            milestoneSnapshots[idx] = ExamMilestoneProjection(
+                                label = rawMilestones[idx].first,
+                                projectedAttended = mAtt,
+                                projectedTotal = mTot,
+                                projectedPct = mPct
+                            )
+                        }
+                    }
+
                     curr = curr.plusDays(1)
                 }
 
-                val projectedAttended = simulatedAttended
-                val projectedTotal = total + remaining
+                val resolvedMilestones = rawMilestones.mapIndexed { idx, (label, _) ->
+                    milestoneSnapshots[idx] ?: ExamMilestoneProjection(
+                        label = label,
+                        projectedAttended = attended,
+                        projectedTotal = total,
+                        projectedPct = currentPct
+                    )
+                }
+
+                val projectedAttended = targetSimulatedAttended
+                val projectedTotal = total + targetRemaining
                 val projectedPct = if (projectedTotal > 0) projectedAttended.toFloat() / projectedTotal * 100f else 0f
 
-                val rawSafe = floor(projectedAttended - 0.75 * projectedTotal).toInt()
-                val remainingUnselected = (remaining - futureBunks).coerceAtLeast(0)
+                val rawSafe = floor(projectedAttended - targetFraction * projectedTotal).toInt()
+                val remainingUnselected = (targetRemaining - futureBunks).coerceAtLeast(0)
                 val additionalSafeBunks = rawSafe.coerceIn(0, remainingUnselected)
+
+                val requiredToAttend = if (targetFraction < 1.0 && projectedPct < targetThresholdPct && projectedTotal > 0) {
+                    ceil((targetFraction * projectedTotal - projectedAttended) / (1.0 - targetFraction)).toInt().coerceAtLeast(1)
+                } else {
+                    0
+                }
 
                 val model = CourseTypeBunkUiModel(
                     displayType = displayType,
+                    slotSummary = slotSummary,
                     currentAttended = attended,
                     currentTotal = total,
                     currentPct = currentPct,
-                    remainingClasses = remaining,
+                    remainingClasses = targetRemaining,
                     plannedBunks = plannedBunks,
                     selectedOccurrences = selectedOccurrences,
                     projectedAttended = projectedAttended,
                     projectedTotal = projectedTotal,
                     projectedPct = projectedPct,
+                    pendingExamProjections = resolvedMilestones,
                     additionalSafeBunks = additionalSafeBunks,
+                    requiredToAttend = requiredToAttend,
                     auditStartDateStr = auditStartStr,
                     auditStartAttended = attended,
                     auditStartTotal = total,
@@ -688,14 +1015,16 @@ fun BunkSimulatorTab(
         else if (viewingDisplayType == "Lab") activeDetailsCourse.lab else activeDetailsCourse.theory
     }
 
-    // --- FULL-SCREEN SUB-VIEW: VIEW CALCULATION ---
+    // --- FULL-SCREEN SUB-VIEW: VIEW CALCULATION (Whole Semester + All Exam Projections) ---
     if (activeDetailsCourse != null && activeDetailsComponent != null) {
         BackHandler {
             viewingCourseCode = null
             viewingDisplayType = null
         }
 
-        val isProjectedDanger = activeDetailsComponent.projectedPct < 75f && activeDetailsComponent.projectedTotal > 0
+        val isProjectedDanger = activeDetailsComponent.projectedPct < targetThresholdPct && activeDetailsComponent.projectedTotal > 0
+        val progressFraction = (activeDetailsComponent.projectedPct / 100f).coerceIn(0f, 1f)
+        val thresholdMarkerFraction = (targetThresholdPct / 100f).coerceIn(0.05f, 0.95f)
 
         Column(
             modifier = Modifier
@@ -704,7 +1033,6 @@ fun BunkSimulatorTab(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Top Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -718,32 +1046,45 @@ fun BunkSimulatorTab(
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
-                        tint = MaterialTheme.colorScheme.onBackground
+                        tint = MaterialTheme.colorScheme.onSurface
                     )
                 }
                 Spacer(Modifier.width(4.dp))
                 Column(modifier = Modifier.weight(1f)) {
+                    val headerCourseTitle = activeDetailsCourse.courseName?.takeIf { it.isNotBlank() } ?: activeDetailsCourse.courseCode
                     Text(
-                        text = "${activeDetailsCourse.courseCode} · ${activeDetailsComponent.displayType}",
-                        fontSize = 18.sp,
+                        text = buildAnnotatedString {
+                            if (activeDetailsComponent.slotSummary.isNotBlank()) {
+                                withStyle(
+                                    style = SpanStyle(
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                ) {
+                                    append(activeDetailsComponent.slotSummary)
+                                }
+                                append(" - ")
+                            }
+                            append(headerCourseTitle)
+                        },
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Black,
-                        color = MaterialTheme.colorScheme.onBackground,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (!activeDetailsCourse.courseName.isNullOrBlank()) {
-                        Text(
-                            text = activeDetailsCourse.courseName,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = "${activeDetailsCourse.courseCode} · ${activeDetailsComponent.displayType}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+            HorizontalDivider(color = premiumBorderColor())
 
             Box(
                 modifier = Modifier
@@ -751,151 +1092,403 @@ fun BunkSimulatorTab(
                     .fillMaxWidth()
                     .pullRefresh(pullRefreshState)
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .padding(top = 12.dp)
-                    ) {
-                        // Header Card: Starting Point
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text("STARTING POINT", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                Spacer(Modifier.height(4.dp))
-                                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                    Text(activeDetailsComponent.auditStartDateStr, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                                    Text("${activeDetailsComponent.auditStartAttended} / ${activeDetailsComponent.auditStartTotal}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                                }
-                            }
-                        }
+                val visibleLog = if (showPostedClassesInDetails) {
+                    activeDetailsComponent.auditLog
+                } else {
+                    activeDetailsComponent.auditLog.filter { !it.isPosted }
+                }
 
-                        // Toggle Button & Header
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("CLASS BREAKDOWN", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                            TextButton(
-                                onClick = { showPostedClassesInDetails = !showPostedClassesInDetails },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                modifier = Modifier.height(26.dp)
-                            ) {
-                                Text(if (showPostedClassesInDetails) "Hide Posted" else "View Posted", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-
-                        if (showPostedClassesInDetails) {
-                            Text(
-                                text = "Tip: Tap a posted class to override its status.",
-                                fontSize = 10.sp,
-                                fontStyle = FontStyle.Italic,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 6.dp)
-                            )
-                        }
-
-                        // Table Header
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("DATE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.22f))
-                            Text("DETAILS", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.48f))
-                            Text("ACTION", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.30f), textAlign = TextAlign.End)
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item(key = "details_how_it_works") {
+                        HowThisWorksAccordion(
+                            expanded = detailsHowItWorksExpanded,
+                            onToggle = { detailsHowItWorksExpanded = !detailsHowItWorksExpanded },
+                            description = "We start from your posted attendance (${activeDetailsComponent.auditStartAttended} / ${activeDetailsComponent.auditStartTotal}) and simulate every class across the semester. Toggle - Bunk or + Add on future classes to preview your projected percentages across all exams and your ${targetThresholdPct}% margin in real time."
+                        )
                     }
 
-                    // Scrollable Table Body
-                    val visibleLog = if (showPostedClassesInDetails) activeDetailsComponent.auditLog else activeDetailsComponent.auditLog.filter { !it.isPosted }
-
-                    if (visibleLog.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center
+                    // Hero Projection Card: Current Standings + All Exam Projections + Attendance Margin Bar
+                    item(key = "details_hero_card") {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = premiumSurfaceColor()),
+                            border = BorderStroke(1.dp, premiumBorderColor())
                         ) {
-                            Text(
-                                text = "No classes found before target date.",
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            items(visibleLog) { entry ->
-                                val isInteractive = entry.occurrences.isNotEmpty()
-                                val impactStr = if (entry.isBunk) "0" else "+${entry.deltaClasses}"
-                                val isOD = entry.reason == "On Duty"
-
-                                val rowColor = when {
-                                    entry.isBunk -> MaterialTheme.colorScheme.error
-                                    isOD -> Color(0xFF3B82F6)
-                                    else -> MaterialTheme.colorScheme.primary
-                                }
-
-                                val iconTint = when {
-                                    entry.isBunk -> MaterialTheme.colorScheme.error
-                                    isOD -> Color(0xFF3B82F6)
-                                    else -> Color(0xFF10B981)
-                                }
-
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                // Current Standings Banner Row
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(rowColor.copy(alpha = 0.06f))
-                                        .border(
-                                            width = 1.dp,
-                                            color = rowColor.copy(alpha = 0.16f),
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                        .border(1.dp, premiumBorderColor(), RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    // Date Column
-                                    Column(modifier = Modifier.weight(0.22f)) {
-                                        Text(entry.dateStr, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                                        Text(entry.dayOfWeek, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-
-                                    // Details Column
-                                    Row(modifier = Modifier.weight(0.48f), verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = if (entry.isBunk) Icons.Default.Close else Icons.Default.Check,
-                                            contentDescription = null,
-                                            tint = iconTint,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Current Standings",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
                                         Text(
-                                            text = entry.reason,
+                                            text = "${activeDetailsComponent.currentAttended} / ${activeDetailsComponent.currentTotal}",
                                             fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "${activeDetailsComponent.currentPct.roundToInt()}%",
+                                            fontSize = 20.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+
+                                // All Exam Projections (CAT-1, CAT-2, FAT, + Custom if set)
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    activeDetailsComponent.pendingExamProjections.forEach { milestone ->
+                                        val isMilestoneDanger = milestone.projectedPct < targetThresholdPct && milestone.projectedTotal > 0
+                                        val milestoneColor = when {
+                                            activeDetailsComponent.noData && milestone.projectedTotal == 0 -> VtopYellow
+                                            isMilestoneDanger -> MaterialTheme.colorScheme.error
+                                            else -> VtopGreen
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = milestone.label,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Text(
+                                                    text = "${milestone.projectedAttended} / ${milestone.projectedTotal}",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Text(
+                                                    text = "${milestone.projectedPct.roundToInt()}%",
+                                                    fontSize = 18.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = milestoneColor
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(color = premiumBorderColor())
+
+                                // Visual Threshold Progress Bar (No BoxWithConstraints)
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Attendance Margin",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "${targetThresholdPct}% Min.",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
 
-                                    // Action Column
-                                    Box(modifier = Modifier.weight(0.30f), contentAlignment = Alignment.CenterEnd) {
-                                        if (isInteractive) {
-                                            val isAttending = !entry.isBunk
-                                            Surface(
-                                                color = if (isAttending) MaterialTheme.colorScheme.error.copy(alpha = 0.1f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
-                                                shape = RoundedCornerShape(6.dp),
-                                                modifier = Modifier.clickable {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(14.dp),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(8.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                                        ) {
+                                            if (progressFraction > 0f) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth(progressFraction)
+                                                        .fillMaxHeight()
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (isProjectedDanger) MaterialTheme.colorScheme.error
+                                                            else VtopGreen
+                                                        )
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Spacer(modifier = Modifier.weight(thresholdMarkerFraction))
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(2.dp)
+                                                    .height(14.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.onSurface)
+                                            )
+                                            Spacer(modifier = Modifier.weight((1f - thresholdMarkerFraction).coerceAtLeast(0.01f)))
+                                        }
+                                    }
+                                }
+
+                                val statusSummary = when {
+                                    activeDetailsComponent.projectedTotal == 0 -> "No scheduled classes before target date"
+                                    isProjectedDanger -> {
+                                        val count = activeDetailsComponent.requiredToAttend
+                                        "Below ${targetThresholdPct}% · Must attend $count more class${if (count == 1) "" else "es"}"
+                                    }
+                                    activeDetailsComponent.additionalSafeBunks > 0 -> {
+                                        val count = activeDetailsComponent.additionalSafeBunks
+                                        "Free to bunk $count more class${if (count == 1) "" else "es"}"
+                                    }
+                                    else -> "On the ${targetThresholdPct}% boundary"
+                                }
+                                Text(
+                                    text = statusSummary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isProjectedDanger) MaterialTheme.colorScheme.error else VtopGreen
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "details_breakdown_header") {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Class Breakdown",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (showPostedClassesInDetails) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        premiumSurfaceColor()
+                                    },
+                                    contentColor = if (showPostedClassesInDetails) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    border = BorderStroke(1.dp, premiumBorderColor()),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { showPostedClassesInDetails = !showPostedClassesInDetails }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.History,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = if (showPostedClassesInDetails) "Hide Posted" else "View Posted",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (showPostedClassesInDetails) {
+                                Text(
+                                    text = "Tap a posted class pill to override its attendance status.",
+                                    fontSize = 11.sp,
+                                    fontStyle = FontStyle.Italic,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    if (visibleLog.isEmpty()) {
+                        item(key = "details_empty") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 32.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "No classes found for this semester.",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = visibleLog,
+                            key = { idx, entry -> "${entry.dateStr}_${entry.reason}_${entry.isPosted}_$idx" }
+                        )
+                        { _, entry ->
+                            val isInteractive = entry.occurrences.isNotEmpty()
+                            val impactStr = if (entry.isBunk) "0" else "+${entry.deltaClasses}"
+                            val isOD = entry.reason == "On Duty"
+                            val isNotPosted = entry.isNotPostedRow
+
+                            val cardBg = when {
+                                isNotPosted -> VtopYellow.copy(alpha = 0.14f)
+                                isOD -> VtopPrimaryBlue.copy(alpha = 0.14f)
+                                entry.isBunk -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+                                else -> premiumSurfaceColor()
+                            }
+                            val cardBorder = when {
+                                isNotPosted -> VtopYellow.copy(alpha = 0.35f)
+                                isOD -> VtopPrimaryBlue.copy(alpha = 0.35f)
+                                entry.isBunk -> MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
+                                else -> premiumBorderColor()
+                            }
+                            val statusAccent = when {
+                                isNotPosted -> VtopYellow
+                                isOD -> VtopPrimaryBlue
+                                entry.isBunk -> MaterialTheme.colorScheme.error
+                                else -> VtopGreen
+                            }
+                            val subtitleText = when {
+                                isOD -> "Approved OD credit"
+                                isNotPosted && entry.isBunk -> "Not posted · Simulated absence"
+                                isNotPosted -> "Not posted · Counted as attended"
+                                entry.isPosted && entry.isBunk -> "Recorded absence"
+                                entry.isPosted -> "Recorded attendance"
+                                entry.isBunk -> "Simulated absence"
+                                else -> "Counted as attended"
+                            }
+
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = cardBg),
+                                border = BorderStroke(1.dp, cardBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    // Date & Day (No background box)
+                                    Column(
+                                        modifier = Modifier.width(46.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = entry.dateStr,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isNotPosted || isOD) statusAccent else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = entry.dayOfWeek,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (entry.isBunk) Icons.Default.Close else Icons.Default.CheckCircle,
+                                                contentDescription = null,
+                                                tint = statusAccent,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = entry.reason,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = subtitleText,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    if (isInteractive) {
+                                        val isAttending = !entry.isBunk
+                                        val pillBg = when {
+                                            entry.isPosted -> statusAccent.copy(alpha = 0.2f)
+                                            isNotPosted -> VtopYellow.copy(alpha = 0.2f)
+                                            isAttending -> MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                                            else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                        }
+                                        val pillFg = when {
+                                            entry.isPosted -> statusAccent
+                                            isNotPosted -> VtopYellow
+                                            isAttending -> MaterialTheme.colorScheme.error
+                                            else -> MaterialTheme.colorScheme.primary
+                                        }
+
+                                        Surface(
+                                            color = pillBg,
+                                            contentColor = pillFg,
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable {
                                                     val newAttendState = entry.isBunk
                                                     entry.occurrences.forEach { occ ->
                                                         if (entry.isPosted) {
@@ -911,75 +1504,27 @@ fun BunkSimulatorTab(
                                                         }
                                                     }
                                                 }
-                                            ) {
-                                                if (entry.isPosted) {
-                                                    Text(
-                                                        text = impactStr,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.Black,
-                                                        color = iconTint,
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                                    )
-                                                } else {
-                                                    Text(
-                                                        text = if (isAttending) "- Bunk" else "+ Add",
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = if (isAttending) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                                    )
-                                                }
-                                            }
-                                        } else {
-                                            Text("-", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        ) {
+                                            Text(
+                                                text = if (entry.isPosted) impactStr else if (isAttending) "- Bunk" else "+ Add",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                            )
                                         }
+                                    } else {
+                                        Text(
+                                            text = "-",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Pinned Footer Card: Final Projected
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                    ) {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Text(
-                                    text = "FINAL PROJECTED · UNTIL $examName",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Row(
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.Bottom
-                                ) {
-                                    Text(
-                                        text = "${activeDetailsComponent.projectedPct.roundToInt()}%",
-                                        fontSize = 24.sp,
-                                        fontWeight = FontWeight.Black,
-                                        color = if (isProjectedDanger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                    Text(
-                                        text = "${activeDetailsComponent.projectedAttended} / ${activeDetailsComponent.projectedTotal}",
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    item { Spacer(Modifier.height(24.dp)) }
                 }
 
                 PullRefreshIndicator(
@@ -994,201 +1539,45 @@ fun BunkSimulatorTab(
         return
     }
 
-    fun getSimulatableClassCount(date: LocalDate): Int {
-        if (!isInstructionalDay(date, calCtx)) return 0
-        val sessions = getClassesForDate(timetable, date)
-        var totalSimulatableWeight = 0
-
-        for (session in sessions) {
-            val matchingAtts = attendanceData.filter {
-                it.courseCode == session.courseCode && isSameTypeGroup(it.courseType, session.courseType)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = {
+                    focusManager.clearFocus()
+                })
             }
-
-            if (matchingAtts.isEmpty()) {
-                totalSimulatableWeight += getSlotWeight(session.slot)
-            } else {
-                val simulatable = matchingAtts.any { att ->
-                    val lastPosted = getPostedDates(att, today).maxOrNull()
-                    lastPosted == null || date.isAfter(lastPosted)
-                }
-                if (simulatable) {
-                    totalSimulatableWeight += getSlotWeight(session.slot)
-                }
-            }
-        }
-        return totalSimulatableWeight
-    }
-
-    Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 16.dp, bottom = 8.dp, start = 20.dp, end = 20.dp)) {
+    ) {
+        // Top App Bar
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp)
+        ) {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier.size(40.dp).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), CircleShape)
+                modifier = Modifier
+                    .size(40.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f), CircleShape)
             ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
             }
-            Spacer(modifier = Modifier.width(16.dp))
-            Text("Bunk Simulator", color = MaterialTheme.colorScheme.onBackground, fontSize = 28.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
-        }
-
-        val dateFormatter = DateTimeFormatter.ofPattern("dd-MMM-yy", Locale.ENGLISH)
-
-        Card(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f))
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    if (examTarget != null) {
-                        val isPast = examTarget.startDate.isBefore(today)
-                        Text(
-                            text = "${examTarget.name} starts on ${examTarget.startDate.format(dateFormatter)}.",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isPast) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                    }
-
-                    val inlineContent = mapOf(
-                        "editIcon" to InlineTextContent(
-                            Placeholder(
-                                width = 15.sp,
-                                height = 15.sp,
-                                placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
-                            )
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = "Change Date",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    )
-
-                    Text(
-                        text = buildAnnotatedString {
-                            append("Attendance might be calculated until ")
-                            withStyle(style = SpanStyle(color = MaterialTheme.colorScheme.primary)) {
-                                append(calculationEndDate.format(dateFormatter))
-                            }
-                            append(" ")
-                            appendInlineContent("editIcon", "[edit]")
-                            append(".")
-                        },
-                        inlineContent = inlineContent,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable { showTargetDatePicker = true }
-                            .padding(vertical = 2.dp)
-                    )
-                }
-
-                Box {
-                    var targetDropdownExpanded by remember { mutableStateOf(false) }
-
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.clickable { targetDropdownExpanded = true }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val btnText = when (selectedTarget) {
-                                "AUTO" -> "Auto"
-                                "EOS" -> "EOS"
-                                "CUSTOM" -> "Custom"
-                                else -> selectedTarget
-                            }
-                            val isError = examTarget != null && examTarget.startDate.isBefore(today)
-
-                            Text(
-                                text = btnText,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Icon(
-                                Icons.Default.KeyboardArrowDown,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp).padding(start = 4.dp),
-                                tint = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                    }
-
-                    MaterialTheme(
-                        shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(12.dp))
-                    ) {
-                        DropdownMenu(
-                            expanded = targetDropdownExpanded,
-                            onDismissRequest = { targetDropdownExpanded = false },
-                            modifier = Modifier.background(MaterialTheme.colorScheme.surface)
-                        ) {
-                            val isAuto = selectedTarget == "AUTO"
-                            DropdownMenuItem(
-                                text = { Text("Auto-detect", fontWeight = if (isAuto) FontWeight.Bold else FontWeight.Normal, fontSize = 14.sp) },
-                                trailingIcon = if (isAuto) { { Icon(Icons.Default.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) } } else null,
-                                colors = MenuDefaults.itemColors(textColor = if (isAuto) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface),
-                                onClick = {
-                                    selectedTarget = "AUTO"
-                                    prefs.edit().putString("BUNK_TARGET", "AUTO").apply()
-                                    targetDropdownExpanded = false
-                                }
-                            )
-
-                            allExams.forEach { exam ->
-                                val isPast = exam.startDate.isBefore(today)
-                                val isSelected = selectedTarget == exam.name
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            exam.name,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                            fontSize = 14.sp
-                                        )
-                                    },
-                                    trailingIcon = if (isSelected) { { Icon(Icons.Default.Check, null, Modifier.size(18.dp), tint = if (isPast) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) } } else null,
-                                    colors = MenuDefaults.itemColors(
-                                        textColor = if (isPast) MaterialTheme.colorScheme.error
-                                        else if (isSelected) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurface
-                                    ),
-                                    onClick = {
-                                        selectedTarget = exam.name
-                                        prefs.edit().putString("BUNK_TARGET", exam.name).apply()
-                                        targetDropdownExpanded = false
-                                    }
-                                )
-                            }
-
-                            val isEos = selectedTarget == "EOS"
-                            DropdownMenuItem(
-                                text = { Text("End of Semester", fontWeight = if (isEos) FontWeight.Bold else FontWeight.Normal, fontSize = 14.sp) },
-                                trailingIcon = if (isEos) { { Icon(Icons.Default.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) } } else null,
-                                colors = MenuDefaults.itemColors(textColor = if (isEos) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface),
-                                onClick = {
-                                    selectedTarget = "EOS"
-                                    prefs.edit().putString("BUNK_TARGET", "EOS").apply()
-                                    targetDropdownExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
-            }
+            Spacer(modifier = Modifier.width(14.dp))
+            Text(
+                text = "Bunk Simulator",
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Black,
+                modifier = Modifier.weight(1f)
+            )
         }
 
         Box(
@@ -1199,53 +1588,246 @@ fun BunkSimulatorTab(
         ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 120.dp)
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                item {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        if (calCtx.startDate != LocalDate.MIN) {
+                // 1. Collapsible 'How this works' Card (Default Collapsed)
+                item(key = "main_how_it_works") {
+                    HowThisWorksAccordion(
+                        expanded = mainHowItWorksExpanded,
+                        onToggle = { mainHowItWorksExpanded = !mainHowItWorksExpanded },
+                        description = "Select days to skip or adjust individual courses to preview how bunking affects your ${targetThresholdPct}% attendance requirement across upcoming exams."
+                    )
+                }
+
+                // 2. Top Exam Banner
+                item(key = "exam_target_banner") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                if (nearestExam != null) {
+                                    Text(
+                                        text = "${nearestExam.name} starts on ${nearestExam.startDate.format(SHORT_DATE_FMT)}.",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Text(
+                                    text = "Attendance calculated until ${calculationEndDate.format(SHORT_DATE_FMT)}.",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Tap the calendar icon to set a custom target date.",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (customTargetDate != null) {
+                                    IconButton(
+                                        onClick = {
+                                            customTargetDate = null
+                                            prefs.edit().remove("BUNK_CUSTOM_DATE").apply()
+                                        },
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Reset date",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+
+                                IconButton(
+                                    onClick = { showTargetDatePicker = true },
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .background(
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                            CircleShape
+                                        )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DateRange,
+                                        contentDescription = "Pick target date",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. Boxless Custom Attendance Target Row (Tap outside confirms value)
+                item(key = "custom_attendance_target") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Custom Attendance target",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+
+                        Column(horizontalAlignment = Alignment.End) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                BasicTextField(
+                                    value = targetAttendanceInput,
+                                    onValueChange = { raw ->
+                                        targetAttendanceInput = raw.filter { it.isDigit() }.take(3)
+                                    },
+                                    singleLine = true,
+                                    textStyle = TextStyle(
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        textAlign = TextAlign.End
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Number,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = {
+                                            commitTargetAttendanceInput()
+                                            focusManager.clearFocus()
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .widthIn(min = 32.dp, max = 48.dp)
+                                        .onFocusChanged { state ->
+                                            if (isTargetFieldFocused && !state.isFocused) {
+                                                commitTargetAttendanceInput()
+                                            }
+                                            isTargetFieldFocused = state.isFocused
+                                        }
+                                )
+                                Spacer(Modifier.width(2.dp))
+                                Text(
+                                    text = "%",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(46.dp)
+                                    .height(1.5.dp)
+                                    .background(
+                                        if (isTargetFieldFocused) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant
+                                    )
+                            )
+                        }
+                    }
+                }
+
+                // 4. Calendar Notices & Quick Bunk Section
+                item(key = "quick_bunk_section") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (calCtx.isResolvedFromCalendar) {
                             if (today.isBefore(calCtx.startDate)) {
-                                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer), modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), shape = RoundedCornerShape(12.dp)) {
-                                    Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Default.Info, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Text("Classes begin on ${calCtx.startDate.format(DateTimeFormatter.ofPattern("dd MMM yyyy"))}.", color = MaterialTheme.colorScheme.onSecondaryContainer, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text(
+                                            text = "Classes begin on ${calCtx.startDate.format(DateTimeFormatter.ofPattern("dd MMM yyyy"))}.",
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
                                 }
                             } else if (today.isAfter(calCtx.trueEndDate)) {
-                                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)), modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), shape = RoundedCornerShape(12.dp)) {
-                                    Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.Warning, null, tint = MaterialTheme.colorScheme.onErrorContainer)
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Text("${calCtx.semesterName} is completely finished.", color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+                                    ),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Warning, null, tint = MaterialTheme.colorScheme.error)
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text(
+                                            text = "${calCtx.semesterName} is completely finished.",
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
                                 }
                             }
                         }
 
                         Text(
-                            text = "SELECT DAYS TO BUNK",
+                            text = "Quick Bunk",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            letterSpacing = 0.5.sp,
-                            modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 4.dp)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
                         val quickDates = listOf(
                             "Today" to today,
                             "Tomorrow" to today.plusDays(1),
-                            today.plusDays(2).dayOfWeek.name.lowercase().replaceFirstChar { it.uppercase() } to today.plusDays(2)
+                            today.plusDays(2).dayOfWeek.name.lowercase(Locale.ENGLISH).replaceFirstChar { it.uppercase() } to today.plusDays(2)
                         )
 
                         Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             quickDates.forEach { (label, date) ->
                                 val isSelected = selectedDates.contains(date)
-                                val count = getSimulatableClassCount(date)
-                                val chipLabel = if (count > 0) "$label · $count classes" else "$label · No classes"
 
                                 FilterChip(
                                     selected = isSelected,
@@ -1259,37 +1841,73 @@ fun BunkSimulatorTab(
                                             selectedDates = selectedDates + date
                                         }
                                     },
-                                    label = { Text(chipLabel, fontWeight = FontWeight.Bold) },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = MaterialTheme.colorScheme.primary,
                                         selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                                        containerColor = premiumSurfaceColor(),
+                                        labelColor = MaterialTheme.colorScheme.onSurface
                                     ),
-                                    shape = RoundedCornerShape(50)
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = isSelected,
+                                        borderColor = premiumBorderColor()
+                                    ),
+                                    shape = CircleShape
                                 )
                             }
 
                             FilterChip(
                                 selected = false,
                                 onClick = { showBunkDatePicker = true },
-                                label = { Text("+ Pick Date", fontWeight = FontWeight.Bold) },
-                                leadingIcon = { Icon(Icons.Default.DateRange, contentDescription = "Calendar", modifier = Modifier.size(16.dp)) },
-                                shape = RoundedCornerShape(50)
+                                label = {
+                                    Text(
+                                        text = "+ Pick Date",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.DateRange,
+                                        contentDescription = "Calendar",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = premiumSurfaceColor()
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = false,
+                                    borderColor = premiumBorderColor()
+                                ),
+                                shape = CircleShape
                             )
                         }
 
                         if (selectedDates.isNotEmpty() || postedOverrides.isNotEmpty()) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 selectedDates.sorted().forEach { date ->
                                     Row(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f))
-                                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape)
                                             .clickable {
                                                 selectedDates = selectedDates - date
                                                 attendanceOverrides = attendanceOverrides.filterNot { key ->
@@ -1299,9 +1917,19 @@ fun BunkSimulatorTab(
                                             .padding(horizontal = 10.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(text = date.format(DateTimeFormatter.ofPattern("dd MMM", Locale.ENGLISH)), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                        Text(
+                                            text = date.format(DAY_MONTH_FMT),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Remove",
+                                            modifier = Modifier.size(14.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
                                     }
                                 }
 
@@ -1309,21 +1937,26 @@ fun BunkSimulatorTab(
                                     val count = postedOverrides.size
                                     Row(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f))
-                                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                                            .clip(CircleShape)
+                                            .background(VtopYellow.copy(alpha = 0.16f))
+                                            .border(1.dp, VtopYellow.copy(alpha = 0.35f), CircleShape)
                                             .clickable { postedOverrides = emptyMap() }
                                             .padding(horizontal = 10.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
                                             text = "$count posted override${if (count == 1) "" else "s"}",
-                                            fontSize = 12.sp,
+                                            fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                            color = VtopYellow
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Icon(Icons.Default.Close, contentDescription = "Clear posted overrides", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Clear posted overrides",
+                                            modifier = Modifier.size(14.dp),
+                                            tint = VtopYellow
+                                        )
                                     }
                                 }
 
@@ -1333,47 +1966,53 @@ fun BunkSimulatorTab(
                                         attendanceOverrides = emptySet()
                                         postedOverrides = emptyMap()
                                     },
-                                    contentPadding = PaddingValues(0.dp)
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                                 ) {
-                                    Text("Clear all", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+                                    Text(
+                                        text = "Clear all",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
                                 }
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
-                        Spacer(modifier = Modifier.height(8.dp))
                     }
                 }
 
-                items(groupedCourses, key = { it.courseCode }) { course ->
-                    Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                        CourseBunkCard(
-                            course = course,
-                            examName = examName,
-                            attendanceOverrides = attendanceOverrides,
-                            postedOverrides = postedOverrides,
-                            onAttendanceOverrideChange = { occurrence, wantsToAttend ->
-                                val wantsToBunk = !wantsToAttend
-                                val needsOverride = occurrence.isDefaultBunk != wantsToBunk
+                // 5. Per-Course Cards
+                itemsIndexed(
+                    items = groupedCourses,
+                    key = { idx, course -> "${course.courseCode}_$idx" }
+                ) { _, course ->
+                    CourseBunkCard(
+                        course = course,
+                        targetThresholdPct = targetThresholdPct,
+                        attendanceOverrides = attendanceOverrides,
+                        postedOverrides = postedOverrides,
+                        onAttendanceOverrideChange = { occurrence, wantsToAttend ->
+                            val wantsToBunk = !wantsToAttend
+                            val needsOverride = occurrence.isDefaultBunk != wantsToBunk
 
-                                attendanceOverrides = if (needsOverride) {
-                                    attendanceOverrides + occurrence.key
-                                } else {
-                                    attendanceOverrides - occurrence.key
-                                }
-                            },
-                            onPostedOverrideChange = { occurrence, newAttendState ->
-                                postedOverrides = postedOverrides + (occurrence.key to newAttendState)
-                            },
-                            onViewCalculation = { displayType ->
-                                showPostedClassesInDetails = false
-                                viewingCourseCode = course.courseCode
-                                viewingDisplayType = displayType
+                            attendanceOverrides = if (needsOverride) {
+                                attendanceOverrides + occurrence.key
+                            } else {
+                                attendanceOverrides - occurrence.key
                             }
-                        )
-                    }
+                        },
+                        onPostedOverrideChange = { occurrence, newAttendState ->
+                            postedOverrides = postedOverrides + (occurrence.key to newAttendState)
+                        },
+                        onViewCalculation = { displayType ->
+                            showPostedClassesInDetails = false
+                            detailsHowItWorksExpanded = false
+                            viewingCourseCode = course.courseCode
+                            viewingDisplayType = displayType
+                        }
+                    )
                 }
+
+                item { Spacer(Modifier.height(100.dp)) }
             }
 
             PullRefreshIndicator(
@@ -1401,7 +2040,6 @@ fun BunkSimulatorTab(
         )
     }
 
-    // --- Target Date Picker Dialog ---
     if (showTargetDatePicker) {
         val datePickerState = rememberDatePickerState(
             initialSelectedDateMillis = customTargetDate?.atStartOfDay(ZoneId.of("UTC"))?.toInstant()?.toEpochMilli()
@@ -1415,20 +2053,18 @@ fun BunkSimulatorTab(
                     datePickerState.selectedDateMillis?.let { millis ->
                         val newDate = Instant.ofEpochMilli(millis).atZone(ZoneId.of("UTC")).toLocalDate()
                         customTargetDate = newDate
-                        selectedTarget = "CUSTOM"
                         prefs.edit()
-                            .putString("BUNK_TARGET", "CUSTOM")
                             .putLong("BUNK_CUSTOM_DATE", millis)
                             .apply()
                     }
                     showTargetDatePicker = false
                 }) {
-                    Text("OK", fontWeight = FontWeight.Bold)
+                    Text("OK", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showTargetDatePicker = false }) {
-                    Text("Cancel", fontWeight = FontWeight.Bold)
+                    Text("Cancel", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
             }
         ) {
@@ -1442,7 +2078,7 @@ fun BunkSimulatorTab(
 @Composable
 fun CourseBunkCard(
     course: CourseBunkUiModel,
-    examName: String,
+    targetThresholdPct: Int,
     attendanceOverrides: Set<String>,
     postedOverrides: Map<String, Boolean>,
     onAttendanceOverrideChange: (BunkOccurrence, Boolean) -> Unit,
@@ -1454,132 +2090,241 @@ fun CourseBunkCard(
     val activeComponent = if (selectedTab == "Theory") course.theory else course.lab
     if (activeComponent == null) return
 
-    val isDanger = activeComponent.projectedPct < 75f && activeComponent.projectedTotal > 0
+    val isDanger = activeComponent.projectedPct < targetThresholdPct && activeComponent.projectedTotal > 0
 
-    val statusColor = when {
-        activeComponent.noData && activeComponent.projectedTotal == 0 -> Color(0xFFF59E0B)
+    val targetMetricColor = when {
+        activeComponent.noData && activeComponent.projectedTotal == 0 -> VtopYellow
         isDanger -> MaterialTheme.colorScheme.error
-        else -> Color(0xFF10B981)
+        else -> VtopGreen
+    }
+
+    val cardContainerColor = if (isDanger) {
+        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+    } else {
+        premiumSurfaceColor()
+    }
+
+    val cardBorderStroke = if (isDanger) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+    } else {
+        BorderStroke(1.dp, premiumBorderColor())
     }
 
     var bunksExpanded by rememberSaveable { mutableStateOf(false) }
 
     Card(
-        modifier = Modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = cardContainerColor),
+        border = cardBorderStroke
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Header: slot - courseTitle (with slot highlighted in app primary color) + courseCode
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(course.courseCode, fontSize = 16.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
-                    if (!course.courseName.isNullOrBlank()) {
-                        Text(course.courseName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                    val titleText = course.courseName?.takeIf { it.isNotBlank() } ?: course.courseCode
+                    Text(
+                        text = buildAnnotatedString {
+                            if (activeComponent.slotSummary.isNotBlank()) {
+                                withStyle(
+                                    style = SpanStyle(
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                ) {
+                                    append(activeComponent.slotSummary)
+                                }
+                                append(" - ")
+                            }
+                            append(titleText)
+                        },
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 20.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = course.courseCode,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (activeComponent.noData) {
-                        Box(
-                            modifier = Modifier
-                                .background(Color(0xFFF59E0B).copy(alpha = 0.15f), RoundedCornerShape(4.dp))
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = "NO DATA",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFFF59E0B),
-                                letterSpacing = 0.5.sp
-                            )
-                        }
-                    }
-
-                    if (activeComponent.projectedTotal > 0) {
-                        Box(
-                            modifier = Modifier
-                                .background(statusColor.copy(alpha = 0.15f), RoundedCornerShape(4.dp))
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = if (isDanger) "BELOW 75%" else "SAFE",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = statusColor,
-                                letterSpacing = 0.5.sp
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (course.theory != null && course.lab != null) {
-                Spacer(Modifier.height(16.dp))
-                TabRow(
-                    selectedTabIndex = if (selectedTab == "Theory") 0 else 1,
-                    containerColor = Color.Transparent,
-                    divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)) },
-                    indicator = { tabPositions ->
-                        TabRowDefaults.SecondaryIndicator(
-                            modifier = Modifier.tabIndicatorOffset(tabPositions[if (selectedTab == "Theory") 0 else 1]),
-                            color = MaterialTheme.colorScheme.primary
+                if (activeComponent.noData) {
+                    Box(
+                        modifier = Modifier
+                            .background(VtopYellow.copy(alpha = 0.16f), CircleShape)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "No data",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = VtopYellow
                         )
                     }
-                ) {
-                    Tab(
-                        selected = selectedTab == "Theory",
-                        onClick = { selectedTab = "Theory" },
-                        text = { Text("Theory", fontSize = 13.sp, fontWeight = FontWeight.Bold) },
-                        selectedContentColor = MaterialTheme.colorScheme.primary,
-                        unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Tab(
-                        selected = selectedTab == "Lab",
-                        onClick = { selectedTab = "Lab" },
-                        text = { Text("Lab", fontSize = 13.sp, fontWeight = FontWeight.Bold) },
-                        selectedContentColor = MaterialTheme.colorScheme.primary,
-                        unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            // Full-width Pill Segmented Toggle (Theory | Lab)
+            if (course.theory != null && course.lab != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf("Theory", "Lab").forEach { tab ->
+                        val isTabSelected = selectedTab == tab
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isTabSelected) MaterialTheme.colorScheme.primary else Color.Transparent
+                                )
+                                .clickable { selectedTab = tab }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = tab,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isTabSelected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+                }
+            }
 
             if (activeComponent.noData) {
                 Text(
                     text = "Attendance history unavailable — projecting from 0/0.",
-                    color = Color(0xFFF59E0B),
+                    color = VtopYellow,
                     fontSize = 12.sp,
-                    modifier = Modifier.padding(bottom = 12.dp)
+                    fontWeight = FontWeight.Medium
                 )
             }
 
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("CURRENT", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 0.5.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Text("${activeComponent.currentPct.roundToInt()}%", fontSize = 20.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
-                    Text("${activeComponent.currentAttended} / ${activeComponent.currentTotal}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // Vertical Metrics List: Current + Pending Exams ordered nearest -> farthest (CAT-1, CAT-2, FAT, + Custom)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Current",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "${activeComponent.currentAttended} / ${activeComponent.currentTotal}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "${activeComponent.currentPct.roundToInt()}%",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Black,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("UNTIL $examName", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 0.5.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Text("${activeComponent.projectedPct.roundToInt()}%", fontSize = 20.sp, fontWeight = FontWeight.Black, color = statusColor)
-                    Text("${activeComponent.projectedAttended} / ${activeComponent.projectedTotal}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                activeComponent.pendingExamProjections.forEach { milestone ->
+                    val isMilestoneDanger = milestone.projectedPct < targetThresholdPct && milestone.projectedTotal > 0
+                    val milestoneColor = when {
+                        activeComponent.noData && milestone.projectedTotal == 0 -> VtopYellow
+                        isMilestoneDanger -> MaterialTheme.colorScheme.error
+                        else -> VtopGreen
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = milestone.label,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "${milestone.projectedAttended} / ${milestone.projectedTotal}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${milestone.projectedPct.roundToInt()}%",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Black,
+                                color = milestoneColor
+                            )
+                        }
+                    }
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            HorizontalDivider(color = premiumBorderColor())
 
-            if (activeComponent.selectedOccurrences.isNotEmpty()) {
-                val classStr = if (activeComponent.plannedBunks == 1) "class" else "classes"
+            // Vertically stacked footer: Bunking x classes -> Margin status -> View Calculation
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val statusMessage = if (isDanger) {
+                    val count = activeComponent.requiredToAttend
+                    "Must attend next $count class${if (count == 1) "" else "es"}"
+                } else {
+                    val count = activeComponent.additionalSafeBunks
+                    if (activeComponent.selectedOccurrences.isNotEmpty()) {
+                        "Free to bunk $count more class${if (count == 1) "" else "es"}"
+                    } else {
+                        "Free to bunk $count class${if (count == 1) "" else "es"}"
+                    }
+                }
 
-                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                if (activeComponent.selectedOccurrences.isNotEmpty()) {
+                    val classStr = if (activeComponent.plannedBunks == 1) "class" else "classes"
+
                     Row(
-                        modifier = Modifier.fillMaxWidth().clickable { bunksExpanded = !bunksExpanded }.padding(vertical = 4.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { bunksExpanded = !bunksExpanded }
+                            .padding(vertical = 2.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1590,17 +2335,19 @@ fun CourseBunkCard(
                                 }
                                 append(" $classStr")
                             },
-                            fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Icon(
                             imageVector = if (bunksExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                             contentDescription = "Expand",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
 
                     if (bunksExpanded) {
-                        Spacer(Modifier.height(8.dp))
                         activeComponent.selectedOccurrences.forEach { occurrence ->
                             val isBunking = if (occurrence.isPosted) {
                                 !(postedOverrides[occurrence.key] ?: true)
@@ -1609,143 +2356,100 @@ fun CourseBunkCard(
                                 if (occurrence.isDefaultBunk) !hasOverride else hasOverride
                             }
                             val isAttending = !isBunking
+                            val isUnpostedOcc = !occurrence.isPosted && !occurrence.isDefaultBunk
 
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp, horizontal = 4.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp, horizontal = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     val dFormatter = DateTimeFormatter.ofPattern("dd MMM · EEEE", Locale.ENGLISH)
                                     Text(
-                                        occurrence.date.format(dFormatter),
+                                        text = occurrence.date.format(dFormatter),
                                         fontSize = 12.sp,
-                                        color = if (!occurrence.isDefaultBunk) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isUnpostedOcc) VtopYellow else MaterialTheme.colorScheme.onSurface
                                     )
-                                    val slotStr = if (occurrence.weight == 1) occurrence.slot else "${occurrence.slot} · ${occurrence.weight} classes"
+                                    val slotStr = if (occurrence.weight == 1) {
+                                        occurrence.slot
+                                    } else {
+                                        "${occurrence.slot} · ${occurrence.weight} classes"
+                                    }
                                     val statusTag = when {
                                         occurrence.isPosted -> " (Posted override)"
-                                        !occurrence.isDefaultBunk -> " (Not posted)"
+                                        isUnpostedOcc -> " (Not posted)"
                                         else -> ""
                                     }
                                     Text(
                                         text = "$slotStr$statusTag",
                                         fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (isUnpostedOcc) VtopYellow else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
 
-                                Button(
-                                    onClick = {
-                                        if (occurrence.isPosted) {
-                                            onPostedOverrideChange(occurrence, isBunking)
-                                        } else {
-                                            onAttendanceOverrideChange(occurrence, isBunking)
-                                        }
+                                Surface(
+                                    color = if (isAttending) {
+                                        MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                                     },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isAttending) MaterialTheme.colorScheme.error.copy(alpha = 0.1f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
-                                        contentColor = if (isAttending) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(32.dp),
-                                    shape = RoundedCornerShape(8.dp),
-                                    elevation = null
+                                    contentColor = if (isAttending) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            if (occurrence.isPosted) {
+                                                onPostedOverrideChange(occurrence, isBunking)
+                                            } else {
+                                                onAttendanceOverrideChange(occurrence, isBunking)
+                                            }
+                                        }
                                 ) {
                                     Text(
                                         text = if (isAttending) "Bunk" else "Attend",
                                         fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                                     )
                                 }
                             }
                         }
-                        Spacer(Modifier.height(4.dp))
                     }
                 }
 
-                if (isDanger) {
-                    val overBy = floor((0.75 * activeComponent.projectedTotal) - activeComponent.projectedAttended).toInt().coerceAtLeast(1)
-                    val overByStr = if (overBy == 1) "class" else "classes"
-                    Text(
-                        text = buildAnnotatedString {
-                            append("Over safe limit by ")
-                            withStyle(style = SpanStyle(color = MaterialTheme.colorScheme.primary)) {
-                                append("$overBy")
-                            }
-                            append(" $overByStr")
-                        },
-                        fontSize = 13.sp, fontWeight = FontWeight.Bold, color = statusColor, modifier = Modifier.padding(vertical = 2.dp)
-                    )
-                } else {
-                    val safeStr = if (activeComponent.additionalSafeBunks == 1) "class" else "classes"
-                    Text(
-                        text = buildAnnotatedString {
-                            append("Can still bunk ")
-                            withStyle(style = SpanStyle(color = MaterialTheme.colorScheme.primary)) {
-                                append("${activeComponent.additionalSafeBunks}")
-                            }
-                            append(" more $safeStr")
-                        },
-                        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(vertical = 2.dp)
-                    )
-                }
-            } else {
-                if (isDanger) {
-                    val toAttend = floor((0.75 * activeComponent.projectedTotal) - activeComponent.projectedAttended).toInt().coerceAtLeast(1)
-                    val attendStr = if (toAttend == 1) "class" else "classes"
-                    Text(
-                        text = buildAnnotatedString {
-                            append("Must attend next ")
-                            withStyle(style = SpanStyle(color = MaterialTheme.colorScheme.primary)) {
-                                append("$toAttend")
-                            }
-                            append(" $attendStr")
-                        },
-                        fontSize = 13.sp, fontWeight = FontWeight.Bold, color = statusColor, modifier = Modifier.padding(vertical = 2.dp)
-                    )
-                } else {
-                    val safeStr = if (activeComponent.additionalSafeBunks == 1) "class" else "classes"
-                    Text(
-                        text = buildAnnotatedString {
-                            append("Can ")
-                            withStyle(style = SpanStyle(color = MaterialTheme.colorScheme.primary)) {
-                                append("bunk ${activeComponent.additionalSafeBunks}")
-                            }
-                            append(" $safeStr")
-                        },
-                        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(vertical = 2.dp)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
-            ) {
-                val remStr = if (activeComponent.remainingClasses == 1) "class" else "classes"
                 Text(
-                    text = buildAnnotatedString {
-                        withStyle(style = SpanStyle(color = MaterialTheme.colorScheme.primary)) {
-                            append("${activeComponent.remainingClasses}")
-                        }
-                        append(" $remStr remaining")
-                    },
-                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Text(
-                    text = "View Calculation",
+                    text = statusMessage,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable { onViewCalculation(activeComponent.displayType) }
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                    color = targetMetricColor
                 )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "View Calculation",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onViewCalculation(activeComponent.displayType) }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
             }
         }
     }
