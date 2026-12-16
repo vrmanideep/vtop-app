@@ -7,26 +7,34 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -48,13 +56,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -71,6 +84,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -87,10 +101,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -99,22 +117,27 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
+import coil.compose.AsyncImage
 import com.vtop.core.CourseReminder
 import com.vtop.core.FacultyStorage
 import com.vtop.core.ReminderManager
+import com.vtop.core.SessionManager
 import com.vtop.models.AttendanceModel
 import com.vtop.models.CourseSession
 import com.vtop.models.ExamScheduleModel
 import com.vtop.models.FacultyEntity
 import com.vtop.models.TimetableModel
-import com.vtop.network.FacultyDetails
 import com.vtop.network.FacultyScraper
 import com.vtop.network.VtopClient
 import com.vtop.utils.AnalyticsManager
 import com.vtop.utils.Vault
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -146,6 +169,46 @@ private fun formatReminderDate(dateStr: String): String {
         val d = inFormat.parse(dateStr)
         if (d != null) outFormat.format(d) else dateStr
     } catch (_: Exception) { dateStr }
+}
+
+private fun copyTextWithToast(context: Context, label: String, value: String) {
+    val cleanVal = value.trim()
+    if (cleanVal.isEmpty() || cleanVal == "-" || cleanVal.equals("Not Provided", ignoreCase = true)) return
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText(label, cleanVal))
+    Toast.makeText(context, "Copied: $cleanVal", Toast.LENGTH_SHORT).show()
+}
+
+private fun decodeDataUriBitmap(imageStr: String?): ImageBitmap? {
+    if (imageStr.isNullOrBlank()) return null
+    val rawBase64 = if (imageStr.startsWith("data:image", ignoreCase = true)) {
+        imageStr.substringAfter("base64,", "")
+    } else if (!imageStr.startsWith("http", ignoreCase = true) && imageStr.length > 100) {
+        imageStr
+    } else {
+        return null
+    }
+    if (rawBase64.isBlank()) return null
+    return try {
+        val bytes = Base64.decode(rawBase64, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun formatRelativeCacheAge(timestampMs: Long): String {
+    if (timestampMs <= 0L) return "Cached offline"
+    val diff = (System.currentTimeMillis() - timestampMs).coerceAtLeast(0L)
+    val mins = diff / (1000L * 60)
+    val hrs = mins / 60
+    val days = hrs / 24
+    return when {
+        mins < 1 -> "Updated just now"
+        mins < 60 -> "Updated ${mins}m ago"
+        hrs < 24 -> "Updated ${hrs}h ago"
+        else -> "Updated ${days}d ago"
+    }
 }
 
 enum class TimeStatus { PAST, ONGOING, NEXT, FUTURE }
@@ -974,7 +1037,6 @@ fun TimetableRow(
         if (isToday && isExpanded && targetIndex >= 0) {
             classListState.scrollToItem(targetIndex)
 
-            // Wait until the Compose layout engine actually draws the item
             var retries = 0
             while (classListState.layoutInfo.visibleItemsInfo.none { it.index == targetIndex } && retries < 5) {
                 delay(10)
@@ -1135,7 +1197,7 @@ fun CourseDetailsSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize(animationSpec = tween(300)) // Ensures bottom sheet resizes dynamically
+            .animateContentSize(animationSpec = tween(300))
             .padding(horizontal = 24.dp)
             .padding(bottom = 32.dp)
             .verticalScroll(rememberScrollState())
@@ -1160,7 +1222,6 @@ fun CourseDetailsSheet(
                 Text(text = course.courseName.clean().ifBlank { "N/A" }, color = MaterialTheme.colorScheme.onSurface, fontSize = 18.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 4.dp))
                 Spacer(Modifier.height(16.dp))
 
-                // Passing {} ensures the Full History UI block renders properly!
                 AttendanceDetailCore(course = attendance, onSimulateClick = {})
             }
         } else if (isEditingReminder) {
@@ -1264,8 +1325,14 @@ fun CourseDetailsSheet(
             }
         } else {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(course.courseCode.clean(), fontSize = 16.sp, fontWeight = FontWeight.Black, color = themePrimary)
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = course.courseCode.clean(),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Black,
+                    color = themePrimary,
+                    modifier = Modifier.clickable { copyTextWithToast(context, "Course Code", course.courseCode) }
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("$attendanceStr%", fontSize = 16.sp, fontWeight = FontWeight.Black, color = attenColor)
                     if (attendance != null) {
                         Box(modifier = Modifier.background(getPremiumSurfaceColor(), RoundedCornerShape(6.dp)).clickable { isViewingAttendance = true }.padding(horizontal = 10.dp, vertical = 4.dp)) {
@@ -1275,7 +1342,14 @@ fun CourseDetailsSheet(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            Text(text = course.courseName.clean(), fontSize = 24.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface, lineHeight = 28.sp)
+            Text(
+                text = course.courseName.clean(),
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Black,
+                color = MaterialTheme.colorScheme.onSurface,
+                lineHeight = 28.sp,
+                modifier = Modifier.clickable { copyTextWithToast(context, "Course Name", course.courseName) }
+            )
             Spacer(Modifier.height(24.dp))
             DetailRow(label = "TIME", value = course.mergedTimeSlot.clean())
             DetailRow(label = "SLOT", value = course.mergedSlot.clean())
@@ -1294,7 +1368,17 @@ fun CourseDetailsSheet(
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Row(modifier = Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    val summary = buildString {
+                                        append("${reminder.courseCode} · ${reminder.type} (Due: ${formatReminderDate(reminder.date)})")
+                                        if (reminder.syllabus.isNotBlank()) append(" — ${reminder.syllabus}")
+                                    }
+                                    copyTextWithToast(context, "Reminder", summary)
+                                }
+                        ) {
                             Text(reminder.type, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(4.dp))
                             Text("Due: ${formatReminderDate(reminder.date)}", color = themePrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -1334,15 +1418,42 @@ fun CourseDetailsSheet(
 
 @Composable
 fun DetailRow(label: String, value: String) {
-    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+    val context = LocalContext.current
+    val isCopyable = value.isNotBlank() && value != "-"
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = isCopyable) { copyTextWithToast(context, label, value) }
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Text(text = label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-        Text(text = value, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium, textAlign = TextAlign.End, modifier = Modifier.weight(1f).padding(start = 16.dp))
+        Row(
+            modifier = Modifier.weight(1f).padding(start = 16.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(text = value, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium, textAlign = TextAlign.End)
+            if (isCopyable) {
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.Outlined.ContentCopy,
+                    contentDescription = "Copy $label",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+        }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExpandableFacultyRow(facultyName: String, vtopClient: VtopClient? = null) {
     var isExpanded by remember { mutableStateOf(false) }
+    var showFacultyBottomSheet by remember { mutableStateOf(false) }
     val context = LocalContext.current
     var matchedFaculty by remember { mutableStateOf<FacultyEntity?>(null) }
     var failReason by remember { mutableStateOf<String?>(null) }
@@ -1374,7 +1485,15 @@ fun ExpandableFacultyRow(facultyName: String, vtopClient: VtopClient? = null) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(text = "FACULTY", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(start = 16.dp), horizontalArrangement = Arrangement.End) {
-                Text(text = facultyName, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium, textAlign = TextAlign.End, maxLines = if (isExpanded) 2 else 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = facultyName,
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.End,
+                    maxLines = if (isExpanded) 2 else 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Icon(imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp).size(18.dp))
             }
         }
@@ -1388,7 +1507,8 @@ fun ExpandableFacultyRow(facultyName: String, vtopClient: VtopClient? = null) {
             } else if (failReason != null) {
                 Text(text = failReason!!, fontSize = 14.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
             } else if (matchedFaculty != null) {
-                val rawOffice = matchedFaculty?.office?.takeIf { it.isNotBlank() } ?: "Not Provided"
+                val faculty = matchedFaculty!!
+                val rawOffice = faculty.office?.takeIf { it.isNotBlank() } ?: "Not Provided"
                 val formattedOffice = rawOffice.replace(";", "-")
                 val hasValidCabin = formattedOffice != "Not Provided" && formattedOffice != "Not found"
 
@@ -1402,14 +1522,7 @@ fun ExpandableFacultyRow(facultyName: String, vtopClient: VtopClient? = null) {
                             fontWeight = FontWeight.Medium,
                             textAlign = TextAlign.End,
                             modifier = Modifier.clickable(enabled = hasValidCabin) {
-                                try {
-                                    val q = android.net.Uri.encode("VIT-AP $formattedOffice")
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, "geo:0,0?q=$q".toUri()))
-                                } catch (_: Exception) {
-                                    val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboardManager.setPrimaryClip(ClipData.newPlainText("Cabin", formattedOffice))
-                                    Toast.makeText(context, "Copied: $formattedOffice", Toast.LENGTH_SHORT).show()
-                                }
+                                copyTextWithToast(context, "Cabin", formattedOffice)
                             }
                         )
                         if (hasValidCabin) {
@@ -1417,10 +1530,7 @@ fun ExpandableFacultyRow(facultyName: String, vtopClient: VtopClient? = null) {
                             Icon(
                                 imageVector = Icons.Outlined.ContentCopy, contentDescription = "Copy Cabin", tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp).clickable {
-                                    val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    val clip = ClipData.newPlainText("Cabin", formattedOffice)
-                                    clipboardManager.setPrimaryClip(clip)
-                                    Toast.makeText(context, "Copied: $formattedOffice", Toast.LENGTH_SHORT).show()
+                                    copyTextWithToast(context, "Cabin", formattedOffice)
                                 }
                             )
                         }
@@ -1428,7 +1538,7 @@ fun ExpandableFacultyRow(facultyName: String, vtopClient: VtopClient? = null) {
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
-                val rawEmail = matchedFaculty?.email?.takeIf { it.isNotBlank() } ?: "Not Provided"
+                val rawEmail = faculty.email?.takeIf { it.isNotBlank() } ?: "Not Provided"
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(text = "Email", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
@@ -1445,13 +1555,510 @@ fun ExpandableFacultyRow(facultyName: String, vtopClient: VtopClient? = null) {
                             Icon(
                                 imageVector = Icons.Outlined.ContentCopy, contentDescription = "Copy Email", tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp).clickable {
-                                    val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    val clip = ClipData.newPlainText("Email", rawEmail)
-                                    clipboardManager.setPrimaryClip(clip)
-                                    Toast.makeText(context, "Copied: $rawEmail", Toast.LENGTH_SHORT).show()
+                                    copyTextWithToast(context, "Email", rawEmail)
                                 }
                             )
                         }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showFacultyBottomSheet = true },
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "View Faculty Profile & Open Hours",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForwardIos,
+                            contentDescription = "Open Faculty Details",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showFacultyBottomSheet && matchedFaculty != null) {
+        val facultySheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val sheetBg = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF141414) else Color(0xFFFFFFFF)
+        ModalBottomSheet(
+            onDismissRequest = { showFacultyBottomSheet = false },
+            sheetState = facultySheetState,
+            containerColor = sheetBg
+        ) {
+            FacultyDetailsBottomSheetContent(
+                faculty = matchedFaculty!!,
+                vtopClient = vtopClient,
+                onFacultyUpdated = { updated -> matchedFaculty = updated }
+            )
+        }
+    }
+}
+
+@Composable
+private fun FacultyDetailsBottomSheetContent(
+    faculty: FacultyEntity,
+    vtopClient: VtopClient?,
+    onFacultyUpdated: (FacultyEntity) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isRefreshing by remember { mutableStateOf(false) }
+    var isImageEnlarged by remember { mutableStateOf(false) }
+
+    val decodedBitmap = remember(faculty.image) { decodeDataUriBitmap(faculty.image) }
+    val formattedOffice = faculty.office?.replace(";", "-")?.trim().orEmpty()
+    val hasOffice = formattedOffice.isNotBlank() && formattedOffice != "-"
+    val email = faculty.email?.trim().orEmpty()
+    val hasEmail = email.contains("@")
+    val mobile = faculty.mobileNumber?.trim().orEmpty()
+    val hasMobile = mobile.any { it.isDigit() }
+    val intercom = faculty.intercom?.trim().orEmpty()
+    val hasIntercom = intercom.any { it.isDigit() }
+    val schoolName = faculty.school?.trim().orEmpty()
+    val designation = faculty.designation?.trim().orEmpty()
+    val openHours = faculty.openHours.orEmpty()
+
+    fun refreshFromVtop() {
+        val client = vtopClient ?: SessionManager.getSyncClient()
+        if (client == null) {
+            Toast.makeText(context, "Session expired. Sync first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (isRefreshing) return
+        isRefreshing = true
+        scope.launch {
+            try {
+                val details = FacultyScraper.fetchDetails(client, faculty.id, forceRefresh = true)
+                if (details != null) {
+                    val ts = System.currentTimeMillis()
+                    val updated = faculty.copy(
+                        designation = details.designation?.takeIf { it.isNotBlank() } ?: faculty.designation,
+                        department = details.department?.takeIf { it.isNotBlank() } ?: faculty.department,
+                        school = details.school?.takeIf { it.isNotBlank() } ?: faculty.school,
+                        email = details.email?.takeIf { it.isNotBlank() } ?: faculty.email,
+                        office = details.office?.takeIf { it.isNotBlank() } ?: faculty.office,
+                        research = details.research?.takeIf { it.isNotBlank() } ?: faculty.research,
+                        image = details.image?.takeIf { it.isNotBlank() } ?: faculty.image,
+                        openHours = details.openHours.takeIf { it.isNotEmpty() } ?: faculty.openHours,
+                        mobileNumber = details.mobileNumber?.takeIf { it.isNotBlank() } ?: faculty.mobileNumber,
+                        intercom = details.intercom?.takeIf { it.isNotBlank() } ?: faculty.intercom,
+                        cachedAt = ts
+                    )
+                    val list = FacultyStorage.loadFaculty(context)
+                    if (list.isNotEmpty()) {
+                        FacultyStorage.saveFaculty(context, list.map { if (it.id == updated.id) updated else it })
+                    }
+                    context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
+                        .edit()
+                        .putLong("FACULTY_DETAIL_TS_${updated.id}", ts)
+                        .apply()
+                    onFacultyUpdated(updated)
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "Faculty details updated", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "Unable to fetch details from VTOP", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, e.message ?: "Refresh failed", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                isRefreshing = false
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp)
+            .padding(bottom = 32.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Hero Card: Circular PFP (tap to enlarge like WhatsApp) + Name + Designation + School + Cabin Pill
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), CircleShape)
+                            .clickable(enabled = decodedBitmap != null || !faculty.image.isNullOrBlank()) {
+                                isImageEnlarged = true
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (decodedBitmap != null) {
+                            Image(
+                                bitmap = decodedBitmap,
+                                contentDescription = faculty.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else if (!faculty.image.isNullOrBlank()) {
+                            AsyncImage(
+                                model = faculty.image,
+                                contentDescription = faculty.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.Person,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = faculty.name,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Black,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.clickable { copyTextWithToast(context, "Faculty Name", faculty.name) }
+                        )
+                        if (designation.isNotBlank()) {
+                            Text(
+                                text = designation,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.clickable { copyTextWithToast(context, "Designation", designation) }
+                            )
+                        }
+                        if (schoolName.isNotBlank()) {
+                            Text(
+                                text = schoolName,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                                modifier = Modifier.clickable { copyTextWithToast(context, "School", schoolName) }
+                            )
+                        }
+                    }
+                }
+
+                if (hasOffice) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { copyTextWithToast(context, "Cabin", formattedOffice) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.LocationOn,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Cabin $formattedOffice",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = "Copy Cabin",
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Email Row (mailto: + Copy)
+        if (hasEmail) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_SENDTO, "mailto:$email".toUri()))
+                        } catch (_: Exception) {
+                            copyTextWithToast(context, "Email", email)
+                        }
+                    }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Email,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = email,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Email",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = { copyTextWithToast(context, "Email", email) }) {
+                    Icon(
+                        imageVector = Icons.Outlined.ContentCopy,
+                        contentDescription = "Copy Email",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        // Mobile / Intercom Row (tel: + Copy)
+        if (hasMobile || hasIntercom) {
+            val dialTarget = if (hasMobile) mobile else intercom
+            val subLabel = if (hasMobile) "Mobile" else "Intercom"
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        try {
+                            val cleanTel = dialTarget.filter { it.isDigit() || it == '+' }
+                            context.startActivity(Intent(Intent.ACTION_DIAL, "tel:$cleanTel".toUri()))
+                        } catch (_: Exception) {
+                            copyTextWithToast(context, subLabel, dialTarget)
+                        }
+                    }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Call,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = dialTarget,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = subLabel,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = { copyTextWithToast(context, subLabel, dialTarget) }) {
+                    Icon(
+                        imageVector = Icons.Outlined.ContentCopy,
+                        contentDescription = "Copy $subLabel",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        // Open Hours Section
+        if (openHours.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Open hours",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                openHours.forEach { oh ->
+                    val dayFormatted = oh.day.lowercase(Locale.ENGLISH).replaceFirstChar { it.uppercase() }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { copyTextWithToast(context, dayFormatted, "$dayFormatted: ${oh.time}") }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = dayFormatted,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = oh.time,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+
+        // Footer: Cache Age + Refresh Action
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = formatRelativeCacheAge(faculty.cachedAt),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.width(14.dp))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = !isRefreshing) { refreshFromVtop() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (isRefreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Refresh Faculty Details",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Text(
+                    text = "Refresh",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+    }
+
+    // WhatsApp-style Tap-to-Enlarge PFP Overlay (tapping empty backdrop returns to normal)
+    if (isImageEnlarged) {
+        val scaleAnim by animateFloatAsState(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+            label = "pfpZoom"
+        )
+        Dialog(
+            onDismissRequest = { isImageEnlarged = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.82f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { isImageEnlarged = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.78f)
+                        .aspectRatio(1f)
+                        .scale(scaleAnim)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .border(2.dp, Color.White.copy(alpha = 0.2f), CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { /* Consume tap on photo itself so only outside taps dismiss */ },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (decodedBitmap != null) {
+                        Image(
+                            bitmap = decodedBitmap,
+                            contentDescription = faculty.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (!faculty.image.isNullOrBlank()) {
+                        AsyncImage(
+                            model = faculty.image,
+                            contentDescription = faculty.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
                 }
             }

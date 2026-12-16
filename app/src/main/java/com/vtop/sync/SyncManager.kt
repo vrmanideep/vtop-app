@@ -559,6 +559,11 @@ object SyncManager {
                                 prefs.edit().putLong("LAST_FACULTY_SYNC_MS", System.currentTimeMillis()).apply()
                             }
                         }
+
+                        val currentTimetable = TimetableRepository.timetable.value
+                            ?: Vault.getTimetableForSem(context, semId)
+                            ?: Vault.getTimetable(context)
+                        FacultyScraper.syncRegisteredFacultyDetails(context, client, currentTimetable)
                     } catch (e: Exception) {
                         Log.e(TAG, "Faculty sync failed", e)
                     }

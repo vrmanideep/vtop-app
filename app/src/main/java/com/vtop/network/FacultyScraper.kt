@@ -2,16 +2,17 @@ package com.vtop.network
 
 import android.content.Context
 import android.util.Log
+import com.vtop.core.FacultyStorage
 import com.vtop.models.FacultyEntity
 import com.vtop.models.FacultyOpenHour
 import com.vtop.models.TimetableModel
-import com.vtop.core.FacultyStorage
 import com.vtop.telemetry.Telemetry
 import com.vtop.telemetry.model.TelemetryModule
 import com.vtop.telemetry.model.TelemetryStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -21,16 +22,35 @@ import org.jsoup.Jsoup
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.milliseconds
 
 // Now holds the rich metadata directly from the API JSON
 private data class ApiFacultyData(val image: String?, val email: String?, val office: String?, val research: String?)
-data class FacultyDetails(val email: String?, val office: String?, val research: String?, val openHours: List<FacultyOpenHour>)
+
+data class FacultyDetails(
+    val email: String?,
+    val office: String?,
+    val research: String?,
+    val openHours: List<FacultyOpenHour>,
+    val designation: String? = null,
+    val department: String? = null,
+    val school: String? = null,
+    val mobileNumber: String? = null,
+    val intercom: String? = null,
+    val image: String? = null,
+    val fetchedAt: Long = System.currentTimeMillis()
+)
 
 object FacultyMemoryCache {
     val cache = ConcurrentHashMap<Int, FacultyDetails>()
 }
 
 object FacultyScraper {
+
+    private const val TAG = "FACULTY_SYNC"
+    private const val PREFS_NAME = "VTOP_PREFS"
+    private const val KEY_DETAIL_TS_PREFIX = "FACULTY_DETAIL_TS_"
+    private const val REGISTERED_FACULTY_TTL_MS = 7L * 24 * 60 * 60 * 1000
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -110,9 +130,114 @@ object FacultyScraper {
         return bestMatch
     }
 
-    // Deprecated dummy function to prevent your background workers from crashing
-    suspend fun syncRegisteredFacultyDetails(context: Context, vtopClient: VtopClient, timetable: TimetableModel) {
-        // Automatically bypassed: The timetable now reads directly from the API JSON saved to disk!
+    // Caches EmployeeSearch1ForStudent details for faculty of registered courses with a 7-day TTL
+    suspend fun syncRegisteredFacultyDetails(
+        context: Context,
+        vtopClient: VtopClient,
+        timetable: TimetableModel?
+    ) = withContext(Dispatchers.IO) {
+        if (timetable == null) return@withContext
+
+        val registeredNames = timetable.scheduleMap.values
+            .flatten()
+            .mapNotNull { it.faculty?.trim() }
+            .filter {
+                it.isNotBlank() &&
+                        it != "-" &&
+                        !it.equals("TBD", ignoreCase = true) &&
+                        !it.equals("N/A", ignoreCase = true)
+            }
+            .distinctBy { normalizeFacultyName(it) }
+
+        if (registeredNames.isEmpty()) return@withContext
+
+        val existingList = FacultyStorage.loadFaculty(context)
+        val baseList = if (existingList.isNotEmpty()) {
+            existingList
+        } else {
+            val downloaded = download(vtopClient)
+            if (downloaded.isNotEmpty()) {
+                FacultyStorage.saveFaculty(context, downloaded)
+            }
+            downloaded
+        }
+
+        if (baseList.isEmpty()) return@withContext
+
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val updatedById = baseList.associateBy { it.id }.toMutableMap()
+        var fetchedCount = 0
+
+        for (rawName in registeredNames) {
+            val matched = matchFaculty(rawName, baseList) ?: continue
+            val lastFetched = maxOf(
+                matched.cachedAt,
+                prefs.getLong("$KEY_DETAIL_TS_PREFIX${matched.id}", 0L)
+            )
+            val hasVtopDetails = (!matched.office.isNullOrBlank() || !matched.email.isNullOrBlank()) &&
+                    !matched.school.isNullOrBlank()
+            val isFresh = hasVtopDetails && (now - lastFetched) < REGISTERED_FACULTY_TTL_MS
+
+            if (isFresh) {
+                if (!FacultyMemoryCache.cache.containsKey(matched.id)) {
+                    FacultyMemoryCache.cache[matched.id] = FacultyDetails(
+                        email = matched.email,
+                        office = matched.office,
+                        research = matched.research,
+                        openHours = matched.openHours.orEmpty(),
+                        designation = matched.designation,
+                        department = matched.department,
+                        school = matched.school,
+                        mobileNumber = matched.mobileNumber,
+                        intercom = matched.intercom,
+                        image = matched.image,
+                        fetchedAt = lastFetched
+                    )
+                }
+                continue
+            }
+
+            try {
+                val details = fetchDetails(vtopClient, matched.id, forceRefresh = true)
+                if (details != null) {
+                    val ts = System.currentTimeMillis()
+                    updatedById[matched.id] = matched.copy(
+                        designation = details.designation?.takeIf { it.isNotBlank() } ?: matched.designation,
+                        department = details.department?.takeIf { it.isNotBlank() } ?: matched.department,
+                        school = details.school?.takeIf { it.isNotBlank() } ?: matched.school,
+                        email = details.email?.takeIf { it.isNotBlank() } ?: matched.email,
+                        office = details.office?.takeIf { it.isNotBlank() } ?: matched.office,
+                        research = details.research?.takeIf { it.isNotBlank() } ?: matched.research,
+                        image = details.image?.takeIf { it.isNotBlank() } ?: matched.image,
+                        openHours = details.openHours.takeIf { it.isNotEmpty() } ?: matched.openHours,
+                        mobileNumber = details.mobileNumber?.takeIf { it.isNotBlank() } ?: matched.mobileNumber,
+                        intercom = details.intercom?.takeIf { it.isNotBlank() } ?: matched.intercom,
+                        cachedAt = ts
+                    )
+                    prefs.edit().putLong("$KEY_DETAIL_TS_PREFIX${matched.id}", ts).apply()
+                    fetchedCount++
+                }
+                delay(150.milliseconds)
+            } catch (e: Exception) {
+                Log.w(TAG, "Registered faculty fetch failed for ${matched.name} (${matched.id})", e)
+            }
+        }
+
+        if (fetchedCount > 0) {
+            val merged = baseList.map { updatedById[it.id] ?: it }
+            FacultyStorage.saveFaculty(context, merged)
+            Telemetry.log(
+                level = TelemetryStatus.SUCCESS,
+                tag = "Faculty",
+                message = "Cached VTOP details for $fetchedCount registered course faculty",
+                module = TelemetryModule.SYNC,
+                metadata = mapOf(
+                    "registeredCount" to registeredNames.size,
+                    "fetchedCount" to fetchedCount
+                )
+            )
+        }
     }
 
     // 1. Base Scrape: Pulls names from HTML and merges with full API JSON in parallel
@@ -178,9 +303,15 @@ object FacultyScraper {
         allFaculty
     }
 
-    // 2. Deep Scrape: Still used dynamically by the Faculty Directory screen for Open Hours
-    suspend fun fetchDetails(vtopClient: VtopClient, empId: Int): FacultyDetails? = withContext(Dispatchers.IO) {
-        if (FacultyMemoryCache.cache.containsKey(empId)) return@withContext FacultyMemoryCache.cache[empId]
+    // 2. Deep Scrape: Parses EmployeeSearch1ForStudent (Cabin, Email, School, Photo, Mobile, Intercom, Open Hours)
+    suspend fun fetchDetails(
+        vtopClient: VtopClient,
+        empId: Int,
+        forceRefresh: Boolean = false
+    ): FacultyDetails? = withContext(Dispatchers.IO) {
+        if (!forceRefresh && FacultyMemoryCache.cache.containsKey(empId)) {
+            return@withContext FacultyMemoryCache.cache[empId]
+        }
 
         val html = vtopClient.fetchFacultyDetailsRawHtml(empId.toString()) ?: return@withContext null
         val doc = Jsoup.parse(html)
@@ -188,21 +319,38 @@ object FacultyScraper {
         var email: String? = null
         var office: String? = null
         var research: String? = null
+        var designation: String? = null
+        var department: String? = null
+        var school: String? = null
+        var mobileNumber: String? = null
+        var intercom: String? = null
         val openHours = mutableListOf<FacultyOpenHour>()
+
+        val imgSrc = doc.selectFirst("div#showDetails img[src], table.table-bordered img[src]")
+            ?.attr("src")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
 
         val tables = doc.select("table")
         for (table in tables) {
             val text = table.text().lowercase().replace(WHITESPACE_REGEX, " ")
 
-            if (text.contains("e-mail") || text.contains("email") || text.contains("cabin")) {
+            if (text.contains("e-mail") || text.contains("email") || text.contains("cabin") || text.contains("school")) {
                 table.select("tr").forEach { row ->
                     val tds = row.select("td, th")
                     if (tds.size >= 2) {
                         val header = tds[0].text().lowercase().trim()
-                        val value = tds[1].text().trim()
-                        if (header.contains("e-mail") || header.contains("email")) email = value
-                        else if (header.contains("cabin") || header.contains("office")) office = value
-                        else if (header.contains("research")) research = value
+                        val value = tds[1].text().trim().takeIf { it.isNotBlank() && it != "-" }
+                        when {
+                            header.contains("e-mail") || header.contains("email") -> email = value
+                            header.contains("cabin") || header.contains("office") -> office = value
+                            header.contains("school") || header.contains("centre") -> school = value
+                            header.contains("department") -> department = value
+                            header.contains("designation") -> designation = value
+                            header.contains("mobile") || header.contains("phone") -> mobileNumber = value
+                            header.contains("intercom") -> intercom = value
+                            header.contains("research") -> research = value
+                        }
                     }
                 }
             }
@@ -227,7 +375,19 @@ object FacultyScraper {
             }
         }
 
-        val details = FacultyDetails(email, office, research, openHours)
+        val details = FacultyDetails(
+            email = email,
+            office = office,
+            research = research,
+            openHours = openHours,
+            designation = designation,
+            department = department,
+            school = school,
+            mobileNumber = mobileNumber,
+            intercom = intercom,
+            image = imgSrc,
+            fetchedAt = System.currentTimeMillis()
+        )
         FacultyMemoryCache.cache[empId] = details
         details
     }
