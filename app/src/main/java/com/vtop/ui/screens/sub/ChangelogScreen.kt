@@ -35,6 +35,26 @@ data class ReleaseLog(
 
 val releaseHistory = listOf(
     ReleaseLog(
+        version = "Version 1.2.9",
+        tag = "v1.2.9",
+        date = "16 Dec 2026",
+        features = listOf(
+            "Redesigned the Bunk Simulator with a Material 3 dark theme, sentence-case typography, custom attendance target input, vertical projections across all pending exams (CAT-1, CAT-2, FAT, and custom dates), and a single-pass simulation engine.",
+            "Added registered-course faculty detail caching via VTOP with a 7-day TTL and a full Faculty Profile bottom sheet featuring a circular photo, WhatsApp-style tap-to-enlarge viewer, one-tap email/call actions, open hours, and tap-to-copy fields.",
+            "Added a two-level Credits Distribution tracker inside Marks & Grades History with sub-basket breakdowns, curriculum mappings, basket filter chips, multi-mode sorting, and an ungraded credits projection toggle.",
+            "Added an OutingTrackerWidget home screen widget with approval stage tracking and direct outpass shortcuts, and enhanced NextClassWidget with live attendance percentages, safe-to-skip badges, and widget picker previews.",
+            "Added a Saved Files viewer in Course Page with directory tree browsing, search, multi-mode sorting, and system Downloads folder access.",
+            "Added JSON backup export and restore in Profile for theme, accent color, navigation, sync toggles, calendar templates, and course reminders.",
+            "Added ZIP archive export with manifest metadata, external log archive import, and bulk session deletion in the Telemetry viewer.",
+            "Added stale-data indicators in the top bar, a stop-sync control in Profile, and isolated per-module sync error handling with pre-flight network checks."
+        ),
+        fixes = listOf(
+            "Triggered automatic initial session sync on cold app launch when saved credentials are present.",
+            "Fixed dynamic launcher shortcut intent routing across cold and warm launches and added a direct Outpass shortcut.",
+            "Preserved VtopException subclass names in R8 release builds and enriched telemetry error metadata for transient login failures."
+        )
+    ),
+    ReleaseLog(
         version = "Version 1.2.8",
         tag = "v1.2.8",
         date = "13 Dec 2026",

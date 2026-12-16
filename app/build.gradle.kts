@@ -33,8 +33,8 @@ android {
         applicationId = "com.vtop"
         minSdk = 24
         targetSdk = 36
-        val baseVersionCode = 13
-        val baseVersionName = "1.2.8"
+        val baseVersionCode = 14
+        val baseVersionName = "1.2.9"
         val ciVersionCode = (project.findProperty("nightlyVersionCode") as? String)?.toIntOrNull()
         val ciVersionSuffix = (project.findProperty("versionSuffix") as? String).orEmpty()
 
