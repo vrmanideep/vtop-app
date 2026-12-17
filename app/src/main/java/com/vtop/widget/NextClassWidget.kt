@@ -391,7 +391,7 @@ class NextClassWidget : GlanceAppWidget() {
             provideContent {
                 val launchIntent = Intent().apply {
                     component = ComponentName(context.packageName, "com.vtop.ui.MainActivity")
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 }
 
                 val widgetBg = ColorProvider(day = Color(0xFFF4F4F5), night = Color(0xFF141414))

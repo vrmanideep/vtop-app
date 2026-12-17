@@ -227,14 +227,14 @@ class OutingTrackerWidget : GlanceAppWidget() {
                 val launchIntent = Intent().apply {
                     component = ComponentName(context.packageName, "com.vtop.ui.MainActivity")
                     action = targetAction
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 }
 
                 val submitRequestIntent = Intent().apply {
                     component = ComponentName(context.packageName, "com.vtop.ui.MainActivity")
                     action = AppShortcuts.ACTION_OUTINGS
                     putExtra("OPEN_OUTING_FAB", true)
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 }
 
                 val widgetBg = ColorProvider(day = Color(0xFFF4F4F5), night = Color(0xFF141414))
