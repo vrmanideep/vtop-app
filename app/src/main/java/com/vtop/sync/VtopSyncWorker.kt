@@ -82,9 +82,15 @@ class VtopSyncWorker(
 
         if (isBackgroundTag && success) {
             try {
-                val updateInfo = UpdateManager.checkForUpdates()
-                if (updateInfo.isUpdateAvailable) {
-                    NotificationHelper.showUpdateAvailableNotification(context, updateInfo)
+                val prefs = context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
+                val lastUpdateCheck = prefs.getLong("LAST_BG_UPDATE_CHECK_MS", 0L)
+                val updateCheckTtlMs = 24L * 60 * 60 * 1000
+                if (System.currentTimeMillis() - lastUpdateCheck >= updateCheckTtlMs) {
+                    val updateInfo = UpdateManager.checkForUpdates()
+                    prefs.edit().putLong("LAST_BG_UPDATE_CHECK_MS", System.currentTimeMillis()).apply()
+                    if (updateInfo.isUpdateAvailable) {
+                        NotificationHelper.showUpdateAvailableNotification(context, updateInfo)
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(tag, "Background Update Check Failed", e)
@@ -109,7 +115,7 @@ class VtopSyncWorker(
                 TelemetryModule.WORK,
                 mapOf("worker" to javaClass.simpleName, "triggerTag" to triggerTag, "durationMs" to duration)
             )
-            if (isBackgroundTag && runAttemptCount < 2) Result.retry() else Result.failure()
+            if (isBackgroundTag && runAttemptCount < 1) Result.retry() else Result.failure()
         }
     }
 }
