@@ -297,22 +297,20 @@ object SyncManager {
                 client.reinitializeSession(context)
             }
 
-            var loginSuccess = skipLogin
-            var attempts = 0
-            var otpJob: Job? = null
+            suspend fun performAutoLogin(currentClient: VtopClient): Boolean {
+                var loginOk = false
+                var attempts = 0
+                var otpJob: Job? = null
 
-            if (!loginSuccess) {
                 updateStatus("Logging in...")
                 TelemetryTracer.trace("Login", TelemetryModule.AUTH) {
-                    while (attempts < MAX_RETRY && !loginSuccess) {
+                    while (attempts < MAX_RETRY && !loginOk) {
                         try {
                             val loginAttemptStartedAt = System.currentTimeMillis()
-
-                            loginSuccess = client.autoLogin(
+                            loginOk = currentClient.autoLogin(
                                 context,
                                 object : VtopClient.LoginListener {
                                     override fun onStatusUpdate(message: String) {}
-
                                     override fun onOtpRequired(resolver: VtopClient.OtpResolver) {
                                         val otpRequestedTime = loginAttemptStartedAt
                                         otpJob?.cancel()
@@ -334,7 +332,6 @@ object SyncManager {
                                                             )
                                                         }
                                                     }
-
                                                     if (!extractedOtp.isNullOrBlank()) {
                                                         updateStatus("Verifying OTP...")
                                                         resolver.submit(extractedOtp)
@@ -376,42 +373,59 @@ object SyncManager {
                             throw e
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
-                            loginSuccess = false
+                            loginOk = false
                             val attemptNum = attempts + 1
-                            val attemptMeta = mutableMapOf<String, Any>(
-                                "attempt" to attemptNum,
-                                "maxRetry" to MAX_RETRY,
-                                "exception" to e.javaClass.simpleName
-                            )
-                            e.message?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                                attemptMeta["errorMessage"] = it
-                            }
-                            e.cause?.takeIf { it !== e }?.let { c ->
-                                val cMsg = c.message?.trim()
-                                attemptMeta["cause"] = if (!cMsg.isNullOrEmpty()) "${c.javaClass.simpleName}: $cMsg" else c.javaClass.simpleName
-                            }
                             Telemetry.log(
                                 level = TelemetryStatus.WARNING,
                                 tag = "AUTH",
                                 message = "Login attempt $attemptNum/$MAX_RETRY failed: ${e.message ?: e.javaClass.simpleName}",
-                                module = TelemetryModule.AUTH,
-                                metadata = attemptMeta
+                                module = TelemetryModule.AUTH
                             )
-                            Log.w(TAG, "Silent login retry on transient error (attempt $attemptNum/$MAX_RETRY): ${e.message}")
                         } finally {
                             otpJob?.cancel()
                             otpJob = null
                         }
 
-                        if (!loginSuccess) {
+                        if (!loginOk) {
                             attempts++
                             if (attempts < MAX_RETRY) {
-                                client.reinitializeSession(context)
+                                currentClient.reinitializeSession(context)
                                 delay(800.milliseconds)
                             }
                         }
                     }
                 }
+                return loginOk
+            }
+
+            // Try reusing existing cookies first for both manual and background syncs
+            var loginSuccess = skipLogin
+            var usedCachedSession = false
+
+            if (!loginSuccess && existingClient != null && !forceNewSession) {
+                updateStatus("Checking active session...")
+                val probeHtml = try {
+                    client.fetchContentPageRawHtml()
+                } catch (_: Exception) {
+                    null
+                }
+                val sessionAlive = !probeHtml.isNullOrBlank() &&
+                        !probeHtml.contains("login", ignoreCase = true) &&
+                        !probeHtml.contains("captcha", ignoreCase = true) &&
+                        !probeHtml.contains("session expired", ignoreCase = true)
+
+                if (sessionAlive) {
+                    loginSuccess = true
+                    usedCachedSession = true
+                    Log.i(TAG, "Reusing active VTOP session cookies (skipped autoLogin).")
+                } else {
+                    Log.i(TAG, "Cached VTOP session expired; falling back to autoLogin.")
+                    client.reinitializeSession(context)
+                }
+            }
+
+            if (!loginSuccess) {
+                loginSuccess = performAutoLogin(client)
             }
 
             if (!loginSuccess) {
@@ -429,8 +443,8 @@ object SyncManager {
             var authorizedId = Vault.getRegNo(context)
             val validRegNoRegex = Regex("""\b\d{2}[a-zA-Z]{3}\d{4}\b""")
 
-            TelemetryTracer.trace("Registration Number Discovery", TelemetryModule.AUTH) {
-                if (authorizedId.isBlank() || authorizedId == "-" || !validRegNoRegex.matches(authorizedId)) {
+            if (authorizedId.isBlank() || authorizedId == "-" || !validRegNoRegex.matches(authorizedId)) {
+                TelemetryTracer.trace("Registration Number Discovery", TelemetryModule.AUTH) {
                     updateStatus("Establishing Session...")
                     val contentHtml = client.fetchContentPageRawHtml()
                     val scrapedId = SessionManager.extractAuthorizedIdFromContent(contentHtml)
