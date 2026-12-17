@@ -42,8 +42,8 @@ import com.vtop.models.OutingModel
 import com.vtop.utils.AppShortcuts
 import com.vtop.utils.OutpassCacheManager
 import com.vtop.utils.Vault
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -52,7 +52,6 @@ import java.util.Locale
 class OutingTrackerWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = OutingTrackerWidget()
 
-    @OptIn(DelicateCoroutinesApi::class)
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         if (intent.action == "com.vtop.widget.OUTING_SMART_TICK" ||
@@ -60,8 +59,13 @@ class OutingTrackerWidgetReceiver : GlanceAppWidgetReceiver() {
             intent.action == Intent.ACTION_TIMEZONE_CHANGED ||
             intent.action == Intent.ACTION_BOOT_COMPLETED
         ) {
-            GlobalScope.launch {
-                OutingTrackerWidget().updateAll(context)
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    OutingTrackerWidget().updateAll(context)
+                } finally {
+                    pendingResult.finish()
+                }
             }
         }
     }
@@ -145,7 +149,6 @@ class OutingTrackerWidget : GlanceAppWidget() {
 
     override val sizeMode = SizeMode.Exact
 
-    @SuppressLint("ScheduleExactAlarm")
     private fun scheduleSmartAlarm(context: Context, nextTimeMillis: Long) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val intent = Intent(context, OutingTrackerWidgetReceiver::class.java).apply {
@@ -158,7 +161,7 @@ class OutingTrackerWidget : GlanceAppWidget() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         try {
-            alarmManager.setExact(AlarmManager.RTC, nextTimeMillis, pendingIntent)
+            alarmManager.setWindow(AlarmManager.RTC, nextTimeMillis, 60_000L, pendingIntent)
         } catch (_: Exception) {
             alarmManager.set(AlarmManager.RTC, nextTimeMillis, pendingIntent)
         }
@@ -210,7 +213,6 @@ class OutingTrackerWidget : GlanceAppWidget() {
             activeOrUpcomingApproved?.second?.let { win ->
                 if (win.leaveMillis > now) eventTimes.add(win.leaveMillis)
                 if (win.returnMillis > now) eventTimes.add(win.returnMillis)
-                eventTimes.add(now + (30 * 60 * 1000L))
             }
 
             val nextAlarm = eventTimes.filter { it > now }.minOrNull() ?: midnightCal.timeInMillis
@@ -319,16 +321,11 @@ class OutingTrackerWidget : GlanceAppWidget() {
             "${formatShortOutingDate(outing.fromDate)} – ${formatShortOutingDate(outing.toDate)}"
         }
 
+        val timeFmt = SimpleDateFormat("EEE h:mm a", Locale.ENGLISH)
         val countdownText = if (isOngoing) {
-            val remMs = (window.returnMillis - now).coerceAtLeast(0L)
-            val remH = remMs / (1000 * 60 * 60)
-            val remM = (remMs / (1000 * 60)) % 60
-            if (remH > 24) "Returns in ${remH / 24}d ${remH % 24}h" else "Returns in ${remH}h ${remM}m"
+            "Returns ${timeFmt.format(window.returnMillis)}"
         } else {
-            val startMs = (window.leaveMillis - now).coerceAtLeast(0L)
-            val startH = startMs / (1000 * 60 * 60)
-            val startM = (startMs / (1000 * 60)) % 60
-            if (startH > 24) "Starts in ${startH / 24}d ${startH % 24}h" else "Starts in ${startH}h ${startM}m"
+            "Starts ${timeFmt.format(window.leaveMillis)}"
         }
 
         Column(
