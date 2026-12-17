@@ -27,6 +27,7 @@ import com.vtop.models.CGPASummary;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.lang.reflect.Type;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -70,6 +71,20 @@ public class Vault {
 
     private static final String KEY_GOOGLE_EMAIL = "GOOGLE_EMAIL";
     private static final String KEY_PROMPTED_GOOGLE = "PROMPTED_GOOGLE_SIGNIN";
+
+    private static final Gson GSON = new Gson();
+
+    private static final Type TYPE_STRING_MAP = new TypeToken<HashMap<String, String>>(){}.getType();
+    private static final Type TYPE_ATTENDANCE_LIST = new TypeToken<ArrayList<AttendanceModel>>(){}.getType();
+    private static final Type TYPE_EXAM_LIST = new TypeToken<ArrayList<ExamScheduleModel>>(){}.getType();
+    private static final Type TYPE_OUTING_LIST = new TypeToken<ArrayList<com.vtop.models.OutingModel>>(){}.getType();
+    private static final Type TYPE_SEMESTER_LIST = new TypeToken<ArrayList<SemesterOption>>(){}.getType();
+    private static final Type TYPE_MARKS_LIST = new TypeToken<ArrayList<CourseMark>>(){}.getType();
+    private static final Type TYPE_GRADES_LIST = new TypeToken<ArrayList<CourseGrade>>(){}.getType();
+    private static final Type TYPE_HISTORY_LIST = new TypeToken<ArrayList<GradeHistoryItem>>(){}.getType();
+    private static final Type TYPE_CREDIT_BASKET_LIST = new TypeToken<ArrayList<CreditBasketItem>>(){}.getType();
+    private static final Type TYPE_CURRICULUM_MAP = new TypeToken<HashMap<String, CurriculumCourseMapping>>(){}.getType();
+    private static final Type TYPE_CALENDAR_EVENT_LIST = new TypeToken<ArrayList<com.vtop.models.AcademicCalendarEvent>>(){}.getType();
 
     private static String getStr(Context c, String prefs, String key, String def) {
         return SharedVaultBridge.getString(c, prefs, key, def);
@@ -223,42 +238,42 @@ public class Vault {
 
     @SuppressLint("ApplySharedPref")
     public static void saveTimetable(Context context, TimetableModel timetable) {
-        putStr(context, PUBLIC_PREFS, KEY_TIMETABLE, new Gson().toJson(timetable));
+        putStr(context, PUBLIC_PREFS, KEY_TIMETABLE, GSON.toJson(timetable));
     }
 
     public static TimetableModel getTimetable(Context context) {
         String json = getStr(context, PUBLIC_PREFS, KEY_TIMETABLE, null);
-        return json == null ? null : new Gson().fromJson(json, TimetableModel.class);
+        return json == null ? null : GSON.fromJson(json, TimetableModel.class);
     }
 
     @SuppressLint("ApplySharedPref")
     public static void saveTimetableForSem(Context context, String semId, TimetableModel timetable) {
         if (semId == null || semId.trim().isEmpty()) return;
-        putStr(context, PUBLIC_PREFS, KEY_TIMETABLE_SEM_PREFIX + semId.trim(), new Gson().toJson(timetable));
+        putStr(context, PUBLIC_PREFS, KEY_TIMETABLE_SEM_PREFIX + semId.trim(), GSON.toJson(timetable));
     }
 
     public static TimetableModel getTimetableForSem(Context context, String semId) {
         if (semId == null || semId.trim().isEmpty()) return null;
         String json = getStr(context, PUBLIC_PREFS, KEY_TIMETABLE_SEM_PREFIX + semId.trim(), null);
-        return json == null ? null : new Gson().fromJson(json, TimetableModel.class);
+        return json == null ? null : GSON.fromJson(json, TimetableModel.class);
     }
 
     @SuppressLint("ApplySharedPref")
     public static void saveAttendance(Context context, List<AttendanceModel> list) {
-        putStr(context, PUBLIC_PREFS, KEY_ATTENDANCE, new Gson().toJson(list));
+        putStr(context, PUBLIC_PREFS, KEY_ATTENDANCE, GSON.toJson(list));
     }
 
     @SuppressLint("ApplySharedPref")
     public static void saveAttendanceStartDatesForSem(Context context, String semId, Map<String, String> startDates) {
         if (semId == null || semId.trim().isEmpty()) return;
-        putStr(context, PUBLIC_PREFS, KEY_ATT_START_DATES_PREFIX + semId.trim(), new Gson().toJson(startDates != null ? startDates : new HashMap<String, String>()));
+        putStr(context, PUBLIC_PREFS, KEY_ATT_START_DATES_PREFIX + semId.trim(), GSON.toJson(startDates != null ? startDates : new HashMap<String, String>()));
     }
 
     public static Map<String, String> getAttendanceStartDatesForSem(Context context, String semId) {
         if (semId == null || semId.trim().isEmpty()) return new HashMap<>();
         String json = getStr(context, PUBLIC_PREFS, KEY_ATT_START_DATES_PREFIX + semId.trim(), "{}");
         try {
-            Map<String, String> map = new Gson().fromJson(json, new TypeToken<HashMap<String, String>>(){}.getType());
+            Map<String, String> map = GSON.fromJson(json, TYPE_STRING_MAP);
             return map != null ? map : new HashMap<>();
         } catch (Exception e) {
             return new HashMap<>();
@@ -268,20 +283,20 @@ public class Vault {
     public static List<AttendanceModel> getAttendance(Context context) {
         String json = getStr(context, PUBLIC_PREFS, KEY_ATTENDANCE, null);
         if (json == null) return new ArrayList<>();
-        return new Gson().fromJson(json, new TypeToken<ArrayList<AttendanceModel>>(){}.getType());
+        return GSON.fromJson(json, TYPE_ATTENDANCE_LIST);
     }
 
     @SuppressLint("ApplySharedPref")
     public static void saveAttendanceForSem(Context context, String semId, List<AttendanceModel> list) {
         if (semId == null || semId.trim().isEmpty()) return;
-        putStr(context, PUBLIC_PREFS, KEY_ATTENDANCE_SEM_PREFIX + semId.trim(), new Gson().toJson(list));
+        putStr(context, PUBLIC_PREFS, KEY_ATTENDANCE_SEM_PREFIX + semId.trim(), GSON.toJson(list));
     }
 
     public static List<AttendanceModel> getAttendanceForSem(Context context, String semId) {
         if (semId == null || semId.trim().isEmpty()) return new ArrayList<>();
         String json = getStr(context, PUBLIC_PREFS, KEY_ATTENDANCE_SEM_PREFIX + semId.trim(), "[]");
         try {
-            List<AttendanceModel> list = new Gson().fromJson(json, new TypeToken<ArrayList<AttendanceModel>>(){}.getType());
+            List<AttendanceModel> list = GSON.fromJson(json, TYPE_ATTENDANCE_LIST);
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) {
             return new ArrayList<>();
@@ -290,13 +305,13 @@ public class Vault {
 
     @SuppressLint("ApplySharedPref")
     public static void saveExamSchedule(Context context, List<ExamScheduleModel> exams) {
-        putStr(context, PUBLIC_PREFS, KEY_EXAMS, new Gson().toJson(exams));
+        putStr(context, PUBLIC_PREFS, KEY_EXAMS, GSON.toJson(exams));
     }
 
     public static List<ExamScheduleModel> getExamSchedule(Context context) {
         String json = getStr(context, PUBLIC_PREFS, KEY_EXAMS, "[]");
         try {
-            List<ExamScheduleModel> list = new Gson().fromJson(json, new TypeToken<ArrayList<ExamScheduleModel>>(){}.getType());
+            List<ExamScheduleModel> list = GSON.fromJson(json, TYPE_EXAM_LIST);
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) {
             SharedVaultBridge.removeKey(context, PUBLIC_PREFS, KEY_EXAMS);
@@ -306,39 +321,39 @@ public class Vault {
 
     @SuppressLint("ApplySharedPref")
     public static void saveOutings(Context context, List<com.vtop.models.OutingModel> outings) {
-        putStr(context, PUBLIC_PREFS, KEY_OUTINGS, new Gson().toJson(outings));
+        putStr(context, PUBLIC_PREFS, KEY_OUTINGS, GSON.toJson(outings));
     }
 
     public static List<com.vtop.models.OutingModel> getOutings(Context context) {
         String json = getStr(context, PUBLIC_PREFS, KEY_OUTINGS, "[]");
         try {
-            List<com.vtop.models.OutingModel> list = new Gson().fromJson(json, new TypeToken<ArrayList<com.vtop.models.OutingModel>>(){}.getType());
+            List<com.vtop.models.OutingModel> list = GSON.fromJson(json, TYPE_OUTING_LIST);
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) { return new ArrayList<>(); }
     }
 
     @SuppressLint("ApplySharedPref")
     public static void saveSemesterOptions(Context context, List<SemesterOption> list) {
-        putStr(context, PUBLIC_PREFS, KEY_SEMESTER_OPTIONS, new Gson().toJson(list));
+        putStr(context, PUBLIC_PREFS, KEY_SEMESTER_OPTIONS, GSON.toJson(list));
     }
 
     public static List<SemesterOption> getSemesterOptions(Context context) {
         String json = getStr(context, PUBLIC_PREFS, KEY_SEMESTER_OPTIONS, "[]");
         try {
-            List<SemesterOption> list = new Gson().fromJson(json, new TypeToken<ArrayList<SemesterOption>>(){}.getType());
+            List<SemesterOption> list = GSON.fromJson(json, TYPE_SEMESTER_LIST);
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) { return new ArrayList<>(); }
     }
 
     @SuppressLint("ApplySharedPref")
     public static void saveMarks(Context context, List<CourseMark> list) {
-        putStr(context, PUBLIC_PREFS, KEY_MARKS, new Gson().toJson(list));
+        putStr(context, PUBLIC_PREFS, KEY_MARKS, GSON.toJson(list));
     }
 
     public static List<CourseMark> getMarks(Context context) {
         String json = getStr(context, PUBLIC_PREFS, KEY_MARKS, "[]");
         try {
-            List<CourseMark> list = new Gson().fromJson(json, new TypeToken<ArrayList<CourseMark>>(){}.getType());
+            List<CourseMark> list = GSON.fromJson(json, TYPE_MARKS_LIST);
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) { return new ArrayList<>(); }
     }
@@ -346,14 +361,14 @@ public class Vault {
     @SuppressLint("ApplySharedPref")
     public static void saveExamScheduleForSem(Context context, String semId, List<ExamScheduleModel> exams) {
         if (semId == null || semId.trim().isEmpty()) return;
-        putStr(context, PUBLIC_PREFS, KEY_EXAMS_SEM_PREFIX + semId.trim(), new Gson().toJson(exams));
+        putStr(context, PUBLIC_PREFS, KEY_EXAMS_SEM_PREFIX + semId.trim(), GSON.toJson(exams));
     }
 
     public static List<ExamScheduleModel> getExamScheduleForSem(Context context, String semId) {
         if (semId == null || semId.trim().isEmpty()) return new ArrayList<>();
         String json = getStr(context, PUBLIC_PREFS, KEY_EXAMS_SEM_PREFIX + semId.trim(), "[]");
         try {
-            List<ExamScheduleModel> list = new Gson().fromJson(json, new TypeToken<ArrayList<ExamScheduleModel>>(){}.getType());
+            List<ExamScheduleModel> list = GSON.fromJson(json, TYPE_EXAM_LIST);
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) {
             return new ArrayList<>();
@@ -363,14 +378,14 @@ public class Vault {
     @SuppressLint("ApplySharedPref")
     public static void saveMarksForSem(Context context, String semId, List<CourseMark> list) {
         if (semId == null || semId.trim().isEmpty()) return;
-        putStr(context, PUBLIC_PREFS, KEY_MARKS_SEM_PREFIX + semId.trim(), new Gson().toJson(list));
+        putStr(context, PUBLIC_PREFS, KEY_MARKS_SEM_PREFIX + semId.trim(), GSON.toJson(list));
     }
 
     public static List<CourseMark> getMarksForSem(Context context, String semId) {
         if (semId == null || semId.trim().isEmpty()) return new ArrayList<>();
         String json = getStr(context, PUBLIC_PREFS, KEY_MARKS_SEM_PREFIX + semId.trim(), "[]");
         try {
-            List<CourseMark> list = new Gson().fromJson(json, new TypeToken<ArrayList<CourseMark>>(){}.getType());
+            List<CourseMark> list = GSON.fromJson(json, TYPE_MARKS_LIST);
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) {
             return new ArrayList<>();
@@ -379,13 +394,13 @@ public class Vault {
 
     @SuppressLint("ApplySharedPref")
     public static void saveGrades(Context context, List<CourseGrade> list) {
-        putStr(context, PUBLIC_PREFS, KEY_GRADES, new Gson().toJson(list));
+        putStr(context, PUBLIC_PREFS, KEY_GRADES, GSON.toJson(list));
     }
 
     public static List<CourseGrade> getGrades(Context context) {
         String json = getStr(context, PUBLIC_PREFS, KEY_GRADES, "[]");
         try {
-            List<CourseGrade> list = new Gson().fromJson(json, new TypeToken<ArrayList<CourseGrade>>(){}.getType());
+            List<CourseGrade> list = GSON.fromJson(json, TYPE_GRADES_LIST);
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) { return new ArrayList<>(); }
     }
@@ -404,36 +419,36 @@ public class Vault {
 
     @SuppressLint("ApplySharedPref")
     public static void saveHistory(Context context, List<GradeHistoryItem> list) {
-        putStr(context, PUBLIC_PREFS, KEY_HISTORY_ITEMS, new Gson().toJson(list));
+        putStr(context, PUBLIC_PREFS, KEY_HISTORY_ITEMS, GSON.toJson(list));
     }
 
     public static List<GradeHistoryItem> getHistory(Context context) {
         String json = getStr(context, PUBLIC_PREFS, KEY_HISTORY_ITEMS, "[]");
         try {
-            List<GradeHistoryItem> list = new Gson().fromJson(json, new TypeToken<ArrayList<GradeHistoryItem>>(){}.getType());
+            List<GradeHistoryItem> list = GSON.fromJson(json, TYPE_HISTORY_LIST);
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) { return new ArrayList<>(); }
     }
 
     @SuppressLint("ApplySharedPref")
     public static void saveCGPASummary(Context context, CGPASummary summary) {
-        putStr(context, PUBLIC_PREFS, KEY_HISTORY_SUMMARY, new Gson().toJson(summary));
+        putStr(context, PUBLIC_PREFS, KEY_HISTORY_SUMMARY, GSON.toJson(summary));
     }
 
     public static CGPASummary getCGPASummary(Context context) {
         String json = getStr(context, PUBLIC_PREFS, KEY_HISTORY_SUMMARY, null);
-        return json == null ? null : new Gson().fromJson(json, CGPASummary.class);
+        return json == null ? null : GSON.fromJson(json, CGPASummary.class);
     }
 
     @SuppressLint("ApplySharedPref")
     public static void saveCreditBaskets(Context context, List<CreditBasketItem> list) {
-        putStr(context, PUBLIC_PREFS, KEY_CREDIT_BASKETS, new Gson().toJson(list));
+        putStr(context, PUBLIC_PREFS, KEY_CREDIT_BASKETS, GSON.toJson(list));
     }
 
     public static List<CreditBasketItem> getCreditBaskets(Context context) {
         String json = getStr(context, PUBLIC_PREFS, KEY_CREDIT_BASKETS, "[]");
         try {
-            List<CreditBasketItem> list = new Gson().fromJson(json, new TypeToken<ArrayList<CreditBasketItem>>(){}.getType());
+            List<CreditBasketItem> list = GSON.fromJson(json, TYPE_CREDIT_BASKET_LIST);
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) {
             return new ArrayList<>();
@@ -442,13 +457,13 @@ public class Vault {
 
     @SuppressLint("ApplySharedPref")
     public static void saveCurriculumCourseMap(Context context, Map<String, CurriculumCourseMapping> map) {
-        putStr(context, PUBLIC_PREFS, KEY_CURRICULUM_COURSE_MAP, new Gson().toJson(map != null ? map : new HashMap<String, CurriculumCourseMapping>()));
+        putStr(context, PUBLIC_PREFS, KEY_CURRICULUM_COURSE_MAP, GSON.toJson(map != null ? map : new HashMap<String, CurriculumCourseMapping>()));
     }
 
     public static Map<String, CurriculumCourseMapping> getCurriculumCourseMap(Context context) {
         String json = getStr(context, PUBLIC_PREFS, KEY_CURRICULUM_COURSE_MAP, "{}");
         try {
-            Map<String, CurriculumCourseMapping> map = new Gson().fromJson(json, new TypeToken<HashMap<String, CurriculumCourseMapping>>(){}.getType());
+            Map<String, CurriculumCourseMapping> map = GSON.fromJson(json, TYPE_CURRICULUM_MAP);
             return map != null ? map : new HashMap<>();
         } catch (Exception e) {
             return new HashMap<>();
@@ -499,13 +514,13 @@ public class Vault {
 
     @SuppressLint("ApplySharedPref")
     public static void saveCalendarSemesterOptions(Context context, List<SemesterOption> list) {
-        putStr(context, PUBLIC_PREFS, KEY_CALENDAR_SEMESTER_OPTIONS, new Gson().toJson(list));
+        putStr(context, PUBLIC_PREFS, KEY_CALENDAR_SEMESTER_OPTIONS, GSON.toJson(list));
     }
 
     public static List<SemesterOption> getCalendarSemesterOptions(Context context) {
         String json = getStr(context, PUBLIC_PREFS, KEY_CALENDAR_SEMESTER_OPTIONS, "[]");
         try {
-            List<SemesterOption> list = new Gson().fromJson(json, new TypeToken<ArrayList<SemesterOption>>(){}.getType());
+            List<SemesterOption> list = GSON.fromJson(json, TYPE_SEMESTER_LIST);
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) {
             return new ArrayList<>();
@@ -518,7 +533,7 @@ public class Vault {
             String semId,
             List<com.vtop.models.AcademicCalendarEvent> events
     ) {
-        putStr(context, PUBLIC_PREFS, KEY_ACADEMIC_CALENDAR_PREFIX + semId, new Gson().toJson(events));
+        putStr(context, PUBLIC_PREFS, KEY_ACADEMIC_CALENDAR_PREFIX + semId, GSON.toJson(events));
     }
 
     public static List<com.vtop.models.AcademicCalendarEvent> getAcademicCalendar(
@@ -528,11 +543,7 @@ public class Vault {
         String json = getStr(context, PUBLIC_PREFS, KEY_ACADEMIC_CALENDAR_PREFIX + semId, "[]");
         try {
             List<com.vtop.models.AcademicCalendarEvent> list =
-                    new Gson().fromJson(
-                            json,
-                            new TypeToken<ArrayList<com.vtop.models.AcademicCalendarEvent>>() {
-                            }.getType()
-                    );
+                    GSON.fromJson(json, TYPE_CALENDAR_EVENT_LIST);
             return list != null ? list : new ArrayList<>();
         } catch (Exception e) {
             return new ArrayList<>();
