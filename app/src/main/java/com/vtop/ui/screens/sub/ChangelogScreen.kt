@@ -39,23 +39,21 @@ val releaseHistory = listOf(
         tag = "v1.3.0",
         date = "17 Dec 2026",
         features = listOf(
-            "Replaced the VTOP Portal overflow menu with direct Light/Dark theme, Mobile/Desktop mode, and Refresh toolbar icon buttons (tap to reload, long-press to force refresh session).",
-            "Reused active VTOP session cookies across portal launches and Desktop/Mobile mode toggles to avoid redundant auto-login, captcha, and OTP prompts.",
-            "Updated OutingParser to a header-based parser supporting VTOP's redesigned 9-column General and Vacation request tables, combined From/To columns, and Hostel Leave Outings selection panels.",
-            "Collapsed consecutive identical holiday and vacation days on the Home timetable into a single compact card displaying the date range and day count (e.g., 16 Days).",
-            "Shortened the Outings floating action button label to \"New\" for a cleaner layout.",
-            "Simplified the Faculty Directory by removing Cabin Lookup and hiding raw \"Department of...\" filter chips so only school filters are shown."
+            "VTOP Portal now has one-tap buttons for Light/Dark theme, Mobile/Desktop view and Refresh. Long-press Refresh to start a fresh session.",
+            "The portal reuses your active login, so you see fewer captcha and OTP prompts when opening it or switching views.",
+            "Outings now work with VTOP's redesigned General, Vacation and Hostel Leave pages.",
+            "Back-to-back holidays and vacation days now show as a single card on Home, with the date range and number of days.",
+            "The Outings button is now simply labelled \"New\".",
+            "Faculty Directory is cleaner: Cabin Lookup is gone and the filters show only schools."
         ),
         fixes = listOf(
-            "Paused 60-second Compose polling loops when not in the RESUMED lifecycle state across MainScreen, Exams, Timetable, and VtopOutingsTab, and hoisted approved-outing timers into a single shared ticker.",
-            "Capped InAppPdfViewer bitmap rendering scale to screen width (max 2x) and recycled the bitmap on dispose to lower RAM usage.",
-            "Replaced the infinite pulse animation on Exams clash badges with a static badge to stop continuous GPU redraw loops.",
-            "Added stable LazyColumn keys in Attendance and Marks and moved unposted attendance history merging off the main thread using produceState and Dispatchers.Default.",
-            "Reused ThreadLocal SimpleDateFormat instances in Timetable and memoized prep-day exam lookups outside LazyColumn item lambdas.",
-            "Aligned remaining Profile AUTO_SYNC_INTERVAL defaults and dropdown options to 12 hours.",
-            "Moved FacultyScraper into com.vtop.logic, added support for data:JPEG;base64, faculty photos in Timetable, and guarded empty base64 strings so registered faculty keep their CMS API photo.",
-            "Replaced FLAG_ACTIVITY_CLEAR_TASK with CLEAR_TOP | SINGLE_TOP in NextClassWidget and added SINGLE_TOP in OutingTrackerWidget so widget taps resume the existing MainActivity without recreating it.",
-            "Fixed swapped Desktop/Mobile mode toast messages in VtopPortalScreen."
+            "Better battery life: background timers now pause when you're not using the screen, and the looping clash badge animation is gone.",
+            "The PDF viewer uses less memory.",
+            "Smoother scrolling in Attendance, Exams, Marks and Timetable.",
+            "Auto-sync settings now consistently default to 12 hours.",
+            "Faculty photos now show up more reliably, including in Timetable.",
+            "Tapping a widget now returns you to the open app instead of restarting it.",
+            "Fixed the Mobile/Desktop view messages showing the wrong way round."
         )
     ),
     ReleaseLog(
