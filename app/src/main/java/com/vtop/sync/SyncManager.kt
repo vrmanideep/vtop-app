@@ -69,7 +69,7 @@ object SyncManager {
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing = _isSyncing.asStateFlow()
 
-    private const val MAX_RETRY = 4
+    private const val MAX_RETRY = 2
     private const val TAG = "SYNC_MANAGER"
     private const val FACULTY_TTL_MS = 7L * 24 * 60 * 60 * 1000
     private const val PROFILE_TTL_MS = 24L * 60 * 60 * 1000
