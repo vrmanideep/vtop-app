@@ -54,6 +54,9 @@ import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.glance.appwidget.updateAll
 import androidx.navigation.NavController
 import com.composables.icons.lucide.ArrowDownToLine
@@ -549,28 +552,32 @@ fun GlobalTopBar(currentScreen: String, onProfileClick: () -> Unit, onExportTime
         }
     }
 
-    LaunchedEffect(syncStatus, normalizedModuleKey) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(syncStatus, normalizedModuleKey, lifecycleOwner) {
         if (syncStatus != "IDLE") {
             subtitleText = syncStatus
             staleHint = null
         } else {
-            while (true) {
-                val globalSyncMillis = Vault.getLastSyncTimestamp(context)
-                val moduleSyncMillis = normalizedModuleKey?.let { Vault.getModuleSyncTimestamp(context, it) } ?: 0L
-                val effectiveMillis = if (moduleSyncMillis > 0L) moduleSyncMillis else globalSyncMillis
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    val globalSyncMillis = Vault.getLastSyncTimestamp(context)
+                    val moduleSyncMillis = normalizedModuleKey?.let { Vault.getModuleSyncTimestamp(context, it) } ?: 0L
+                    val effectiveMillis = if (moduleSyncMillis > 0L) moduleSyncMillis else globalSyncMillis
 
-                subtitleText = formatRelativeSyncTime(effectiveMillis)
-                staleHint = if (
-                    normalizedModuleKey != null &&
-                    globalSyncMillis > 0L &&
-                    moduleSyncMillis > 0L &&
-                    (globalSyncMillis - moduleSyncMillis) > 120_000L
-                ) {
-                    "Stale"
-                } else {
-                    null
+                    subtitleText = formatRelativeSyncTime(effectiveMillis)
+                    staleHint = if (
+                        normalizedModuleKey != null &&
+                        globalSyncMillis > 0L &&
+                        moduleSyncMillis > 0L &&
+                        (globalSyncMillis - moduleSyncMillis) > 120_000L
+                    ) {
+                        "Stale"
+                    } else {
+                        null
+                    }
+                    delay(60.seconds)
                 }
-                delay(60.seconds)
             }
         }
     }
