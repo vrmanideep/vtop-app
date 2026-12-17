@@ -60,9 +60,9 @@ import androidx.core.net.toUri
 import coil.compose.AsyncImage
 import com.vtop.core.FacultyStorage
 import com.vtop.models.FacultyEntity
-import com.vtop.network.FacultyDetails
-import com.vtop.network.FacultyMemoryCache
-import com.vtop.network.FacultyScraper
+import com.vtop.logic.FacultyDetails
+import com.vtop.logic.FacultyMemoryCache
+import com.vtop.logic.FacultyScraper
 import com.vtop.network.VtopClient
 import com.vtop.utils.AnalyticsManager
 import kotlinx.coroutines.launch
@@ -142,7 +142,7 @@ fun FacultyScreen(
     val schools = remember(facultyList) {
         listOf("All") + facultyList.mapNotNull {
             val dept = getShortDept(it.department)
-            if (dept.isNotBlank()) dept else null
+            if (dept.isNotBlank() && !dept.startsWith("Department of", ignoreCase = true)) dept else null
         }.distinct().sorted()
     }
 
@@ -394,11 +394,6 @@ fun FacultyCard(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable(enabled = hasValidOffice) {
-                                    onSearchCabin(rawOffice)
-                                    Toast.makeText(context, "Filtering by cabin: $formattedOffice", Toast.LENGTH_SHORT).show()
-                                }
                                 .padding(vertical = 4.dp)
                         ) {
                             Icon(Icons.Outlined.LocationOn, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
@@ -463,36 +458,24 @@ fun FacultyCard(
                         }
                     }
 
-                    // One-tap Quick-Action Chips
-                    if (hasValidEmail || hasValidOffice) {
+                    // One-tap Quick-Action Chip
+                    if (hasValidEmail) {
                         Spacer(Modifier.height(10.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (hasValidEmail) {
-                                AssistChip(
-                                    onClick = {
-                                        try {
-                                            context.startActivity(Intent(Intent.ACTION_SENDTO, "mailto:$safeEmail".toUri()))
-                                        } catch (_: Exception) {
-                                            Toast.makeText(context, "No email app found", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                    label = { Text("Email", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
-                                    leadingIcon = { Icon(Icons.Outlined.Email, contentDescription = null, modifier = Modifier.size(15.dp)) }
-                                )
-                            }
-                            if (hasValidOffice) {
-                                AssistChip(
-                                    onClick = {
-                                        onSearchCabin(rawOffice)
-                                        Toast.makeText(context, "Showing cabin $formattedOffice", Toast.LENGTH_SHORT).show()
-                                    },
-                                    label = { Text("Cabin Lookup", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
-                                    leadingIcon = { Icon(Icons.Outlined.LocationOn, contentDescription = null, modifier = Modifier.size(15.dp)) }
-                                )
-                            }
+                            AssistChip(
+                                onClick = {
+                                    try {
+                                        context.startActivity(Intent(Intent.ACTION_SENDTO, "mailto:$safeEmail".toUri()))
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "No email app found", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                label = { Text("Email", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                                leadingIcon = { Icon(Icons.Outlined.Email, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                            )
                         }
                     }
 
