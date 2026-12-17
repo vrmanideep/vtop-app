@@ -17,7 +17,7 @@ import com.vtop.core.*
 import com.vtop.logic.*
 import com.vtop.models.AcademicCalendarEvent
 import com.vtop.models.ExamScheduleModel
-import com.vtop.network.FacultyScraper
+import com.vtop.logic.FacultyScraper
 import com.vtop.network.VtopClient
 import com.vtop.network.VtopException
 import com.vtop.telemetry.Telemetry
