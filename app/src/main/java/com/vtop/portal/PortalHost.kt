@@ -472,8 +472,17 @@ fun PortalHost(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, activeClient) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                syncCookies(webView, activeClient)
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    webView.onResume()
+                    webView.resumeTimers()
+                    syncCookies(webView, activeClient)
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    webView.onPause()
+                    webView.pauseTimers()
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -704,6 +713,13 @@ private fun PdfPage(pdfRenderer: PdfRenderer, pageIndex: Int, density: Float) {
             page.close()
 
             bitmap = renderedBitmap
+        }
+    }
+
+    DisposableEffect(bitmap) {
+        val current = bitmap
+        onDispose {
+            current?.recycle()
         }
     }
 
