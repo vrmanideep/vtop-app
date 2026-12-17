@@ -177,8 +177,7 @@ fun VtopPortalScreen(
                                     if (desktopMode) "Desktop mode enabled" else "Mobile mode enabled",
                                     Toast.LENGTH_SHORT
                                 ).show()
-                                if (isParallel) SessionManager.setPortalClient(null)
-                                scope.launch { executeLoginFlow() }
+                                sessionKey++
                             },
                             enabled = isAuthenticated
                         ) {
