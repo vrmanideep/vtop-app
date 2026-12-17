@@ -33,8 +33,8 @@ import com.vtop.sync.CalendarSync
 import com.vtop.ui.screens.main.ProcessedCourse
 import com.vtop.ui.screens.main.processAndMergeCourses
 import com.vtop.utils.Vault
-import kotlinx.coroutines.DelicateCoroutinesApi
-import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -45,15 +45,19 @@ import kotlin.math.floor
 class NextClassWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = NextClassWidget()
 
-    @OptIn(DelicateCoroutinesApi::class)
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         if (intent.action == "com.vtop.widget.SMART_TICK" ||
             intent.action == Intent.ACTION_TIME_CHANGED ||
             intent.action == Intent.ACTION_TIMEZONE_CHANGED ||
             intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            GlobalScope.launch {
-                NextClassWidget().updateAll(context)
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    NextClassWidget().updateAll(context)
+                } finally {
+                    pendingResult.finish()
+                }
             }
         }
     }
@@ -190,7 +194,6 @@ class NextClassWidget : GlanceAppWidget() {
         } catch (_: Exception) { null }
     }
 
-    @SuppressLint("ScheduleExactAlarm")
     private fun scheduleSmartAlarm(context: Context, nextTimeMillis: Long) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
         val intent = Intent(context, NextClassWidgetReceiver::class.java).apply {
@@ -201,7 +204,12 @@ class NextClassWidget : GlanceAppWidget() {
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
         )
         try {
-            alarmManager.setExact(android.app.AlarmManager.RTC, nextTimeMillis, pendingIntent)
+            alarmManager.setWindow(
+                android.app.AlarmManager.RTC,
+                nextTimeMillis,
+                60_000L,
+                pendingIntent
+            )
         } catch (_: Exception) {
             alarmManager.set(android.app.AlarmManager.RTC, nextTimeMillis, pendingIntent)
         }
