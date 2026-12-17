@@ -58,7 +58,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
 private const val VTOP_BASE = "https://vtop.vitap.ac.in"
-private const val VTOP_OPEN_PAGE = "$VTOP_BASE/vtop/open/page"
 private const val VTOP_CONTENT = "$VTOP_BASE/vtop/content"
 
 private const val DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"
@@ -135,11 +134,11 @@ fun PortalHost(
 
                 // Set desktop/mobile properties natively on boot
                 userAgentString = if (desktopMode) DESKTOP_UA else MOBILE_UA
-                useWideViewPort = desktopMode
-                loadWithOverviewMode = desktopMode
+                useWideViewPort = true
+                loadWithOverviewMode = true
                 layoutAlgorithm = if (desktopMode) WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING else WebSettings.LayoutAlgorithm.NORMAL
             }
-            setInitialScale(if (desktopMode) 1 else 100)
+            setInitialScale(0)
 
             webChromeClient = object : WebChromeClient() {
                 override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
@@ -418,39 +417,30 @@ fun PortalHost(
                     }
                     view.evaluateJavascript("(function() { $script })();", null)
 
-                    if (url?.contains("open/page") == true) {
-                        val regNo = Vault.getCredentials(context)[0] ?: ""
-                        val jsCode = """
-                            (function() {
-                                if (window.location.href.indexOf('login') !== -1) return;
-                                var csrfInput = document.querySelector('input[name="_csrf"]');
-                                if (csrfInput && csrfInput.value) {
-                                    console.log("CSRF Token found, auto-posting to content dashboard...");
-                                    var form = document.createElement('form');
-                                    form.method = 'POST';
-                                    form.action = '$VTOP_CONTENT';
-                                    form.innerHTML = '<input type="hidden" name="_csrf" value="'+csrfInput.value+'">' +
-                                                     '<input type="hidden" name="authorizedID" value="$regNo">' +
-                                                     '<input type="hidden" name="verifyMenu" value="true">' +
-                                                     '<input type="hidden" name="nocache" value="'+(new Date().getTime())+'">';
-                                    document.body.appendChild(form);
-                                    form.submit();
-                                } else {
-                                    console.error("CRITICAL: CSRF Token missing on open/page!");
-                                }
-                            })()
-                        """.trimIndent()
-                        view.evaluateJavascript(jsCode, null)
-                    } else if (url?.contains("content") == true) {
-                        val t = view.title
-                        val titleText = if (!t.isNullOrBlank()) {
-                            if (t.length > 30) t.substring(0, 30) else t
-                        } else {
-                            "VTOP Dashboard"
+                    // Pin the layout width: VTOP's own viewport tag would otherwise win in both modes
+                    val viewport = if (currentDesktopMode) "width=1280" else "width=device-width, initial-scale=1"
+                    view.evaluateJavascript("""
+                        (function() {
+                            var meta = document.querySelector('meta[name="viewport"]');
+                            if (!meta) {
+                                meta = document.createElement('meta');
+                                meta.name = 'viewport';
+                                document.head.appendChild(meta);
+                            }
+                            meta.content = '$viewport';
+                        })();
+                    """.trimIndent(), null)
+
+                    // Same test VtopClient uses: only a live session's dashboard has "Sign out"
+                    if (url?.contains("vtop/content") == true) {
+                        view.evaluateJavascript("document.documentElement.innerHTML.indexOf('Sign out') !== -1") { alive ->
+                            if (alive == "true") {
+                                onTitleUpdate(view.title?.takeIf { it.isNotBlank() }?.take(30) ?: "VTOP Dashboard")
+                            } else {
+                                onSessionExpired()
+                            }
                         }
-                        onTitleUpdate(titleText)
-                    } else if (url?.endsWith("vtop/login") == true || url?.contains("vtop/login/error") == true) {
-                        Log.w(TAG, "Portal session expired or redirected to login")
+                    } else if (url?.contains("vtop/login") == true || url?.contains("vtop/open/page") == true) {
                         onSessionExpired()
                     }
                 }
@@ -521,10 +511,26 @@ fun PortalHost(
         }
         webView.evaluateJavascript("(function() { $script })();", null)
     }
-
+    LaunchedEffect(desktopMode) {
+        val targetUa = if (desktopMode) DESKTOP_UA else MOBILE_UA
+        if (webView.settings.userAgentString != targetUa) {
+            webView.settings.apply {
+                userAgentString = targetUa
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                layoutAlgorithm = if (desktopMode) {
+                    WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
+                } else {
+                    WebSettings.LayoutAlgorithm.NORMAL
+                }
+            }
+            webView.setInitialScale(0)
+            webView.loadUrl(VTOP_CONTENT)
+        }
+    }
     LaunchedEffect(activeClient, sessionKey) {
         syncCookies(webView, activeClient)
-        webView.loadUrl(VTOP_OPEN_PAGE)
+        webView.loadUrl(VTOP_CONTENT)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {

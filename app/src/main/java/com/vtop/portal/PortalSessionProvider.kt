@@ -13,6 +13,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 
 object PortalSessionProvider {
     private const val TAG = "PORTAL_SESSION"
@@ -29,7 +30,8 @@ object PortalSessionProvider {
         isParallel: Boolean,
         fallbackClient: VtopClient,
         onStatusUpdate: suspend (String) -> Unit,
-        onOtpRequested: suspend (VtopClient.OtpResolver) -> Unit
+        onOtpRequested: suspend (VtopClient.OtpResolver) -> Unit,
+        forceLogin: Boolean = false
     ): Result<VtopClient> = withContext(Dispatchers.IO) {
         try {
             val authenticatingClient = if (isParallel) {
@@ -44,23 +46,15 @@ object PortalSessionProvider {
             var attempts = 0
             val maxRetries = 3
 
-            // Probe existing cookies first to skip autoLogin/captcha/OTP when session is still alive
-            onStatusUpdate("Checking active session...")
-            val probeHtml = try {
-                authenticatingClient.fetchContentPageRawHtml()
-            } catch (_: Exception) {
-                null
-            }
-            val sessionAlive = !probeHtml.isNullOrBlank() &&
-                    !probeHtml.contains("login", ignoreCase = true) &&
-                    !probeHtml.contains("captcha", ignoreCase = true) &&
-                    !probeHtml.contains("session expired", ignoreCase = true)
+            // Hand over the raw cookies as they are; the WebView reports back if the server rejects them
+            val hasCookies = authenticatingClient.client.cookieJar
+                .loadForRequest("https://vtop.vitap.ac.in/vtop/content".toHttpUrl())
+                .isNotEmpty()
 
-            if (sessionAlive) {
-                Log.i(TAG, "Reusing active Portal session cookies (skipped autoLogin).")
+            if (!forceLogin && hasCookies) {
+                Log.i(TAG, "Using stored cookies (skipped autoLogin).")
                 loginSuccess = true
             } else {
-                Log.i(TAG, "Portal session expired or missing; falling back to autoLogin.")
                 authenticatingClient.reinitializeSession(context)
             }
 

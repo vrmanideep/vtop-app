@@ -76,7 +76,9 @@ fun VtopPortalScreen(
     var desktopMode by remember { mutableStateOf(portalPreferences.getBoolean("desktop_mode", true)) }
     var vtopThemeDark by remember { mutableStateOf(portalPreferences.getBoolean("vtop_theme_dark", false)) }
 
-    suspend fun executeLoginFlow() {
+    var autoRelogins by remember { mutableIntStateOf(0) }
+
+    suspend fun executeLoginFlow(forceLogin: Boolean = false) {
         isLoading = true
         isAuthenticated = false
         sessionError = null
@@ -86,6 +88,7 @@ fun VtopPortalScreen(
             context = context,
             isParallel = isParallel,
             fallbackClient = vtopClient,
+            forceLogin = forceLogin,
             onStatusUpdate = { message ->
                 withContext(Dispatchers.Main) { authStatusMessage = message }
             },
@@ -170,20 +173,20 @@ fun VtopPortalScreen(
                         // Mobile / Desktop mode toggle
                         IconButton(
                             onClick = {
-                                desktopMode = !desktopMode
-                                portalPreferences.edit().putBoolean("desktop_mode", desktopMode).apply()
+                                val nextDesktopMode = !desktopMode
+                                desktopMode = nextDesktopMode
+                                portalPreferences.edit().putBoolean("desktop_mode", nextDesktopMode).apply()
                                 Toast.makeText(
                                     context,
-                                    if (desktopMode) "Desktop mode enabled" else "Mobile mode enabled",
+                                    if (nextDesktopMode) "Desktop mode enabled" else "Mobile mode enabled",
                                     Toast.LENGTH_SHORT
                                 ).show()
-                                sessionKey++
                             },
                             enabled = isAuthenticated
                         ) {
                             Icon(
-                                imageVector = if (desktopMode) Icons.Default.Laptop else Icons.Default.Smartphone,
-                                contentDescription = if (desktopMode) "Desktop Mode (tap for Mobile)" else "Mobile Mode (tap for Desktop)"
+                                imageVector = if (desktopMode) Icons.Default.Smartphone else Icons.Default.Laptop,
+                                contentDescription = if (desktopMode) "Switch to Mobile Mode" else "Switch to Desktop Mode"
                             )
                         }
 
@@ -197,7 +200,8 @@ fun VtopPortalScreen(
                                     onClick = { PortalController.reload() },
                                     onLongClick = {
                                         Toast.makeText(context, "Force refreshing session...", Toast.LENGTH_SHORT).show()
-                                        scope.launch { executeLoginFlow() }
+                                        autoRelogins = 0
+                                        scope.launch { executeLoginFlow(forceLogin = true) }
                                     }
                                 ),
                             contentAlignment = Alignment.Center
@@ -227,19 +231,31 @@ fun VtopPortalScreen(
                 VtopWebViewLoading(
                     error = sessionError,
                     statusMessage = authStatusMessage,
-                    onRetry = if (sessionError != null) { { scope.launch { executeLoginFlow() } } } else null,
+                    onRetry = if (sessionError != null) { { autoRelogins = 0; scope.launch { executeLoginFlow(forceLogin = true) } } } else null,
                     onBack = onBack
                 )
             } else {
-                PortalHost(
+                // A mode switch gets a fresh WebView, so no old zoom or layout carries over
+                key(desktopMode) { PortalHost(
                     activeClient = activeClient!!,
                     sessionKey = sessionKey,
                     desktopMode = desktopMode,
                     vtopThemeDark = vtopThemeDark,
                     onPageLoading = { isLoading = it },
-                    onTitleUpdate = { pageTitle = it },
-                    onSessionExpired = { scope.launch { executeLoginFlow() } }
-                )
+                    onTitleUpdate = { pageTitle = it; autoRelogins = 0 },
+                    onSessionExpired = {
+                        scope.launch {
+                            if (!isAuthenticated) return@launch // already being handled
+                            isAuthenticated = false
+                            if (autoRelogins++ < 1) {
+                                executeLoginFlow(forceLogin = true)
+                            } else {
+                                isLoading = false
+                                sessionError = "VTOP rejected the new session. Please retry."
+                            }
+                        }
+                    }
+                ) }
             }
 
             AnimatedVisibility(visible = isLoading && isAuthenticated, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
