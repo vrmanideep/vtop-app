@@ -569,7 +569,7 @@ public class Vault {
             prefs.put("SHOW_OUTINGS", SharedVaultBridge.getBoolean(context, APP_PREFS, "SHOW_OUTINGS", true));
             prefs.put("SHOW_HOLIDAYS_ON_HOME", SharedVaultBridge.getBoolean(context, APP_PREFS, "SHOW_HOLIDAYS_ON_HOME", true));
             prefs.put("SHOW_GRADE_BELL_CURVE", SharedVaultBridge.getBoolean(context, APP_PREFS, "SHOW_GRADE_BELL_CURVE", true));
-            prefs.put("AUTO_SYNC_INTERVAL", SharedVaultBridge.getInt(context, APP_PREFS, "AUTO_SYNC_INTERVAL", 8));
+            prefs.put("AUTO_SYNC_INTERVAL", SharedVaultBridge.getInt(context, APP_PREFS, "AUTO_SYNC_INTERVAL", 12));
             prefs.put("PARALLEL_PORTAL_SESSION", SharedVaultBridge.getBoolean(context, APP_PREFS, "PARALLEL_PORTAL_SESSION", false));
             root.put("preferences", prefs);
 

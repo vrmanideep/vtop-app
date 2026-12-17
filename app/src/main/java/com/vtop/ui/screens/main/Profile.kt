@@ -304,7 +304,7 @@ fun Profile(
                     showGradeBellCurve = SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "SHOW_GRADE_BELL_CURVE", true)
                     keepPortalResponsiveDuringSync = SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "PARALLEL_PORTAL_SESSION", false)
 
-                    val restoredInterval = SharedVaultBridge.getInt(context, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 8)
+                    val restoredInterval = SharedVaultBridge.getInt(context, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 12)
                     autoSyncInterval = restoredInterval
                     val workManager = WorkManager.getInstance(context)
                     if (restoredInterval == 0 || !SharedVaultBridge.shouldRunBackgroundTasks(context)) {

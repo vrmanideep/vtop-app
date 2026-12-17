@@ -48,7 +48,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
@@ -180,25 +182,31 @@ class MainActivity : FragmentActivity() {
         }
 
         val autoSyncInterval = try {
-            SharedVaultBridge.getInt(this, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 8)
+            SharedVaultBridge.getInt(this, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 12)
         } catch (_: ClassCastException) {
-            val legacy = SharedVaultBridge.getLong(this, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 8L).toInt()
+            val legacy = SharedVaultBridge.getLong(this, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 12L).toInt()
             SharedVaultBridge.putInt(this, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", legacy)
             legacy
         }
 
         if (SharedVaultBridge.shouldRunBackgroundTasks(this)) {
             if (autoSyncInterval > 0) {
+                val constraints = Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .setRequiresBatteryNotLow(true)
+                    .build()
+
                 val syncRequest = PeriodicWorkRequestBuilder<VtopSyncWorker>(
                     autoSyncInterval.toLong(), TimeUnit.HOURS
                 )
+                    .setConstraints(constraints)
                     .setInputData(workDataOf(SyncManager.KEY_TRIGGER_TAG to SyncManager.TAG_BG))
                     .addTag("VTOP_SYNC")
                     .addTag(SyncManager.TAG_BG)
                     .build()
                 WorkManager.getInstance(this).enqueueUniquePeriodicWork(
                     SyncManager.PERIODIC_SYNC_WORK_NAME,
-                    ExistingPeriodicWorkPolicy.KEEP,
+                    ExistingPeriodicWorkPolicy.UPDATE,
                     syncRequest
                 )
             } else {
