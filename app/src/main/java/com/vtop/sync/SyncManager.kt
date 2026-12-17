@@ -9,6 +9,8 @@ import android.util.Log
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
+import androidx.work.Constraints
+import androidx.work.NetworkType
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.vtop.core.*
@@ -70,6 +72,8 @@ object SyncManager {
     private const val MAX_RETRY = 4
     private const val TAG = "SYNC_MANAGER"
     private const val FACULTY_TTL_MS = 7L * 24 * 60 * 60 * 1000
+    private const val PROFILE_TTL_MS = 24L * 60 * 60 * 1000
+    private const val CREDITS_TTL_MS = 24L * 60 * 60 * 1000
 
     fun enqueueSync(
         context: Context,
@@ -92,8 +96,18 @@ object SyncManager {
             KEY_IS_EXAM_SYNC to isExamSync
         )
 
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .apply {
+                if (!isForegroundTrigger) {
+                    setRequiresBatteryNotLow(true)
+                }
+            }
+            .build()
+
         val requestBuilder = OneTimeWorkRequestBuilder<VtopSyncWorker>()
             .setInputData(inputData)
+            .setConstraints(constraints)
             .addTag("VTOP_SYNC")
             .addTag(triggerTag)
 
@@ -528,12 +542,19 @@ object SyncManager {
                         }) failedModules.add("Outings")
                 }
                 if (priority != "PROFILE") {
-                    updateStatus("Syncing Profile...")
-                    if (!runIsolatedModule(context, "PROFILE", "Profile") {
-                            val profileHtml = client.fetchProfileRawHtml(null)
-                                ?: throw VtopException.ServerError("Profile response was empty")
-                            ProfileRepository.update(context, ProfileParser.parse(profileHtml))
-                        }) failedModules.add("Profile")
+                    val lastProfileSync = Vault.getModuleSyncTimestamp(context, "PROFILE")
+                    val isProfileFresh = !isManual &&
+                            lastProfileSync > 0L &&
+                            (System.currentTimeMillis() - lastProfileSync) < PROFILE_TTL_MS
+
+                    if (!isProfileFresh) {
+                        updateStatus("Syncing Profile...")
+                        if (!runIsolatedModule(context, "PROFILE", "Profile") {
+                                val profileHtml = client.fetchProfileRawHtml(null)
+                                    ?: throw VtopException.ServerError("Profile response was empty")
+                                ProfileRepository.update(context, ProfileParser.parse(profileHtml))
+                            }) failedModules.add("Profile")
+                    }
                 }
 
                 if (priority != "CALENDAR") {
@@ -734,24 +755,31 @@ object SyncManager {
             }
 
             runCatching {
-                val creditsHtml = client.fetchCreditsDistributionRawHtml()
-                if (!creditsHtml.isNullOrBlank()) {
-                    val baseCategories = CreditsParser.parseCategories(creditsHtml)
-                    if (baseCategories.isNotEmpty()) {
-                        val enriched = baseCategories.map { cat ->
-                            val subBaskets = if (cat.code.isNotEmpty()) {
-                                val detailHtml = client.fetchBasketDistributionDetailRawHtml(cat.code)
-                                if (!detailHtml.isNullOrBlank()) CreditsParser.parseSubBaskets(detailHtml) else emptyList()
-                            } else {
-                                emptyList()
+                val prefs = context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
+                val lastCreditsSync = prefs.getLong("LAST_CREDITS_SYNC_MS", 0L)
+                val isCreditsFresh = Vault.getCreditBaskets(context).isNotEmpty() &&
+                        (System.currentTimeMillis() - lastCreditsSync) < CREDITS_TTL_MS
+
+                if (!isCreditsFresh) {
+                    val creditsHtml = client.fetchCreditsDistributionRawHtml()
+                    if (!creditsHtml.isNullOrBlank()) {
+                        val baseCategories = CreditsParser.parseCategories(creditsHtml)
+                        if (baseCategories.isNotEmpty()) {
+                            val enriched = baseCategories.map { cat ->
+                                val subBaskets = if (cat.code.isNotEmpty()) {
+                                    val detailHtml = client.fetchBasketDistributionDetailRawHtml(cat.code)
+                                    if (!detailHtml.isNullOrBlank()) CreditsParser.parseSubBaskets(detailHtml) else emptyList()
+                                } else {
+                                    emptyList()
+                                }
+                                cat.copy(subBaskets = subBaskets)
                             }
-                            cat.copy(subBaskets = subBaskets)
+                            Vault.saveCreditBaskets(context, enriched)
+                            prefs.edit().putLong("LAST_CREDITS_SYNC_MS", System.currentTimeMillis()).apply()
                         }
-                        Vault.saveCreditBaskets(context, enriched)
                     }
                 }
 
-                val prefs = context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE)
                 val lastCurrSync = prefs.getLong("LAST_CURRICULUM_SYNC_MS", 0L)
                 val isCurrFresh = Vault.getCurriculumCourseMap(context).isNotEmpty() &&
                         (System.currentTimeMillis() - lastCurrSync) < FACULTY_TTL_MS
