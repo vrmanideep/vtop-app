@@ -14,6 +14,7 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
+val baseVersionName = "1.3.0"
 android {
     namespace = "com.vtop"
     compileSdk = 36
@@ -33,13 +34,9 @@ android {
         applicationId = "com.vtop"
         minSdk = 24
         targetSdk = 36
-        val baseVersionCode = 14
-        val baseVersionName = "1.2.9"
-        val ciVersionCode = (project.findProperty("nightlyVersionCode") as? String)?.toIntOrNull()
-        val ciVersionSuffix = (project.findProperty("versionSuffix") as? String).orEmpty()
 
-        versionCode = ciVersionCode ?: baseVersionCode
-        versionName = "$baseVersionName$ciVersionSuffix"
+        versionCode = 15
+        versionName = baseVersionName
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")
@@ -87,7 +84,7 @@ android {
         create("privileged") {
             dimension = "tier"
             applicationIdSuffix = ".priv"
-            versionNameSuffix = "-priv"
+            versionName = "$baseVersionName.0"
             resValue("string", "app_name", "vtoP")
             buildConfigField("Boolean", "IS_PRIVILEGED", "true")
         }
