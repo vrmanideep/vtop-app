@@ -1701,6 +1701,8 @@ fun InAppPdfViewer(pdfFile: File, onDismiss: () -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
 
+    val displayMetrics = LocalContext.current.resources.displayMetrics
+
     LaunchedEffect(pdfFile) {
         withContext(Dispatchers.IO) {
             try {
@@ -1708,7 +1710,11 @@ fun InAppPdfViewer(pdfFile: File, onDismiss: () -> Unit) {
                 val pdfRenderer = PdfRenderer(fileDescriptor)
                 val page = pdfRenderer.openPage(0)
 
-                val bmp = Bitmap.createBitmap(page.width * 3, page.height * 3, Bitmap.Config.ARGB_8888)
+                val scaleFactor = (displayMetrics.widthPixels.toFloat() / page.width).coerceAtMost(2f)
+                val width = (page.width * scaleFactor).roundToInt()
+                val height = (page.height * scaleFactor).roundToInt()
+
+                val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bmp)
                 canvas.drawColor(android.graphics.Color.WHITE)
                 page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -1717,6 +1723,13 @@ fun InAppPdfViewer(pdfFile: File, onDismiss: () -> Unit) {
                 fileDescriptor.close()
                 bitmap = bmp
             } catch (_: Exception) {}
+        }
+    }
+
+    DisposableEffect(bitmap) {
+        val current = bitmap
+        onDispose {
+            current?.recycle()
         }
     }
 
