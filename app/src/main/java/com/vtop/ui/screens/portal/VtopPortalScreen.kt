@@ -14,6 +14,15 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Laptop
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -39,7 +48,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun premiumSurfaceColor(): Color = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF141414) else Color(0xFFFFFFFF)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun VtopPortalScreen(
     vtopClient: VtopClient,
@@ -66,7 +75,6 @@ fun VtopPortalScreen(
 
     var desktopMode by remember { mutableStateOf(portalPreferences.getBoolean("desktop_mode", true)) }
     var vtopThemeDark by remember { mutableStateOf(portalPreferences.getBoolean("vtop_theme_dark", false)) }
-    var expandedMenu by remember { mutableStateOf(false) }
 
     suspend fun executeLoginFlow() {
         isLoading = true
@@ -140,30 +148,67 @@ fun VtopPortalScreen(
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
                 },
                 actions = {
-                    Box {
-                        IconButton(onClick = { expandedMenu = true }, enabled = isAuthenticated) { Icon(Icons.Default.MoreVert, contentDescription = "Menu") }
-                        DropdownMenu(expanded = expandedMenu, onDismissRequest = { expandedMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text(if (vtopThemeDark) "VTOP theme: dark" else "VTOP theme: light") },
-                                onClick = {
-                                    expandedMenu = false
-                                    vtopThemeDark = !vtopThemeDark
-                                    portalPreferences.edit().putBoolean("vtop_theme_dark", vtopThemeDark).apply()
-                                }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(end = 4.dp)
+                    ) {
+                        // Light / Dark theme toggle
+                        IconButton(
+                            onClick = {
+                                vtopThemeDark = !vtopThemeDark
+                                portalPreferences.edit().putBoolean("vtop_theme_dark", vtopThemeDark).apply()
+                            },
+                            enabled = isAuthenticated
+                        ) {
+                            Icon(
+                                imageVector = if (vtopThemeDark) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                contentDescription = if (vtopThemeDark) "Switch to Light Mode" else "Switch to Dark Mode"
                             )
-                            DropdownMenuItem(
-                                text = { Text(if (desktopMode) "Desktop Mode" else "Mobile Mode") },
-                                onClick = {
-                                    expandedMenu = false
-                                    desktopMode = !desktopMode
-                                    portalPreferences.edit().putBoolean("desktop_mode", desktopMode).apply()
-                                    Toast.makeText(context, if (desktopMode) "Mobile mode enabled" else "Desktop mode enabled", Toast.LENGTH_SHORT).show()
-                                    if (isParallel) SessionManager.setPortalClient(null)
-                                    scope.launch { executeLoginFlow() }
-                                }
+                        }
+
+                        // Mobile / Desktop mode toggle
+                        IconButton(
+                            onClick = {
+                                desktopMode = !desktopMode
+                                portalPreferences.edit().putBoolean("desktop_mode", desktopMode).apply()
+                                Toast.makeText(
+                                    context,
+                                    if (desktopMode) "Desktop mode enabled" else "Mobile mode enabled",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                if (isParallel) SessionManager.setPortalClient(null)
+                                scope.launch { executeLoginFlow() }
+                            },
+                            enabled = isAuthenticated
+                        ) {
+                            Icon(
+                                imageVector = if (desktopMode) Icons.Default.Laptop else Icons.Default.Smartphone,
+                                contentDescription = if (desktopMode) "Desktop Mode (tap for Mobile)" else "Mobile Mode (tap for Desktop)"
                             )
-                            DropdownMenuItem(text = { Text("Refresh") }, onClick = { expandedMenu = false; PortalController.reload() })
-                            DropdownMenuItem(text = { Text("Force Refresh Session") }, onClick = { expandedMenu = false; scope.launch { executeLoginFlow() } })
+                        }
+
+                        // Refresh (tap = reload, long-press = force refresh session)
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    enabled = isAuthenticated,
+                                    onClick = { PortalController.reload() },
+                                    onLongClick = {
+                                        Toast.makeText(context, "Force refreshing session...", Toast.LENGTH_SHORT).show()
+                                        scope.launch { executeLoginFlow() }
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Refresh (long-press to force refresh session)",
+                                tint = if (isAuthenticated) MaterialTheme.colorScheme.onSurface
+                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                            )
                         }
                     }
                 },

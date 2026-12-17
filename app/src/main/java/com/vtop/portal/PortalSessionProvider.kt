@@ -44,6 +44,26 @@ object PortalSessionProvider {
             var attempts = 0
             val maxRetries = 3
 
+            // Probe existing cookies first to skip autoLogin/captcha/OTP when session is still alive
+            onStatusUpdate("Checking active session...")
+            val probeHtml = try {
+                authenticatingClient.fetchContentPageRawHtml()
+            } catch (_: Exception) {
+                null
+            }
+            val sessionAlive = !probeHtml.isNullOrBlank() &&
+                    !probeHtml.contains("login", ignoreCase = true) &&
+                    !probeHtml.contains("captcha", ignoreCase = true) &&
+                    !probeHtml.contains("session expired", ignoreCase = true)
+
+            if (sessionAlive) {
+                Log.i(TAG, "Reusing active Portal session cookies (skipped autoLogin).")
+                loginSuccess = true
+            } else {
+                Log.i(TAG, "Portal session expired or missing; falling back to autoLogin.")
+                authenticatingClient.reinitializeSession(context)
+            }
+
             while (attempts < maxRetries && !loginSuccess) {
                 Log.i(TAG, "Login attempt ${attempts + 1}/$maxRetries")
 
