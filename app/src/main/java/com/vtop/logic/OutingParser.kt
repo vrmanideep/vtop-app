@@ -3,16 +3,150 @@ package com.vtop.logic
 import android.util.Log
 import com.vtop.models.OutingModel
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 object OutingParser {
 
     private val leaveIdRegex = Regex("[A-Z]\\d{6,15}")
+    private val deleteArgRegex = Regex("""deleteStudentBookingInfo\s*\(\s*['"]([A-Za-z0-9]+)['"]""")
+    private val nonAlnumHeaderRegex = Regex("[^a-z0-9.]+")
 
     fun parseGeneral(html: String): List<OutingModel> =
         parseLeaveTableOrSelection(html, targetType = "GENERAL", panelId = "panel-out")
 
     fun parseVacation(html: String): List<OutingModel> =
         parseLeaveTableOrSelection(html, targetType = "VACATION", panelId = "panel-vac")
+
+    private fun normalizeHeader(raw: String): String {
+        return raw.trim()
+            .lowercase(Locale.ENGLISH)
+            .replace(Regex("\\s+"), " ")
+            .trimEnd(':', '.', ' ')
+            .replace(nonAlnumHeaderRegex, " ")
+            .trim()
+    }
+
+    private fun cleanTime(raw: String): String {
+        val trimmed = raw.trim()
+        return if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true) || trimmed == "-") {
+            ""
+        } else {
+            trimmed
+        }
+    }
+
+    private fun normalizeDate(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true) || trimmed == "-") return ""
+
+        // Strip trailing time from ISO timestamps like "2026-05-16 00:00:00.0"
+        val dateToken = trimmed.split(Regex("\\s+")).firstOrNull().orEmpty()
+        if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(dateToken)) {
+            return dateToken
+        }
+
+        // Parse "16 May 2026" or "16-May-2026" -> "2026-05-16"
+        val normalizedInput = trimmed.replace("-", " ").replace(Regex("\\s+"), " ")
+        return try {
+            val parsed = SimpleDateFormat("d MMM yyyy", Locale.ENGLISH).parse(normalizedInput)
+            if (parsed != null) {
+                SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH).format(parsed)
+            } else {
+                dateToken
+            }
+        } catch (_: Exception) {
+            dateToken
+        }
+    }
+
+    private fun dateAndTime(
+        cellMap: Map<String, String>,
+        dateHeader: String,
+        timeHeader: String,
+        combinedHeader: String
+    ): Pair<String, String> {
+        val date = cellMap[dateHeader].orEmpty()
+        val time = cellMap[timeHeader].orEmpty()
+        if (date.isNotEmpty() || time.isNotEmpty()) {
+            return normalizeDate(date) to cleanTime(time)
+        }
+
+        val combined = cellMap[combinedHeader].orEmpty()
+        if (combined.isEmpty()) return "" to ""
+
+        if (combined.contains(",")) {
+            val rawDate = combined.substringBefore(",").trim()
+            val rawTime = combined.substringAfter(",", "").trim()
+            return normalizeDate(rawDate) to cleanTime(rawTime)
+        }
+
+        val words = combined.split(Regex("\\s+"))
+        if (words.size >= 4) {
+            val dmy = "${words[0]} ${words[1]} ${words[2]}"
+            val iso = normalizeDate(dmy)
+            if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(iso)) {
+                return iso to cleanTime(words.drop(3).joinToString(" "))
+            }
+        }
+        return normalizeDate(combined) to ""
+    }
+
+    private fun extractPassAndCancelIds(row: Element): Pair<String, String> {
+        var passId = ""
+        var cancelId = ""
+
+        for (el in row.select("a, button")) {
+            val onclick = el.attr("onclick")
+            val isDelete = onclick.contains("deleteStudentBookingInfo")
+
+            if (el.tagName().equals("a", ignoreCase = true) && !isDelete) {
+                if (passId.isEmpty()) {
+                    val url = el.attr("data-url").ifBlank { el.attr("data-leave-url") }
+                    if (url.isNotBlank()) {
+                        passId = url.substringBefore("?").substringAfterLast("/").trim()
+                    }
+                }
+            } else if (isDelete && cancelId.isEmpty()) {
+                val raw = el.attr("data-bookingid").ifBlank {
+                    el.attr("data-bookingId")
+                }.ifBlank {
+                    deleteArgRegex.find(onclick)?.groupValues?.getOrNull(1).orEmpty()
+                }.trim()
+
+                if (raw.isNotEmpty() && raw.all { it.isLetterOrDigit() }) {
+                    cancelId = raw
+                }
+            }
+        }
+        return passId to cancelId
+    }
+
+    private fun extractNotice(doc: org.jsoup.nodes.Document, bookingTable: Element?): String {
+        val jsonBom = doc.selectFirst("input#jsonBom")?.attr("value")?.trim().orEmpty()
+        if (jsonBom.isNotEmpty() && !jsonBom.equals("null", ignoreCase = true)) {
+            return jsonBom
+        }
+
+        for (span in doc.select("span[style]")) {
+            if (bookingTable != null && span.parents().contains(bookingTable)) continue
+            val style = span.attr("style").replace(" ", "").lowercase(Locale.ENGLISH)
+            if (style.contains("color:red")) {
+                val text = span.text().trim()
+                if (text.isNotEmpty()) return text
+            }
+        }
+
+        val lockedBanner = doc.selectFirst("div.locked-banner, div.lv-locked")
+        if (lockedBanner != null) {
+            val parts = lockedBanner.select("h2, h3, p")
+                .map { it.text().trim() }
+                .filter { it.isNotEmpty() }
+            return if (parts.isNotEmpty()) parts.joinToString(" ") else lockedBanner.text().trim()
+        }
+        return ""
+    }
 
     private fun parseLeaveTableOrSelection(
         html: String,
@@ -26,53 +160,55 @@ object OutingParser {
 
             val table = doc.selectFirst("table#BookingRequests")
             if (table != null) {
-                val rows = table.select("tbody > tr")
-                for (i in rows.indices) {
-                    val cells = rows[i].select("td")
-                    if (cells.size >= 11) {
-                        val place = cells[2].text().trim()
-                        val purpose = cells[3].text().trim()
-                        val fromDate = cells[4].text().trim().split(" ").firstOrNull().orEmpty()
-                        val fromTime = cells[5].text().trim()
-                        val toDate = cells[6].text().trim().split(" ").firstOrNull().orEmpty()
-                        val toTime = cells[7].text().trim().takeUnless { it.equals("null", ignoreCase = true) }.orEmpty()
-                        val status = cells[9].text().trim()
+                val headers = table.select("thead th, tr th")
+                    .map { normalizeHeader(it.text()) }
+                    .takeIf { it.isNotEmpty() }
+                    ?: return records
 
-                        val rowHtml = rows[i].outerHtml()
-                        var leaveId = leaveIdRegex.find(rowHtml)?.value.orEmpty()
+                val rows = table.select("tbody > tr").ifEmpty { table.select("tr") }
+                rows.forEachIndexed { i, row ->
+                    val cells = row.select("td")
+                    if (cells.isEmpty() || cells.size < headers.size) return@forEachIndexed
 
-                        val downloadLink = cells[10].selectFirst("a[data-url]")
-                        val dataUrl = downloadLink?.attr("data-url").orEmpty()
-                        if (leaveId.isEmpty() && dataUrl.isNotEmpty()) {
-                            leaveId = dataUrl.substringAfterLast("/").trim()
-                        }
+                    val cellMap = headers.zip(cells.map { it.text().replace(Regex("\\s+"), " ").trim() }).toMap()
+                    val place = cellMap["place of visit"].orEmpty()
+                    val purpose = cellMap["purpose of visit"].orEmpty()
+                    val (fromDate, fromTime) = dateAndTime(cellMap, "from date", "from time", "from")
+                    val (toDate, toTime) = dateAndTime(cellMap, "to date", "to time", "to")
+                    val status = cellMap["status"].orEmpty()
 
-                        val canDownload = dataUrl.isNotEmpty() ||
-                                (leaveId.isNotEmpty() && status.contains("Accepted", ignoreCase = true))
+                    val (passId, cancelId) = extractPassAndCancelIds(row)
+                    var leaveId = passId.ifBlank { cancelId }
+                        .ifBlank { leaveIdRegex.find(row.outerHtml())?.value.orEmpty() }
 
-                        if (leaveId.isEmpty()) {
-                            leaveId = "${targetType}_${System.currentTimeMillis()}_$i"
-                        }
+                    val canDownload = passId.isNotEmpty() ||
+                            (leaveId.isNotEmpty() &&
+                                    (status.contains("Accepted", ignoreCase = true) ||
+                                            status.contains("Approved", ignoreCase = true)))
 
-                        records.add(
-                            OutingModel(
-                                id = leaveId,
-                                type = targetType,
-                                place = place,
-                                purpose = purpose,
-                                fromDate = fromDate,
-                                fromTime = fromTime,
-                                toDate = toDate,
-                                toTime = toTime,
-                                status = status,
-                                canDownload = canDownload
-                            )
-                        )
+                    if (leaveId.isEmpty()) {
+                        leaveId = "${targetType}_${System.currentTimeMillis()}_$i"
                     }
+
+                    records.add(
+                        OutingModel(
+                            id = leaveId,
+                            type = targetType,
+                            place = place,
+                            purpose = purpose,
+                            fromDate = fromDate,
+                            fromTime = fromTime,
+                            toDate = toDate,
+                            toTime = toTime,
+                            status = status,
+                            canDownload = canDownload
+                        )
+                    )
                 }
                 return records
             }
 
+            // Fallback: Hostel Leave Outings selection page (#panel-out / #panel-vac)
             val panel = doc.selectFirst("#$panelId") ?: return records
             val cards = panel.select(".ls-req")
             cards.forEachIndexed { idx, card ->
@@ -85,16 +221,16 @@ object OutingParser {
                 val fromRaw = whenSpans.getOrNull(0)?.text()?.trim().orEmpty()
                 val toRaw = whenSpans.getOrNull(1)?.text()?.trim().orEmpty()
 
-                val fromDate = fromRaw.substringBefore(",").trim()
-                val fromTime = fromRaw.substringAfter(",", "").trim()
-                val toDate = toRaw.substringBefore(",").trim()
-                val toTime = toRaw.substringAfter(",", "").trim()
-                    .takeUnless { it.equals("null", ignoreCase = true) }.orEmpty()
+                val fromDate = normalizeDate(fromRaw.substringBefore(",").trim())
+                val fromTime = cleanTime(fromRaw.substringAfter(",", ""))
+                val toDate = normalizeDate(toRaw.substringBefore(",").trim())
+                val toTime = cleanTime(toRaw.substringAfter(",", ""))
 
                 val status = card.selectFirst(".ls-pill")?.text()?.trim().orEmpty()
                 val leaveId = leaveIdRegex.find(card.outerHtml())?.value
                     ?: "${targetType}_SEL_${idx}_${fromDate}_${place.hashCode()}"
-                val canDownload = status.contains("Accepted", ignoreCase = true)
+                val canDownload = status.contains("Accepted", ignoreCase = true) ||
+                        status.contains("Approved", ignoreCase = true)
 
                 records.add(
                     OutingModel(
@@ -122,44 +258,30 @@ object OutingParser {
         try {
             val doc = Jsoup.parse(html)
             val table = doc.selectFirst("table#BookingRequests") ?: return records
-            val rows = table.select("tbody > tr")
+            val headers = table.select("thead th, tr th")
+                .map { normalizeHeader(it.text()) }
+                .takeIf { it.isNotEmpty() }
+                ?: return records
 
+            val rows = table.select("tbody > tr").ifEmpty { table.select("tr") }
             rows.forEachIndexed { index, row ->
                 val cells = row.select("td")
-                if (cells.size < 11) return@forEachIndexed
+                if (cells.isEmpty() || cells.size < headers.size) return@forEachIndexed
 
-                val isWeekendFormat = cells.size >= 14
-                val dateIndex = if (isWeekendFormat) 9 else 7
-                val bookingIdIndex = if (isWeekendFormat) 10 else -1
-                val statusIndex = if (isWeekendFormat) 12 else 9
-                val downloadIndex = if (isWeekendFormat) 13 else 10
+                val cellMap = headers.zip(cells.map { it.text().replace(Regex("\\s+"), " ").trim() }).toMap()
+                val place = cellMap["place of visit"].orEmpty()
+                val purpose = cellMap["purpose of visit"].orEmpty()
+                val timeStr = cellMap["time"].orEmpty()
+                val dateStr = normalizeDate(cellMap["date"].orEmpty())
+                var status = cellMap["status"].orEmpty()
 
-                fun text(idx: Int): String =
-                    if (idx in 0 until cells.size) cells[idx].text().trim() else ""
+                val (passId, cancelId) = extractPassAndCancelIds(row)
+                val bookingId = passId.ifBlank { cancelId }
+                    .ifBlank { leaveIdRegex.find(row.outerHtml())?.value.orEmpty() }
 
-                val place = text(4)
-                val purpose = text(5)
-                val timeStr = text(6)
-                val dateStr = text(dateIndex).split(" ").firstOrNull().orEmpty()
-                var status = text(statusIndex)
-
-                var bookingId = ""
-                val rowHtml = row.outerHtml()
-                val downloadLink = cells[downloadIndex].selectFirst("a[data-leave-url]")
-
-                val idMatch = leaveIdRegex.find(rowHtml)
-                if (idMatch != null) {
-                    bookingId = idMatch.value
-                } else if (isWeekendFormat) {
-                    val bookingIdText = text(bookingIdIndex)
-                    if (bookingIdText.isNotBlank()) bookingId = bookingIdText
-                }
-
-                if (bookingId.isBlank() && downloadLink != null) {
-                    bookingId = downloadLink.attr("data-leave-url").split("/").lastOrNull().orEmpty()
-                }
-
-                val canDownload = bookingId.isNotBlank() && status.equals("Outing Request Accepted", ignoreCase = true)
+                val canDownload = bookingId.isNotBlank() &&
+                        (status.contains("Accepted", ignoreCase = true) ||
+                                status.contains("Approved", ignoreCase = true))
                 if (status.contains("Accepted", ignoreCase = true)) {
                     status = "Approved"
                 }
@@ -193,20 +315,21 @@ object OutingParser {
         if (html.isNullOrEmpty()) return null
         try {
             val doc = Jsoup.parse(html)
-            val jsonBom = doc.select("input#jsonBom").attr("value")
-            if (jsonBom.isNotEmpty() && !jsonBom.equals("null", ignoreCase = true)) {
-                return mapOf("error" to jsonBom)
+            val form = doc.selectFirst("form#outingForm")
+            val notice = extractNotice(doc, doc.selectFirst("table#BookingRequests"))
+            if (notice.isNotEmpty() && form == null) {
+                return mapOf("error" to notice)
             }
-
-            val lockedBanner = doc.selectFirst(".locked-banner, .ls-blocked-card")
-            if (lockedBanner != null && doc.selectFirst("form#outingForm") == null) {
-                return mapOf("error" to lockedBanner.text().trim())
+            if (notice.isNotEmpty() && doc.select("input#applicationNo").attr("value").isBlank()) {
+                return mapOf("error" to notice)
             }
 
             val appNo = doc.select("input#applicationNo").attr("value")
             if (appNo.isNullOrEmpty()) return null
 
-            val maxAllowed = doc.select("input#maxAllowed").attr("value").takeIf { it.isNotBlank() } ?: "21"
+            val maxAllowed = doc.select("input#maxAllowed").attr("value")
+                .takeIf { it.isNotBlank() && it.toIntOrNull()?.let { d -> d > 0 } == true }
+                ?: "21"
 
             return mapOf(
                 "name" to doc.select("input#name").attr("value"),
@@ -228,12 +351,11 @@ object OutingParser {
         if (html.isNullOrEmpty()) return null
         try {
             val doc = Jsoup.parse(html)
-            val jsonBom = doc.select("input#jsonBom").attr("value")
-            if (jsonBom.isNotEmpty() && !jsonBom.equals("null", ignoreCase = true)) {
-                return mapOf("error" to jsonBom)
-            }
-
+            val notice = extractNotice(doc, doc.selectFirst("table#BookingRequests"))
             val appNo = doc.select("input#applicationNo").attr("value")
+            if (notice.isNotEmpty() && appNo.isBlank()) {
+                return mapOf("error" to notice)
+            }
             if (appNo.isNullOrEmpty()) return null
 
             return mapOf(

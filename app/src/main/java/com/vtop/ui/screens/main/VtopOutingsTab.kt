@@ -502,7 +502,7 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (showFabMenu) "Close" else "New request",
+                        text = if (showFabMenu) "Close" else "New",
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -597,7 +597,7 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
                                 Spacer(Modifier.height(16.dp))
                                 Text("No outings yet this semester", color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                                 Spacer(Modifier.height(8.dp))
-                                Text("Tap + New request below to submit a request", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f), fontSize = 12.sp)
+                                Text("Tap + New below to submit a request", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f), fontSize = 12.sp)
                             }
                         }
                     }
@@ -1421,7 +1421,7 @@ private fun OutingWizardDialog(
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White) }
             Column(modifier = Modifier.padding(start = 8.dp)) {
-                Text("New request", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("New", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Text(type.toTitleCase(), color = themePrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
