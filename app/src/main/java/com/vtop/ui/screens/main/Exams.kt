@@ -31,11 +31,6 @@ import com.composables.icons.lucide.*
 import com.vtop.utils.AnalyticsManager
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -594,34 +589,23 @@ private fun StandardExamCard(exam: ExamScheduleModel, urgencyColor: Color, isCla
                         Text(text = exam.courseTitle, color = MaterialTheme.colorScheme.onSurface, fontSize = 18.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp, bottom = 16.dp))
                     }
                     if (isClashing) {
-                        val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-                        val pulseAlpha by infiniteTransition.animateFloat(
-                            initialValue = 0.4f,
-                            targetValue = 1f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(800),
-                                repeatMode = RepeatMode.Reverse
-                            ),
-                            label = "clashPulse"
-                        )
-
                         Row(
                             modifier = Modifier
-                                .border(1.dp, Color(0xFF60A5FA).copy(alpha = pulseAlpha), RoundedCornerShape(6.dp))
-                                .background(Color(0xFF60A5FA).copy(alpha = pulseAlpha * 0.15f), RoundedCornerShape(6.dp))
+                                .border(1.dp, Color(0xFF60A5FA).copy(alpha = 0.85f), RoundedCornerShape(6.dp))
+                                .background(Color(0xFF60A5FA).copy(alpha = 0.14f), RoundedCornerShape(6.dp))
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 Lucide.TriangleAlert,
                                 contentDescription = null,
-                                tint = Color(0xFF60A5FA).copy(alpha = pulseAlpha),
+                                tint = Color(0xFF60A5FA),
                                 modifier = Modifier.size(12.dp)
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 text = "clash",
-                                color = Color(0xFF60A5FA).copy(alpha = pulseAlpha),
+                                color = Color(0xFF60A5FA),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             )

@@ -253,7 +253,7 @@ fun Profile(
     var availableCalendars by remember { mutableStateOf<List<CalendarInfo>>(emptyList()) }
     var localReminders by remember(reminders) { mutableStateOf(reminders) }
 
-    var autoSyncInterval by remember { mutableIntStateOf(SharedVaultBridge.getInt(context, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 8)) }
+    var autoSyncInterval by remember { mutableIntStateOf(SharedVaultBridge.getInt(context, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 12)) }
     var showGradeBellCurve by remember { mutableStateOf(SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "SHOW_GRADE_BELL_CURVE", true)) }
     var keepPortalResponsiveDuringSync by remember { mutableStateOf(SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "PARALLEL_PORTAL_SESSION", false)) }
 
@@ -392,7 +392,7 @@ fun Profile(
     var showLogoutDialog by remember { mutableStateOf(false) }
 
     var syncDropdownExpanded by remember { mutableStateOf(false) }
-    val syncOptions = mapOf(0 to "None", 1 to "1 hr", 2 to "2 hrs", 4 to "4 hrs", 8 to "8 hrs")
+    val syncOptions = mapOf(0 to "None", 1 to "1 hr", 2 to "2 hrs", 4 to "4 hrs", 8 to "8 hrs", 12 to "12 hrs")
     val liveSyncStatus by AppState.syncStatus
     val activeSync = isSyncRunning || liveSyncStatus != "IDLE"
 
@@ -747,7 +747,7 @@ fun Profile(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
-                                        Text(text = syncOptions[autoSyncInterval] ?: "8 hrs", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text(text = syncOptions[autoSyncInterval] ?: "12 hrs", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         Icon(imageVector = Icons.Default.KeyboardArrowDown, contentDescription = "Select", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp).padding(start = 4.dp))
                                     }
 

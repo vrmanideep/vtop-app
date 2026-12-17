@@ -3785,7 +3785,10 @@ fun CurrentSemesterMarksView(marksData: List<CourseMark>, mergeMarks: Boolean) {
                     onRefreshClick = { fetchMarksForSem(activeSemId, forceRefresh = true) }
                 )
             }
-            items(uiMarks) { MarksExpandableCard(it) }
+            items(
+                items = uiMarks,
+                key = { "${it.courseCode}_${it.courseType}" }
+            ) { MarksExpandableCard(it) }
         }
     }
 }

@@ -820,7 +820,10 @@ fun Attendance(attendanceData: List<AttendanceModel>, onLaunchSimulator: () -> U
                     bottom = 120.dp
                 )
             ) {
-                items(coursesToDisplay) { course ->
+                items(
+                    items = coursesToDisplay,
+                    key = { "${it.courseCode}_${it.courseType}_${it.classId}" }
+                ) { course ->
                     Box(modifier = Modifier.padding(bottom = 16.dp)) {
                         AttendanceCard(
                             item = course,
@@ -1036,13 +1039,21 @@ fun DetailedAttendanceHistoryView(
         if (semId.isNotBlank()) Vault.getAcademicCalendar(context, semId) else emptyList()
     }
 
-    val mergedHistory = remember(item, timetable, calendarEvents, includeUnposted) {
-        buildAttendanceHistoryWithUnposted(
-            course = item,
-            timetable = timetable,
-            calendarEvents = calendarEvents,
-            includeUnposted = includeUnposted
-        )
+    val mergedHistory by produceState<List<AttendanceHistoryDisplayRow>>(
+        initialValue = emptyList(),
+        item,
+        timetable,
+        calendarEvents,
+        includeUnposted
+    ) {
+        value = withContext(Dispatchers.Default) {
+            buildAttendanceHistoryWithUnposted(
+                course = item,
+                timetable = timetable,
+                calendarEvents = calendarEvents,
+                includeUnposted = includeUnposted
+            )
+        }
     }
 
     val unpostedCount = remember(mergedHistory) {
