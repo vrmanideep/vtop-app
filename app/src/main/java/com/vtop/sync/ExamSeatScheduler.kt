@@ -16,44 +16,55 @@ import java.util.concurrent.TimeUnit
 
 object ExamSeatScheduler {
     private const val TAG = "EXAM_QUEUE"
+
     fun buildExamQueue(context: Context, exams: List<ExamScheduleModel>) {
         if (exams.isEmpty()) return
 
         val workManager = WorkManager.getInstance(context)
         val dateFormat = SimpleDateFormat("dd-MMM-yyyy", Locale.ENGLISH)
         val now = Calendar.getInstance()
+        val scheduledSlots = mutableSetOf<String>()
+
         for (exam in exams) {
             if (exam.examDate.isBlank() || exam.examDate.contains("TBD", ignoreCase = true) || exam.examDate == "-") {
                 continue
             }
             try {
                 val examDate = dateFormat.parse(exam.examDate) ?: continue
-                val isFat = exam.examType.uppercase().contains("FAT")
-                // 1. Prevent ID Collisions by combining Course Code and Exam Type
-                val safeExamType = exam.examType.replace(" ", "_")
-                val baseId = "${exam.courseCode}_$safeExamType"
-                // 2. Calculate actual 7:01 AM Sync
-                val morningTarget = Calendar.getInstance().apply {
-                    time = examDate
-                    set(Calendar.HOUR_OF_DAY, 7)
-                    set(Calendar.MINUTE, 1)
-                    set(Calendar.SECOND, 0)
-                }
-                if (morningTarget.after(now)) {
-                    val delay = morningTarget.timeInMillis - now.timeInMillis
-                    queueSyncWorker(workManager, "EXAM_MORNING_$baseId", delay)
-                }
-                // 3. Calculate actual 12:01 PM Sync (Only if it's a CAT)
-                if (!isFat) {
-                    val afternoonTarget = Calendar.getInstance().apply {
+                val dateKey = SimpleDateFormat("yyyyMMdd", Locale.ENGLISH).format(examDate)
+                val isFat = exam.examType.uppercase(Locale.ENGLISH).contains("FAT")
+
+                // 1. Deduplicated 7:01 AM Sync per date
+                val morningId = "EXAM_MORNING_$dateKey"
+                if (scheduledSlots.add(morningId)) {
+                    val morningTarget = Calendar.getInstance().apply {
                         time = examDate
-                        set(Calendar.HOUR_OF_DAY, 12)
+                        set(Calendar.HOUR_OF_DAY, 7)
                         set(Calendar.MINUTE, 1)
                         set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
                     }
-                    if (afternoonTarget.after(now)) {
-                        val delay = afternoonTarget.timeInMillis - now.timeInMillis
-                        queueSyncWorker(workManager, "EXAM_AFTERNOON_$baseId", delay)
+                    if (morningTarget.after(now)) {
+                        val delay = morningTarget.timeInMillis - now.timeInMillis
+                        queueSyncWorker(workManager, morningId, delay)
+                    }
+                }
+
+                // 2. Deduplicated 12:01 PM Sync per date (only for non-FAT exams)
+                if (!isFat) {
+                    val afternoonId = "EXAM_AFTERNOON_$dateKey"
+                    if (scheduledSlots.add(afternoonId)) {
+                        val afternoonTarget = Calendar.getInstance().apply {
+                            time = examDate
+                            set(Calendar.HOUR_OF_DAY, 12)
+                            set(Calendar.MINUTE, 1)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        if (afternoonTarget.after(now)) {
+                            val delay = afternoonTarget.timeInMillis - now.timeInMillis
+                            queueSyncWorker(workManager, afternoonId, delay)
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -65,14 +76,18 @@ object ExamSeatScheduler {
     private fun queueSyncWorker(workManager: WorkManager, uniqueId: String, actualDelayInMillis: Long) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiresBatteryNotLow(true)
             .build()
         val inputData = Data.Builder()
-            .putBoolean("IS_EXAM_SYNC", true)
+            .putString(SyncManager.KEY_TRIGGER_TAG, SyncManager.TAG_EXAM)
+            .putBoolean(SyncManager.KEY_IS_EXAM_SYNC, true)
             .build()
         val syncRequest = OneTimeWorkRequestBuilder<VtopSyncWorker>()
             .setConstraints(constraints)
             .setInitialDelay(actualDelayInMillis, TimeUnit.MILLISECONDS)
             .setInputData(inputData)
+            .addTag("VTOP_SYNC")
+            .addTag(SyncManager.TAG_EXAM)
             .build()
         workManager.enqueueUniqueWork(
             uniqueId,
