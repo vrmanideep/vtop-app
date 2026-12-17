@@ -134,7 +134,7 @@ import com.vtop.models.CourseSession
 import com.vtop.models.ExamScheduleModel
 import com.vtop.models.FacultyEntity
 import com.vtop.models.TimetableModel
-import com.vtop.network.FacultyScraper
+import com.vtop.logic.FacultyScraper
 import com.vtop.network.VtopClient
 import com.vtop.utils.AnalyticsManager
 import com.vtop.utils.Vault
@@ -185,7 +185,7 @@ private fun copyTextWithToast(context: Context, label: String, value: String) {
 
 private fun decodeDataUriBitmap(imageStr: String?): ImageBitmap? {
     if (imageStr.isNullOrBlank()) return null
-    val rawBase64 = if (imageStr.startsWith("data:image", ignoreCase = true)) {
+    val rawBase64 = if (imageStr.contains("base64,", ignoreCase = true)) {
         imageStr.substringAfter("base64,", "")
     } else if (!imageStr.startsWith("http", ignoreCase = true) && imageStr.length > 100) {
         imageStr
@@ -1099,16 +1099,12 @@ fun HolidaySpanRow(
                 modifier = Modifier.padding(end = 16.dp)
             ) {
                 Text(
-                    text = if (containsToday) "NOW" else "${dayCount}D",
+                    text = if (containsToday) "NOW" else "$dayCount\nDays",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Black,
-                    color = emeraldGreen
-                )
-                Text(
-                    text = "SPAN",
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = emeraldGreen,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 16.sp
                 )
             }
             Box(modifier = Modifier.width(1.dp).height(34.dp).background(emeraldGreen.copy(0.3f)))

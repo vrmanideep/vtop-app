@@ -1,4 +1,4 @@
-package com.vtop.network
+package com.vtop.logic
 
 import android.content.Context
 import android.util.Log
@@ -6,6 +6,8 @@ import com.vtop.core.FacultyStorage
 import com.vtop.models.FacultyEntity
 import com.vtop.models.FacultyOpenHour
 import com.vtop.models.TimetableModel
+import com.vtop.network.ApiConstants
+import com.vtop.network.VtopClient
 import com.vtop.telemetry.Telemetry
 import com.vtop.telemetry.model.TelemetryModule
 import com.vtop.telemetry.model.TelemetryStatus
@@ -329,7 +331,12 @@ object FacultyScraper {
         val imgSrc = doc.selectFirst("div#showDetails img[src], table.table-bordered img[src]")
             ?.attr("src")
             ?.trim()
-            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            ?.takeIf {
+                it.isNotBlank() &&
+                        !it.equals("null", ignoreCase = true) &&
+                        !it.endsWith("base64,", ignoreCase = true) &&
+                        !it.endsWith("base64,null", ignoreCase = true)
+            }
 
         val tables = doc.select("table")
         for (table in tables) {
