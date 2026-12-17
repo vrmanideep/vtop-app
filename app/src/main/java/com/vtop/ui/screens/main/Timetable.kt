@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -224,7 +225,7 @@ fun getCourseTimeStatus(timeSlot: String?, isToday: Boolean, isNextInLine: Boole
     try {
         val parts = timeSlot.split("-").map { it.trim() }
         if (parts.size < 2) return TimeStatus.FUTURE
-        val sdf = SimpleDateFormat(if (parts[0].contains(Regex("[a-zA-Z]"))) "hh:mm a" else "HH:mm", Locale.ENGLISH)
+        val sdf = if (parts[0].contains(Regex("[a-zA-Z]"))) sdfTime12Global.get()!! else sdfTime24Global.get()!!
         val nowCal = Calendar.getInstance()
         val currentMins = nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE)
         val startCal = Calendar.getInstance().apply { time = sdf.parse(parts[0])!! }
@@ -277,6 +278,11 @@ private fun parseTimeMillis(value: String?): Long {
 
 private val time24Parser = SimpleDateFormat("HH:mm", Locale.ENGLISH)
 private val time12Parser = SimpleDateFormat("hh:mm a", Locale.ENGLISH)
+private val sdfDateKeyGlobal = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH) }
+private val sdfDayShortGlobal = ThreadLocal.withInitial { SimpleDateFormat("EEE", Locale.ENGLISH) }
+private val sdfDayFullGlobal = ThreadLocal.withInitial { SimpleDateFormat("EEEE", Locale.ENGLISH) }
+private val sdfTime12Global = ThreadLocal.withInitial { SimpleDateFormat("hh:mm a", Locale.ENGLISH) }
+private val sdfTime24Global = ThreadLocal.withInitial { SimpleDateFormat("HH:mm", Locale.ENGLISH) }
 
 private fun parseSlotStartMillis(slot: String?): Long {
     if (slot.isNullOrBlank()) return Long.MAX_VALUE
@@ -334,6 +340,28 @@ fun processAndMergeCourses(courses: List<CourseSession>, mergeLabs: Boolean): Li
     return merged
 }
 
+private sealed interface TimelineEntry {
+    val key: String
+
+    data class SingleDay(
+        val index: Int,
+        val dateCal: Calendar
+    ) : TimelineEntry {
+        override val key: String = "day_${dateCal.get(Calendar.YEAR)}_${dateCal.get(Calendar.DAY_OF_YEAR)}"
+    }
+
+    data class HolidaySpan(
+        val startIndex: Int,
+        val endIndex: Int,
+        val startCal: Calendar,
+        val endCal: Calendar,
+        val holidayName: String,
+        val containsToday: Boolean
+    ) : TimelineEntry {
+        override val key: String = "hol_${startCal.get(Calendar.YEAR)}_${startCal.get(Calendar.DAY_OF_YEAR)}_${holidayName}"
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SimpleDateFormat")
 @Composable
@@ -361,30 +389,6 @@ fun Timetable(
             val now = Calendar.getInstance()
             it.get(Calendar.YEAR) == now.get(Calendar.YEAR) && it.get(Calendar.DAY_OF_YEAR) == now.get(Calendar.DAY_OF_YEAR)
         }.coerceAtLeast(0)
-    }
-
-    val density = LocalDensity.current
-
-    val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = todayIndex
-    )
-
-    var pinnedBottomPx by remember { mutableStateOf<Int?>(null) }
-    var initialPositionAdjusted by remember { mutableStateOf(false) }
-
-    val dynamicTopPadding = with(density) {
-        ((pinnedBottomPx ?: 0) + 12.dp.roundToPx()).toDp()
-    }
-
-    LaunchedEffect(todayIndex, pinnedBottomPx) {
-        if (
-            todayIndex >= 0 &&
-            pinnedBottomPx != null &&
-            !initialPositionAdjusted
-        ) {
-            listState.scrollToItem(todayIndex)
-            initialPositionAdjusted = true
-        }
     }
 
     // --- DYNAMIC HOLIDAY LOGIC ---
@@ -487,7 +491,6 @@ fun Timetable(
     var selectedCourse by remember { mutableStateOf<ProcessedCourse?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val showJumpToToday by remember { derivedStateOf { abs(listState.firstVisibleItemIndex - todayIndex) > 3 } }
     var currentTimeStr by remember { mutableStateOf(SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())) }
 
     val sortedExams = remember(examsData) {
@@ -507,6 +510,132 @@ fun Timetable(
             if (d != null) Pair(standardSdf.format(d), exam) else null
         }.sortedBy { it.first }
     }
+
+    val prepDayByDate = remember(timelineDates, sortedExams, sdfDateKey) {
+        val map = mutableMapOf<String, ExamScheduleModel>()
+        timelineDates.forEach { dateCal ->
+            val dateStr = sdfDateKey.format(dateCal.time)
+            val nextExInfo = sortedExams.firstOrNull { it.first > dateStr } ?: return@forEach
+            val nextExDate = sdfDateKey.parse(nextExInfo.first) ?: return@forEach
+            val currentCalDate = sdfDateKey.parse(dateStr) ?: return@forEach
+            val daysUntil = ((nextExDate.time - currentCalDate.time) / (1000 * 60 * 60 * 24)).toInt()
+            if (daysUntil == 1) {
+                map[dateStr] = nextExInfo.second
+            } else if (daysUntil > 1) {
+                val prevExInfo = sortedExams.lastOrNull { it.first < dateStr }
+                val prevExDate = prevExInfo?.let { sdfDateKey.parse(it.first) }
+                if (prevExDate != null) {
+                    val daysSince = ((currentCalDate.time - prevExDate.time) / (1000 * 60 * 60 * 24)).toInt()
+                    if ((daysUntil + daysSince) <= 6) {
+                        map[dateStr] = nextExInfo.second
+                    }
+                }
+            }
+        }
+        map
+    }
+
+    val timelineEntries = remember(
+        timelineDates,
+        sortedExams,
+        normalizedHolidays,
+        showHolidays,
+        commencementDateStr,
+        prepDayByDate
+    ) {
+        val entries = mutableListOf<TimelineEntry>()
+        var i = 0
+        while (i < timelineDates.size) {
+            val dateCal = timelineDates[i]
+            val dateStr = sdfDateKey.format(dateCal.time)
+            val hasExam = sortedExams.any { it.first == dateStr }
+            val isBeforeCommencement = commencementDateStr != null && dateStr < commencementDateStr
+            val isPrepDay = prepDayByDate.containsKey(dateStr)
+            val holidayName = normalizedHolidays[dateStr]
+            val isHolidayVisible = showHolidays && holidayName != null && !hasExam && !(!isBeforeCommencement && isPrepDay)
+
+            if (isHolidayVisible) {
+                val startIdx = i
+                var endIdx = i
+                var containsToday = (dateStr == todayDateStr)
+
+                while (endIdx + 1 < timelineDates.size) {
+                    val nextCal = timelineDates[endIdx + 1]
+                    val nextDateStr = sdfDateKey.format(nextCal.time)
+                    val nextHasExam = sortedExams.any { it.first == nextDateStr }
+                    val nextBeforeComm = commencementDateStr != null && nextDateStr < commencementDateStr
+                    val nextIsPrep = prepDayByDate.containsKey(nextDateStr)
+                    val nextHoliday = normalizedHolidays[nextDateStr]
+                    val nextIsSameHoliday = showHolidays &&
+                            nextHoliday == holidayName &&
+                            !nextHasExam &&
+                            !(!nextBeforeComm && nextIsPrep)
+
+                    if (nextIsSameHoliday) {
+                        endIdx++
+                        if (nextDateStr == todayDateStr) containsToday = true
+                    } else {
+                        break
+                    }
+                }
+
+                if (endIdx > startIdx) {
+                    entries.add(
+                        TimelineEntry.HolidaySpan(
+                            startIndex = startIdx,
+                            endIndex = endIdx,
+                            startCal = timelineDates[startIdx],
+                            endCal = timelineDates[endIdx],
+                            holidayName = holidayName!!,
+                            containsToday = containsToday
+                        )
+                    )
+                } else {
+                    entries.add(TimelineEntry.SingleDay(index = startIdx, dateCal = dateCal))
+                }
+                i = endIdx + 1
+            } else {
+                entries.add(TimelineEntry.SingleDay(index = i, dateCal = dateCal))
+                i++
+            }
+        }
+        entries
+    }
+
+    val todayEntryIndex = remember(timelineEntries, todayIndex) {
+        timelineEntries.indexOfFirst { entry ->
+            when (entry) {
+                is TimelineEntry.SingleDay -> entry.index == todayIndex
+                is TimelineEntry.HolidaySpan -> todayIndex in entry.startIndex..entry.endIndex
+            }
+        }.coerceAtLeast(0)
+    }
+
+    val density = LocalDensity.current
+
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = todayEntryIndex
+    )
+
+    var pinnedBottomPx by remember { mutableStateOf<Int?>(null) }
+    var initialPositionAdjusted by remember { mutableStateOf(false) }
+
+    val dynamicTopPadding = with(density) {
+        ((pinnedBottomPx ?: 0) + 12.dp.roundToPx()).toDp()
+    }
+
+    LaunchedEffect(todayEntryIndex, pinnedBottomPx) {
+        if (
+            todayEntryIndex >= 0 &&
+            pinnedBottomPx != null &&
+            !initialPositionAdjusted
+        ) {
+            listState.scrollToItem(todayEntryIndex)
+            initialPositionAdjusted = true
+        }
+    }
+
+    val showJumpToToday by remember { derivedStateOf { abs(listState.firstVisibleItemIndex - todayEntryIndex) > 3 } }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val timeFormat = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
@@ -533,99 +662,105 @@ fun Timetable(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            itemsIndexed(timelineDates) { index, dateCal ->
-                val dateStr = sdfDateKey.format(dateCal.time)
-                val dayName = sdfDayFull.format(dateCal.time)
-                val dayShort = sdfDayShort.format(dateCal.time)
-                val isToday = dateStr == todayDateStr
-                val isWeekend = dayName == "Saturday" || dayName == "Sunday"
+            items(
+                items = timelineEntries,
+                key = { it.key }
+            ) { entry ->
+                when (entry) {
+                    is TimelineEntry.HolidaySpan -> {
+                        val daysOffset = when {
+                            todayIndex in entry.startIndex..entry.endIndex -> 0
+                            todayIndex < entry.startIndex -> entry.startIndex - todayIndex
+                            else -> todayIndex - entry.endIndex
+                        }
+                        val rowAlpha = when (daysOffset) {
+                            0 -> 1f
+                            1, 2 -> 0.85f
+                            in 3..5 -> 0.6f
+                            in 6..14 -> 0.35f
+                            else -> 0.15f
+                        }
+                        HolidaySpanRow(
+                            startCal = entry.startCal,
+                            endCal = entry.endCal,
+                            dayCount = (entry.endIndex - entry.startIndex) + 1,
+                            holidayName = entry.holidayName,
+                            containsToday = entry.containsToday,
+                            alpha = rowAlpha
+                        )
+                    }
+                    is TimelineEntry.SingleDay -> {
+                        val index = entry.index
+                        val dateCal = entry.dateCal
+                        val dateStr = sdfDateKey.format(dateCal.time)
+                        val dayName = sdfDayFull.format(dateCal.time)
+                        val dayShort = sdfDayShort.format(dateCal.time)
+                        val isToday = dateStr == todayDateStr
+                        val isWeekend = dayName == "Saturday" || dayName == "Sunday"
 
-                val examsToday = sortedExams.filter { it.first == dateStr }.map { it.second }
-                val holidayToday = normalizedHolidays[dateStr]
+                        val examsToday = sortedExams.filter { it.first == dateStr }.map { it.second }
+                        val holidayToday = normalizedHolidays[dateStr]
 
-                val isHolidayVisible = showHolidays && holidayToday != null
+                        val isHolidayVisible = showHolidays && holidayToday != null
 
-                val isBeforeCommencement = commencementDateStr != null && dateStr < commencementDateStr
-                val rawCourses = if (examsToday.isNotEmpty() || isHolidayVisible || isBeforeCommencement) {
-                    emptyList()
-                } else {
-                    timetable.scheduleMap.entries.firstOrNull { it.key.trim().equals(dayName, ignoreCase = true) }?.value ?: emptyList()
-                }
-                val isExpanded = expandedDateStr == dateStr
-                val daysOffset = abs(index - todayIndex)
-                val rowAlpha = when (daysOffset) { 0 -> 1f; 1, 2 -> 0.85f; in 3..5 -> 0.6f; in 6..14 -> 0.35f; else -> 0.15f }
+                        val isBeforeCommencement = commencementDateStr != null && dateStr < commencementDateStr
+                        val rawCourses = if (examsToday.isNotEmpty() || isHolidayVisible || isBeforeCommencement) {
+                            emptyList()
+                        } else {
+                            timetable.scheduleMap.entries.firstOrNull { it.key.trim().equals(dayName, ignoreCase = true) }?.value ?: emptyList()
+                        }
+                        val isExpanded = expandedDateStr == dateStr
+                        val daysOffset = abs(index - todayIndex)
+                        val rowAlpha = when (daysOffset) { 0 -> 1f; 1, 2 -> 0.85f; in 3..5 -> 0.6f; in 6..14 -> 0.35f; else -> 0.15f }
 
-                var isPrepDay = false
-                var nextExamForPrep: ExamScheduleModel? = null
+                        val nextExamForPrep = prepDayByDate[dateStr]
+                        val isPrepDay = nextExamForPrep != null
 
-                val nextExInfo = sortedExams.firstOrNull { it.first > dateStr }
-                if (nextExInfo != null) {
-                    val nextExDate = sdfDateKey.parse(nextExInfo.first)
-                    val currentCalDate = sdfDateKey.parse(dateStr)
-                    if (nextExDate != null && currentCalDate != null) {
-                        val daysUntil = ((nextExDate.time - currentCalDate.time) / (1000*60*60*24)).toInt()
-                        if (daysUntil == 1) {
-                            isPrepDay = true
-                            nextExamForPrep = nextExInfo.second
-                        } else if (daysUntil > 1) {
-                            val prevExInfo = sortedExams.lastOrNull { it.first < dateStr }
-                            if (prevExInfo != null) {
-                                val prevExDate = sdfDateKey.parse(prevExInfo.first)
-                                if (prevExDate != null) {
-                                    val daysSince = ((currentCalDate.time - prevExDate.time) / (1000*60*60*24)).toInt()
-                                    if ((daysUntil + daysSince) <= 6) {
-                                        isPrepDay = true
-                                        nextExamForPrep = nextExInfo.second
-                                    }
+                        if (examsToday.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                examsToday.forEachIndexed { eIndex, exam ->
+                                    val expandKey = "${dateStr}_$eIndex"
+                                    val isExamExpanded = expandedDateStr == expandKey
+
+                                    ExamRow(
+                                        timetable = timetable,
+                                        dateCal = dateCal,
+                                        exam = exam,
+                                        isToday = isToday,
+                                        isExpanded = isExamExpanded,
+                                        alpha = rowAlpha,
+                                        vtopClient = vtopClient,
+                                        onExpandToggle = { expandedDateStr = if (isExamExpanded) "" else expandKey }
+                                    )
                                 }
                             }
-                        }
-                    }
-                }
-
-                if (examsToday.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        examsToday.forEachIndexed { eIndex, exam ->
-                            val expandKey = "${dateStr}_$eIndex"
-                            val isExamExpanded = expandedDateStr == expandKey
-
-                            ExamRow(
-                                timetable = timetable,
+                        } else if (!isBeforeCommencement && isPrepDay && nextExamForPrep != null) {
+                            NextExamGapRow(dateCal, nextExamForPrep, isToday, rowAlpha)
+                        } else if (isHolidayVisible) {
+                            HolidayRow(dateCal, holidayToday!!, isToday, rowAlpha)
+                        } else if (rawCourses.isEmpty() && isWeekend && !isExpanded) {
+                            WeekendSeparator(dayShort, dateCal.get(Calendar.DAY_OF_MONTH), rowAlpha)
+                        } else {
+                            TimetableRow(
                                 dateCal = dateCal,
-                                exam = exam,
+                                rawCourses = rawCourses,
+                                allReminders = allReminders,
                                 isToday = isToday,
-                                isExpanded = isExamExpanded,
+                                isExpanded = isExpanded,
                                 alpha = rowAlpha,
-                                vtopClient = vtopClient,
-                                onExpandToggle = { expandedDateStr = if (isExamExpanded) "" else expandKey }
+                                currentTimeStr = currentTimeStr,
+                                commencementMessage = if (isBeforeCommencement && commencementDisplayDate != null) {
+                                    "Classes begin on $commencementDisplayDate"
+                                } else null,
+                                onExpandToggle = { expandedDateStr = if (isExpanded) "" else dateStr },
+                                onCourseClick = { selectedCourse = it }
                             )
                         }
                     }
-                } else if (!isBeforeCommencement && isPrepDay && nextExamForPrep != null) {
-                    NextExamGapRow(dateCal, nextExamForPrep, isToday, rowAlpha)
-                } else if (isHolidayVisible) {
-                    HolidayRow(dateCal, holidayToday!!, isToday, rowAlpha)
-                } else if (rawCourses.isEmpty() && isWeekend && !isExpanded) {
-                    WeekendSeparator(dayShort, dateCal.get(Calendar.DAY_OF_MONTH), rowAlpha)
-                } else {
-                    TimetableRow(
-                        dateCal = dateCal,
-                        rawCourses = rawCourses,
-                        allReminders = allReminders,
-                        isToday = isToday,
-                        isExpanded = isExpanded,
-                        alpha = rowAlpha,
-                        currentTimeStr = currentTimeStr,
-                        commencementMessage = if (isBeforeCommencement && commencementDisplayDate != null) {
-                            "Classes begin on $commencementDisplayDate"
-                        } else null,
-                        onExpandToggle = { expandedDateStr = if (isExpanded) "" else dateStr },
-                        onCourseClick = { selectedCourse = it }
-                    )
                 }
             }
         }
@@ -659,7 +794,7 @@ fun Timetable(
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 100.dp)
         ) {
             Button(
-                onClick = { coroutineScope.launch { listState.animateScrollToItem(todayIndex) } },
+                onClick = { coroutineScope.launch { listState.animateScrollToItem(todayEntryIndex) } },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.onSurface),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), shape = RoundedCornerShape(20.dp), elevation = ButtonDefaults.buttonElevation(8.dp)
             ) {
@@ -686,7 +821,6 @@ fun Timetable(
 
 @Composable
 fun NextExamGapRow(dateCal: Calendar, nextExam: ExamScheduleModel, isToday: Boolean, alpha: Float) {
-    val sdfDayShort = remember { SimpleDateFormat("EEE", Locale.ENGLISH) }
     val themePrimary = MaterialTheme.colorScheme.primary
 
     Box(
@@ -697,7 +831,7 @@ fun NextExamGapRow(dateCal: Calendar, nextExam: ExamScheduleModel, isToday: Bool
         Row(modifier = Modifier.padding(16.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(end = 16.dp)) {
                 Text(if (isToday) "TODAY" else dateCal.get(Calendar.DAY_OF_MONTH).toString(), fontSize = 14.sp, fontWeight = FontWeight.Black, color = themePrimary)
-                Text(sdfDayShort.format(dateCal.time), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(sdfDayShortGlobal.get()!!.format(dateCal.time), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Box(modifier = Modifier.width(1.dp).height(30.dp).background(themePrimary.copy(0.3f)))
             Column(modifier = Modifier.padding(start = 16.dp)) {
@@ -770,7 +904,7 @@ fun NextClassCard(
             return@remember Pair("Classes begin on $displayDate", "NO CLASSES YET" to themeOnSurfaceVariant)
         }
 
-        val todayStr = SimpleDateFormat("EEEE", Locale.ENGLISH).format(cal.time)
+        val todayStr = sdfDayFullGlobal.get()!!.format(cal.time)
         val todayCourses = processAndMergeCourses(timetable.scheduleMap.entries.firstOrNull { it.key.trim().equals(todayStr, ignoreCase = true) }?.value ?: emptyList(), mergeLabs)
         val nextToday = todayCourses.firstOrNull { getCourseTimeStatus(timeSlot = it.mergedTimeSlot, isToday = true, isNextInLine = true) in listOf(TimeStatus.NEXT, TimeStatus.ONGOING) }
         if (nextToday != null) {
@@ -818,7 +952,7 @@ fun NextClassCard(
 
             if (showHolidays && normalizedHolidays.containsKey(searchStrKey)) continue
 
-            val futureDayStr = SimpleDateFormat("EEEE", Locale.ENGLISH).format(searchCal.time)
+            val futureDayStr = sdfDayFullGlobal.get()!!.format(searchCal.time)
             val futureCourses = processAndMergeCourses(timetable.scheduleMap.entries.firstOrNull { it.key.trim().equals(futureDayStr, ignoreCase = true) }?.value ?: emptyList(), mergeLabs)
             if (futureCourses.isNotEmpty()) return@remember Pair(futureCourses.first(), (if (i == 1) "TOMORROW" else futureDayStr.uppercase()) to themeOnSurfaceVariant)
         }
@@ -913,7 +1047,6 @@ fun NextClassCard(
 
 @Composable
 fun HolidayRow(dateCal: Calendar, holidayName: String, isToday: Boolean, alpha: Float) {
-    val sdfDayShort = remember { SimpleDateFormat("EEE", Locale.ENGLISH) }
     val emeraldGreen = Color(0xFF10B981)
 
     Box(
@@ -924,13 +1057,76 @@ fun HolidayRow(dateCal: Calendar, holidayName: String, isToday: Boolean, alpha: 
         Row(modifier = Modifier.padding(16.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(end = 16.dp)) {
                 Text(if (isToday) "TODAY" else dateCal.get(Calendar.DAY_OF_MONTH).toString(), fontSize = 14.sp, fontWeight = FontWeight.Black, color = emeraldGreen)
-                Text(sdfDayShort.format(dateCal.time), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(sdfDayShortGlobal.get()!!.format(dateCal.time), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Box(modifier = Modifier.width(1.dp).height(30.dp).background(emeraldGreen.copy(0.3f)))
             Column(modifier = Modifier.padding(start = 16.dp)) {
                 Text("🌴 HOLIDAY", fontSize = 10.sp, fontWeight = FontWeight.Black, color = emeraldGreen, letterSpacing = 1.sp)
                 Spacer(Modifier.height(2.dp))
                 Text(holidayName, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+            }
+        }
+    }
+}
+
+@Composable
+fun HolidaySpanRow(
+    startCal: Calendar,
+    endCal: Calendar,
+    dayCount: Int,
+    holidayName: String,
+    containsToday: Boolean,
+    alpha: Float
+) {
+    val sdfShortDate = remember { SimpleDateFormat("dd MMM", Locale.ENGLISH) }
+    val emeraldGreen = Color(0xFF10B981)
+    val rangeLabel = "${sdfShortDate.format(startCal.time)} – ${sdfShortDate.format(endCal.time)} · $dayCount days"
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth(0.94f)
+            .alpha(alpha)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Brush.horizontalGradient(listOf(emeraldGreen.copy(0.15f), Color.Transparent)))
+            .border(1.5.dp, emeraldGreen.copy(0.3f), RoundedCornerShape(14.dp))
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp).fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(end = 16.dp)
+            ) {
+                Text(
+                    text = if (containsToday) "NOW" else "${dayCount}D",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Black,
+                    color = emeraldGreen
+                )
+                Text(
+                    text = "SPAN",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Box(modifier = Modifier.width(1.dp).height(34.dp).background(emeraldGreen.copy(0.3f)))
+            Column(modifier = Modifier.padding(start = 16.dp)) {
+                Text(
+                    text = "🌴 HOLIDAY · $rangeLabel",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    color = emeraldGreen,
+                    letterSpacing = 0.8.sp
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = holidayName,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
         }
     }
@@ -947,7 +1143,6 @@ fun ExamRow(
     vtopClient: VtopClient? = null,
     onExpandToggle: () -> Unit
 ) {
-    val sdfDayShort = remember { SimpleDateFormat("EEE", Locale.ENGLISH) }
     val themePrimary = MaterialTheme.colorScheme.primary
 
     val facultyName = remember(exam.courseCode, timetable) {
@@ -971,7 +1166,7 @@ fun ExamRow(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(if (isToday) "TODAY" else dateCal.get(Calendar.DAY_OF_MONTH).toString(), fontSize = 14.sp, fontWeight = FontWeight.Black, color = themePrimary)
                     Spacer(Modifier.width(8.dp))
-                    Text(sdfDayShort.format(dateCal.time), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(sdfDayShortGlobal.get()!!.format(dateCal.time), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 val eType = exam.examType.clean()
                 Text(if (eType == " ") "EXAM" else eType, fontSize = 10.sp, fontWeight = FontWeight.Black, color = themePrimary, modifier = Modifier.background(themePrimary.copy(0.1f), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp))
@@ -1078,7 +1273,7 @@ fun TimetableRow(
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(dateCal.get(Calendar.DAY_OF_MONTH).toString(), fontSize = 24.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
                         Spacer(Modifier.width(6.dp))
-                        Text(SimpleDateFormat("EEE", Locale.ENGLISH).format(dateCal.time), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(sdfDayShortGlobal.get()!!.format(dateCal.time), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Text("${mergedCourses.size} Classes", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 4.dp))
                 }
@@ -1111,10 +1306,7 @@ fun TimetableRow(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            if (isToday) "Today" else SimpleDateFormat(
-                                "EEE",
-                                Locale.ENGLISH
-                            ).format(dateCal.time),
+                            if (isToday) "Today" else sdfDayShortGlobal.get()!!.format(dateCal.time),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (isToday) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
