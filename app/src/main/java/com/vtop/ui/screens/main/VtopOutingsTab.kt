@@ -76,6 +76,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.composables.icons.lucide.*
 import com.vtop.models.OutingModel
 import com.vtop.utils.AnalyticsManager
@@ -101,15 +104,14 @@ private fun String.toTitleCase(): String {
     }
 }
 
-private fun formatDate(dateStr: String?, yearFormat: Boolean = false): String {
+private fun formatDate(dateStr: String?): String {
     if (dateStr.isNullOrBlank()) return "--"
     val cleanDate = dateStr.trim().substringBefore(" ")
     return try {
         val isDashed = cleanDate.contains("-") && cleanDate.split("-")[0].length == 4
         val inFmt = if (isDashed) "yyyy-MM-dd" else "dd-MMM-yyyy"
-        val outFmt = if (yearFormat) "dd MMM yyyy" else "dd MMM"
         val date = SimpleDateFormat(inFmt, Locale.ENGLISH).parse(cleanDate)
-        if (date != null) SimpleDateFormat(outFmt, Locale.ENGLISH).format(date) else cleanDate
+        if (date != null) SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(date) else cleanDate
     } catch (_: Exception) {
         cleanDate
     }
@@ -318,14 +320,29 @@ fun VtopAlert(
 }
 
 @SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler) {
     LaunchedEffect(Unit) { AnalyticsManager.logScreenView("Outings_Screen") }
     val context = LocalContext.current
     val pagerState = rememberPagerState(pageCount = { 3 })
     val coroutineScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var currentMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val hasApprovedOuting = remember(outingsData) {
+        outingsData.any { OutpassCacheManager.isStrictlyApproved(it.status) }
+    }
 
+    LaunchedEffect(lifecycleOwner, hasApprovedOuting) {
+        if (hasApprovedOuting) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                currentMillis = System.currentTimeMillis()
+                while (true) {
+                    delay(60.seconds)
+                    currentMillis = System.currentTimeMillis()
+                }
+            }
+        }
+    }
     var showFabMenu by remember { mutableStateOf(false) }
     var showWizardType by remember { mutableStateOf<String?>(null) }
     var maxAllowedDays by remember { mutableIntStateOf(15) }
@@ -343,7 +360,7 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
 
     LaunchedEffect(highlightedOutingId) {
         if (highlightedOutingId != null) {
-            delay(3_000L)
+             delay(3.seconds)
             highlightedOutingId = null
         }
     }
@@ -534,6 +551,7 @@ fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler)
                             }
                             ActiveOutingCard(
                                 outing = outing,
+                                currentMillis = currentMillis,
                                 isHighlighted = highlightedOutingId == outing.id,
                                 isCachedOffline = isCachedOffline,
                                 isFetching = fetchingPdfIds.contains(outing.id),
@@ -791,6 +809,7 @@ private fun ApprovalJourney(statusStr: String, type: String) {
 @Composable
 private fun ActiveOutingCard(
     outing: OutingModel,
+    currentMillis: Long,
     isHighlighted: Boolean = false,
     isCachedOffline: Boolean,
     isFetching: Boolean,
@@ -870,7 +889,7 @@ private fun ActiveOutingCard(
                                             vibrator.vibrate(100)
                                         }
                                         thresholdCrossed = true
-                                    } else if (target >= -200f) {
+                                    } else if (!thresholdCrossed.not()) {
                                         thresholdCrossed = false
                                     }
                                 }
@@ -896,18 +915,19 @@ private fun ActiveOutingCard(
                         )
                     }
             ) {
-                ActiveCardContent(outing, isHighlighted, isCachedOffline, isFetching, isSharing, isDownloading, onViewPass, onSharePass, onDownloadPass)
+                ActiveCardContent(outing, currentMillis, isHighlighted, isCachedOffline, isFetching, isSharing, isDownloading, onViewPass, onSharePass, onDownloadPass)
             }
         }
     } else {
-        ActiveCardContent(outing, isHighlighted, isCachedOffline, isFetching, isSharing, isDownloading, onViewPass, onSharePass, onDownloadPass)
+        ActiveCardContent(outing, currentMillis, isHighlighted, isCachedOffline, isFetching, isSharing, isDownloading, onViewPass, onSharePass, onDownloadPass)
     }
 }
 
 @Composable
 private fun ActiveCardContent(
     outing: OutingModel,
-    isHighlighted: Boolean,
+    currentMillis: Long,
+    isHighlighted: Boolean = false,
     isCachedOffline: Boolean,
     isFetching: Boolean,
     isSharing: Boolean,
@@ -934,15 +954,7 @@ private fun ActiveCardContent(
         label = "highlightBorder"
     )
 
-    var currentMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    if (isApproved) {
-        LaunchedEffect(Unit) {
-            while (true) {
-                delay(60.seconds)
-                currentMillis = System.currentTimeMillis()
-            }
-        }
-    }
+
 
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -987,7 +999,7 @@ private fun ActiveCardContent(
 
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(formatDate(outing.fromDate, true), color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(formatDate(outing.fromDate ), color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     Text(outT, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
 
@@ -1000,7 +1012,7 @@ private fun ActiveCardContent(
                 )
 
                 Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                    Text(formatDate(inD, true), color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(formatDate(inD), color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     Text(inT, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
             }
@@ -1356,7 +1368,7 @@ private fun OutingWizardDialog(
                     timeInMillis = it
                     add(Calendar.DAY_OF_YEAR, spanDays)
                 }.timeInMillis
-                if (inDateMillis < outDateMillis || inDateMillis > newMaxIn) {
+                if (inDateMillis !in outDateMillis..newMaxIn) {
                     inDateMillis = outDateMillis
                 }
                 showOutDatePicker = false
@@ -1583,12 +1595,12 @@ private fun OutingWizardDialog(
                             val inT = weekendSelectedTime.substringAfter("-").trim()
                             Row(modifier = Modifier.fillMaxWidth()) {
                                 Text("Leaving", color = Color.LightGray, fontSize = 14.sp, modifier = Modifier.weight(0.35f))
-                                Text("${formatDate(weekendSelectedDate, true)} · $outT", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(0.65f))
+                                Text("${formatDate(weekendSelectedDate )} · $outT", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(0.65f))
                             }
                             Spacer(Modifier.height(16.dp))
                             Row(modifier = Modifier.fillMaxWidth()) {
                                 Text("Returning", color = Color.LightGray, fontSize = 14.sp, modifier = Modifier.weight(0.35f))
-                                Text("${formatDate(weekendSelectedDate, true)} · $inT", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(0.65f))
+                                Text("${formatDate(weekendSelectedDate)} · $inT", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(0.65f))
                             }
                         } else {
                             Row(modifier = Modifier.fillMaxWidth()) {
@@ -1626,9 +1638,9 @@ private fun OutingWizardDialog(
                                     val conflict = if (isOverlap) findOverlappingOuting(existingOutings, reqStart, reqEnd) else null
                                     if (conflict != null) {
                                         val rangeStr = if (conflict.type.equals("WEEKEND", true) || conflict.fromDate == conflict.toDate) {
-                                            formatDate(conflict.fromDate, true)
+                                            formatDate(conflict.fromDate )
                                         } else {
-                                            "${formatDate(conflict.fromDate, true)} – ${formatDate(conflict.toDate, true)}"
+                                            "${formatDate(conflict.fromDate )} – ${formatDate(conflict.toDate )}"
                                         }
                                         val enrichedMsg = "$error\n\nExisting ${conflict.type.toTitleCase()} Outing:\n• ${conflict.place} (${conflict.purpose})\n• Dates: $rangeStr\n• Status: ${conflict.status.toTitleCase()}"
                                         onAlert("Request Failed", enrichedMsg, false, "View Outing") {

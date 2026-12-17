@@ -120,6 +120,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import com.vtop.core.CourseReminder
 import com.vtop.core.FacultyStorage
@@ -505,10 +508,16 @@ fun Timetable(
         }.sortedBy { it.first }
     }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(60.seconds)
-            currentTimeStr = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val timeFormat = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
+
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            currentTimeStr = timeFormat.format(Date())
+            while (true) {
+                delay(60.seconds)
+                currentTimeStr = timeFormat.format(Date())
+            }
         }
     }
 

@@ -20,6 +20,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.vtop.models.ExamScheduleModel
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -218,8 +221,16 @@ private fun ExamListScreen(
 ) {
     val sdfFull = remember { SimpleDateFormat("dd-MMM-yyyy hh:mm a", Locale.ENGLISH) }
     var currentTime by remember { mutableStateOf(Date()) }
-    LaunchedEffect(Unit) {
-        while (true) { delay(1.minutes); currentTime = Date() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            currentTime = Date()
+            while (true) {
+                delay(1.minutes)
+                currentTime = Date()
+            }
+        }
     }
 
     val nextExam = remember(exams, currentTime) {
