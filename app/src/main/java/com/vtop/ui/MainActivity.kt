@@ -634,7 +634,13 @@ class MainActivity : FragmentActivity() {
                                         }
                                     )
                                 }
-                                composable("simulator") {
+                                composable(
+                                    route = "simulator",
+                                    enterTransition = { EnterTransition.None },
+                                    exitTransition = { ExitTransition.None },
+                                    popEnterTransition = { EnterTransition.None },
+                                    popExitTransition = { ExitTransition.None }
+                                ) {
                                     val semInfo = Vault.getSelectedSemester(this@MainActivity)
                                     val currentSemName = semInfo[1] ?: semInfo[0] ?: "Unknown Semester"
                                     val timetable by TimetableRepository.timetable.collectAsState()
