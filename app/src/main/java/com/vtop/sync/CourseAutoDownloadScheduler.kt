@@ -41,7 +41,7 @@ object CourseAutoDownloadScheduler {
 
             workManager.enqueueUniquePeriodicWork(
                 UNIQUE_INTERVAL_WORK,
-                ExistingPeriodicWorkPolicy.REPLACE,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 intervalReq
             )
         }
@@ -93,5 +93,6 @@ object CourseAutoDownloadScheduler {
     private fun buildConstraints(wifiOnly: Boolean): Constraints =
         Constraints.Builder()
             .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .setRequiresBatteryNotLow(true)
             .build()
 }
