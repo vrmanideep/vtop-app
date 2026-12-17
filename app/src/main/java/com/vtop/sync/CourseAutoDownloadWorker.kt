@@ -27,8 +27,10 @@ class CourseAutoDownloadWorker(
             CourseAutoDownloadScheduler.scheduleSingleTime(context, triggeredTime, settings.wifiOnly, forceNextDay = true)
         }
 
-        val client = SessionManager.getSyncClient() ?: return@withContext Result.retry()
+        val client = SessionManager.getSyncClient()
+            ?: return@withContext if (runAttemptCount >= 2) Result.failure() else Result.success()
+
         val ok = CourseAutoDownloadEngine.runBlockingForWorker(context, client)
-        if (ok) Result.success() else Result.retry()
+        if (ok || runAttemptCount >= 2) Result.success() else Result.retry()
     }
 }
