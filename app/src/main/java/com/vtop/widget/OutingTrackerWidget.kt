@@ -219,6 +219,9 @@ class OutingTrackerWidget : GlanceAppWidget() {
             scheduleSmartAlarm(context, nextAlarm)
 
             provideContent {
+                val displayedOuting = activeOrUpcomingApproved?.first
+                    ?: latestPending
+                    ?: lastCompletedApproved
                 val targetAction = if (activeOrUpcomingApproved != null) {
                     AppShortcuts.ACTION_OUTPASS
                 } else {
@@ -227,6 +230,8 @@ class OutingTrackerWidget : GlanceAppWidget() {
                 val launchIntent = Intent().apply {
                     component = ComponentName(context.packageName, "com.vtop.ui.MainActivity")
                     action = targetAction
+                    putExtra("OUTING_TYPE", displayedOuting?.type?.uppercase(Locale.ENGLISH) ?: "GENERAL")
+                    displayedOuting?.id?.let { putExtra("OUTING_ID", it) }
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 }
 

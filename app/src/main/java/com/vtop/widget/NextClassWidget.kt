@@ -391,6 +391,7 @@ class NextClassWidget : GlanceAppWidget() {
             provideContent {
                 val launchIntent = Intent().apply {
                     component = ComponentName(context.packageName, "com.vtop.ui.MainActivity")
+                    action = "com.vtop.action.TIMETABLE"
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 }
 

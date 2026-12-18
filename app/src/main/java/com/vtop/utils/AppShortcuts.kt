@@ -8,6 +8,7 @@ import androidx.core.graphics.drawable.IconCompat
 import com.vtop.ui.MainActivity
 
 object AppShortcuts {
+    const val ACTION_TIMETABLE = "com.vtop.action.TIMETABLE"
     const val ACTION_SIMULATOR = "com.vtop.SHORTCUT_SIMULATOR"
     const val ACTION_OUTINGS = "com.vtop.SHORTCUT_OUTINGS"
     const val ACTION_OUTPASS = "com.vtop.SHORTCUT_OUTPASS"
@@ -16,7 +17,7 @@ object AppShortcuts {
         // 1. Latest Approved Outpass Shortcut
         val outpassIntent = Intent(context, MainActivity::class.java).apply {
             action = ACTION_OUTPASS
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val outpassShortcut = ShortcutInfoCompat.Builder(context, "id_outpass")
             .setShortLabel("Outpass")
@@ -28,7 +29,7 @@ object AppShortcuts {
         // 2. Bunk Simulator Shortcut
         val simulatorIntent = Intent(context, MainActivity::class.java).apply {
             action = ACTION_SIMULATOR
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val simulatorShortcut = ShortcutInfoCompat.Builder(context, "id_simulator")
             .setShortLabel("Simulator")
@@ -40,7 +41,7 @@ object AppShortcuts {
         // 3. Outings Shortcut
         val outingsIntent = Intent(context, MainActivity::class.java).apply {
             action = ACTION_OUTINGS
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val outingsShortcut = ShortcutInfoCompat.Builder(context, "id_outings")
             .setShortLabel("Outings")

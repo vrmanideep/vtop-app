@@ -321,10 +321,26 @@ fun VtopAlert(
 
 @SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
 @Composable
-fun VtopOutingsTab(outingsData: List<OutingModel>, handler: OutingActionHandler) {
+fun VtopOutingsTab(
+    outingsData: List<OutingModel>,
+    handler: OutingActionHandler,
+    initialOutingType: String? = null
+) {
     LaunchedEffect(Unit) { AnalyticsManager.logScreenView("Outings_Screen") }
     val context = LocalContext.current
     val pagerState = rememberPagerState(pageCount = { 3 })
+
+    LaunchedEffect(initialOutingType) {
+        val targetPage = when (initialOutingType?.trim()?.uppercase(Locale.ENGLISH)) {
+            "GENERAL" -> 0
+            "VACATION" -> 1
+            "WEEKEND" -> 2
+            else -> return@LaunchedEffect
+        }
+        if (pagerState.currentPage != targetPage) {
+            pagerState.scrollToPage(targetPage)
+        }
+    }
     val coroutineScope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     var currentMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }

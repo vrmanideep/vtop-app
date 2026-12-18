@@ -98,6 +98,7 @@ fun MainScreen(
     navController: NavController,
     viewModel: MainViewModel = viewModel(),
     initialShortcutAction: String? = null,
+    initialOutingType: String? = null,
     onShortcutConsumed: () -> Unit = {},
     onSyncClick: (String, Boolean) -> Unit,
     onLogoutClick: Runnable,
@@ -151,6 +152,11 @@ fun MainScreen(
     LaunchedEffect(initialShortcutAction) {
         val action = initialShortcutAction ?: return@LaunchedEffect
         when (action) {
+            AppShortcuts.ACTION_TIMETABLE -> {
+                onShortcutConsumed()
+                viewModel.updatePortalVisibility(false)
+                viewModel.updateTab("HOME")
+            }
             AppShortcuts.ACTION_SIMULATOR -> {
                 onShortcutConsumed()
                 navController.navigate("simulator")
@@ -246,7 +252,13 @@ fun MainScreen(
                             onSelectCourse = { selectedGradeDetailCourse = it }
                         )
                     }
-                    "OUTINGS" -> { VtopOutingsTab(outingsData = outingsData, handler = outingHandler) }
+                    "OUTINGS" -> {
+                        VtopOutingsTab(
+                            outingsData = outingsData,
+                            handler = outingHandler,
+                            initialOutingType = initialOutingType
+                        )
+                    }
                     "MORE" -> {
                         MoreScreen(
                             onOpenFaculty = {
