@@ -114,6 +114,7 @@ fun FacultyScreen(
                 val freshData = FacultyScraper.download(vtopClient)
                 FacultyStorage.saveFaculty(context, freshData)
                 facultyList = FacultyStorage.loadFaculty(context)
+                com.vtop.core.AllRepo.rebuild(context)
             } catch (_: Exception) {
                 errorMessage = "Network error: Unable to fetch data."
             } finally {

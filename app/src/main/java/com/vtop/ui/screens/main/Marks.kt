@@ -535,15 +535,7 @@ private fun cleanMark(value: Any?): String {
     return formatVal(d)
 }
 
-private fun getCourseTypePriority(type: String): Int {
-    val t = type.uppercase(Locale.getDefault())
-    return when {
-        t.contains("TH") || t.contains("ETH") || t.contains("THEORY") -> 0
-        t.contains("LO") || t.contains("ELA") || t.contains("LAB") -> 1
-        t.contains("PJT") || t.contains("EPJ") || t.contains("PROJECT") -> 2
-        else -> 3
-    }
-}
+private fun getCourseTypePriority(type: String): Int = com.vtop.core.AllRepo.courseTypePriority(type)
 
 private fun getBestAttemptTotals(mark: CourseMark): Pair<Double, Double> {
     val detailsList = mark.details

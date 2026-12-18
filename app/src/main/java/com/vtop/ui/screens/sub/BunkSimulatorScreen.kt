@@ -346,17 +346,11 @@ fun isInstructionalDay(date: LocalDate, ctx: CalendarContext): Boolean {
     return true
 }
 
-private fun isSameTypeGroup(a: String?, b: String?): Boolean {
-    if (a == b) return true
-    val aLab = a?.contains("L") == true || a?.contains("P") == true
-    val bLab = b?.contains("L") == true || b?.contains("P") == true
-    return aLab == bLab
-}
+private fun isSameTypeGroup(a: String?, b: String?): Boolean =
+    com.vtop.core.AllRepo.isSameComponentGroup(a, b)
 
-private fun isLabType(type: String?): Boolean {
-    val t = type?.uppercase(Locale.ENGLISH) ?: return false
-    return t.contains("L") || t.contains("P") || t.contains("PRACTICAL") || t.contains("ELA")
-}
+private fun isLabType(type: String?): Boolean =
+    com.vtop.core.AllRepo.isLabType(type)
 
 private fun getSlotWeight(slotStr: String?): Int {
     if (slotStr.isNullOrBlank() || slotStr == "-" || slotStr.equals("N/A", ignoreCase = true)) return 0
@@ -603,22 +597,15 @@ fun BunkSimulatorTab(
     }
 
     val slotsByCourseComponent = remember(timetable) {
-        val map = mutableMapOf<Pair<String, Boolean>, LinkedHashSet<String>>()
-        timetable.scheduleMap.values.forEach { sessions ->
-            sessions.forEach { s ->
-                val code = s.courseCode?.trim().orEmpty()
-                val rawSlot = s.slot?.trim().orEmpty()
-                if (code.isNotEmpty() && rawSlot.isNotEmpty() && rawSlot != "-" && !rawSlot.equals("N/A", ignoreCase = true)) {
-                    val isLab = isLabType(s.courseType)
-                    val set = map.getOrPut(code to isLab) { LinkedHashSet() }
-                    rawSlot.split("+").forEach { token ->
-                        val clean = token.trim()
-                        if (clean.isNotEmpty()) set.add(clean)
-                    }
-                }
+        val map = mutableMapOf<Pair<String, Boolean>, String>()
+        timetable.registeredCourses.forEach { rc ->
+            val code = rc.courseCode?.trim().orEmpty()
+            val rawSlot = rc.slot?.trim().orEmpty()
+            if (code.isNotEmpty() && rawSlot.isNotEmpty() && rawSlot != "-" && !rawSlot.equals("N/A", ignoreCase = true)) {
+                map.putIfAbsent(code to isLabType(rc.courseType), rawSlot)
             }
         }
-        map.mapValues { (_, set) -> set.joinToString("+") }
+        map
     }
 
     // --- Persistent State & Exam Lookups ---

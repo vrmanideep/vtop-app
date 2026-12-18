@@ -11,12 +11,18 @@ public class TimetableModel {
         public String courseName;
         public String courseType;
         public double credits;
+        public String slot;
 
         public RegisteredCourse(String courseCode, String courseName, String courseType, double credits) {
+            this(courseCode, courseName, courseType, credits, "");
+        }
+
+        public RegisteredCourse(String courseCode, String courseName, String courseType, double credits, String slot) {
             this.courseCode = courseCode;
             this.courseName = courseName;
             this.courseType = courseType;
             this.credits = credits;
+            this.slot = slot != null ? slot : "";
         }
     }
 

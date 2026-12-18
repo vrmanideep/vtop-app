@@ -170,15 +170,11 @@ private fun parseCalendarEventDate(rawDate: String): LocalDate? {
     return runCatching { LocalDate.of(year, month, day) }.getOrNull()
 }
 
-private fun isCourseLabType(type: String?): Boolean {
-    val t = type?.uppercase(Locale.ENGLISH).orEmpty()
-    return t.contains("LAB") || t.contains("LO") || t.contains("ELA") ||
-            t == "L" || t == "P" || t.contains("PRACTICAL")
-}
+private fun isCourseLabType(type: String?): Boolean =
+    com.vtop.core.AllRepo.isLabType(type)
 
-private fun normalizeCode(code: String?): String {
-    return code.orEmpty().replace(Regex("[^A-Z0-9]"), "").uppercase(Locale.ENGLISH)
-}
+private fun normalizeCode(code: String?): String =
+    com.vtop.core.AllRepo.normalizeCode(code)
 
 @SuppressLint("NewApi")
 private fun resolveEffectiveDayOfWeek(date: LocalDate, eventsOnDate: List<AcademicCalendarEvent>): DayOfWeek? {

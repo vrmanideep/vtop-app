@@ -242,12 +242,8 @@ fun getCourseTimeStatus(timeSlot: String?, isToday: Boolean, isNextInLine: Boole
     } catch (_: Exception) { return TimeStatus.FUTURE }
 }
 
-private fun isSameTypeGroup(a: String?, b: String?): Boolean {
-    if (a == b) return true
-    val aLab = a?.contains("L") == true || a?.contains("P") == true
-    val bLab = b?.contains("L") == true || b?.contains("P") == true
-    return aLab == bLab
-}
+private fun isSameTypeGroup(a: String?, b: String?): Boolean =
+    com.vtop.core.AllRepo.isSameComponentGroup(a, b)
 
 data class ProcessedCourse(
     val originalSession: CourseSession,
@@ -1380,7 +1376,11 @@ fun CourseDetailsSheet(
     var editingReminderId by remember(course.classId) { mutableStateOf<String?>(null) }
     var isEditingReminder by remember(course.classId) { mutableStateOf(false) }
 
-    val attendance = attendanceData.find {
+    val attendance = com.vtop.core.AllRepo.findAttendance(
+        classId = course.classId,
+        courseCode = course.courseCode,
+        courseType = course.courseType
+    ) ?: attendanceData.find {
         it.classId == course.classId && !it.classId.isNullOrBlank()
     } ?: attendanceData.find {
         it.courseCode == course.courseCode && isSameTypeGroup(it.courseType, course.courseType)

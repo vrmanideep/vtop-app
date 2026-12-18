@@ -72,14 +72,8 @@ private data class WidgetAttendanceBadge(
     val isBorderline: Boolean
 )
 
-private fun isSameComponentGroup(a: String?, b: String?): Boolean {
-    if (a.equals(b, ignoreCase = true)) return true
-    val aUpper = a.orEmpty().uppercase(Locale.ENGLISH)
-    val bUpper = b.orEmpty().uppercase(Locale.ENGLISH)
-    val aLab = aUpper.contains("L") || aUpper.contains("P")
-    val bLab = bUpper.contains("L") || bUpper.contains("P")
-    return aLab == bLab
-}
+private fun isSameComponentGroup(a: String?, b: String?): Boolean =
+    com.vtop.core.AllRepo.isSameComponentGroup(a, b)
 
 private fun resolveAttendanceBadge(
     course: ProcessedCourse,

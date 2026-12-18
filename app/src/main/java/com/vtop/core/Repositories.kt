@@ -20,6 +20,9 @@ object AppRepositories {
         CalendarRepository.load(context)
         ProfileRepository.load(context)
         SemesterRepository.load(context)
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            AllRepo.rebuild(context)
+        }
     }
 }
 
@@ -28,7 +31,13 @@ object TimetableRepository {
     val timetable: StateFlow<TimetableModel?> = _timetable.asStateFlow()
 
     fun load(context: Context) { _timetable.value = Vault.getTimetable(context) }
-    fun update(context: Context, data: TimetableModel) { Vault.saveTimetable(context, data); _timetable.value = data }
+    fun update(context: Context, data: TimetableModel) {
+        Vault.saveTimetable(context, data); _timetable.value = data
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            AllRepo.rebuild(context)
+        }
+    }
+
 }
 
 object AttendanceRepository {
@@ -36,7 +45,12 @@ object AttendanceRepository {
     val attendance: StateFlow<List<AttendanceModel>> = _attendance.asStateFlow()
 
     fun load(context: Context) { _attendance.value = Vault.getAttendance(context) ?: emptyList() }
-    fun update(context: Context, data: List<AttendanceModel>) { Vault.saveAttendance(context, data); _attendance.value = data }
+    fun update(context: Context, data: List<AttendanceModel>) {
+        Vault.saveAttendance(context, data); _attendance.value = data
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            AllRepo.rebuild(context)
+        }
+    }
 }
 
 object ExamsRepository {

@@ -41,7 +41,7 @@ public class TimetableParser {
                     timetable.courseStartDates.put(info.courseCode + "|" + info.compKey, info.attendanceDate);
                 }
                 timetable.registeredCourses.add(
-                        new TimetableModel.RegisteredCourse(info.courseCode, info.courseName, info.courseType, info.credits)
+                        new TimetableModel.RegisteredCourse(info.courseCode, info.courseName, info.courseType, info.credits, info.slot)
                 );
             }
 
