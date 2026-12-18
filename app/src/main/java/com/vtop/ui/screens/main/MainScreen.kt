@@ -154,15 +154,26 @@ fun MainScreen(
         when (action) {
             AppShortcuts.ACTION_TIMETABLE -> {
                 onShortcutConsumed()
+                shortcutOutpassFile = null
+                showCalculator = false
+                selectedGradeDetailCourse = null
                 viewModel.updatePortalVisibility(false)
                 viewModel.updateTab("HOME")
             }
             AppShortcuts.ACTION_SIMULATOR -> {
                 onShortcutConsumed()
+                shortcutOutpassFile = null
+                showCalculator = false
+                selectedGradeDetailCourse = null
+                viewModel.updatePortalVisibility(false)
                 navController.navigate("simulator")
             }
             AppShortcuts.ACTION_OUTINGS -> {
                 onShortcutConsumed()
+                shortcutOutpassFile = null
+                showCalculator = false
+                selectedGradeDetailCourse = null
+                viewModel.updatePortalVisibility(false)
                 viewModel.updateTab("OUTINGS")
             }
             AppShortcuts.ACTION_OUTPASS -> {
