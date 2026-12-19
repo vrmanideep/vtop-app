@@ -234,6 +234,7 @@ object SyncManager {
         isExamSync: Boolean = false
     ): Boolean = executionMutex.withLock {
         val isManual = triggerTag == TAG_MANUAL
+        val isUserVisible = isManual || triggerTag == TAG_INIT
         activeSyncJob = coroutineContext[Job]
 
         Telemetry.log(
@@ -250,7 +251,7 @@ object SyncManager {
         )
 
         fun updateStatus(msg: String) {
-            if (isManual) {
+            if (isUserVisible) {
                 EventBus.tryEmit(AppEvent.SyncStatusChanged(msg))
             }
         }
@@ -410,9 +411,9 @@ object SyncManager {
                     null
                 }
                 val sessionAlive = !probeHtml.isNullOrBlank() &&
-                        !probeHtml.contains("login", ignoreCase = true) &&
-                        !probeHtml.contains("captcha", ignoreCase = true) &&
-                        !probeHtml.contains("session expired", ignoreCase = true)
+                        !probeHtml.contains("name=\"uname\"", ignoreCase = true) &&
+                        !probeHtml.contains("id=\"captcha\"", ignoreCase = true) &&
+                        !probeHtml.contains("vtop/login", ignoreCase = true)
 
                 if (sessionAlive) {
                     loginSuccess = true
@@ -679,9 +680,10 @@ object SyncManager {
                 )
             )
             SessionManager.invalidateSync()
-            if (isManual && !transient) {
+            if (isManual) {
                 EventBus.tryEmit(AppEvent.SyncError(e))
-                EventBus.tryEmit(AppEvent.ToastMessage("Sync Error: ${e.message}", isLong = true))
+                val msg = if (transient) "Connection timed out or session reset. Try again." else "Sync Error: ${e.message}"
+                EventBus.tryEmit(AppEvent.ToastMessage(msg, isLong = true))
             }
             return false
         } finally {

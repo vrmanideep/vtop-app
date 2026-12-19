@@ -221,7 +221,17 @@ fun MainScreen(
     val screenHeightPx = windowInfo.containerSize.height.toFloat()
 
     val isRefreshing by remember { derivedStateOf { syncStatus != "IDLE" } }
-    val pullRefreshState = rememberPullRefreshState(refreshing = isRefreshing, onRefresh = { handleSyncAndUpdateWidget(uiState.currentTab, false) })
+    val pullRefreshState = rememberPullRefreshState(
+        refreshing = isRefreshing,
+        onRefresh = {
+            if (isRefreshing) {
+                Toast.makeText(context, "Sync already in progress ($syncStatus)", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Starting sync...", Toast.LENGTH_SHORT).show()
+                handleSyncAndUpdateWidget(uiState.currentTab, false)
+            }
+        }
+    )
 
     LaunchedEffect(errorMsg) {
         if (errorMsg != null) {
