@@ -223,7 +223,7 @@ public class VtopClient {
             synchronized (VtopClient.class) {
                 if (sharedClient == null) {
                     sharedClient = getUnsafeOkHttpClientBuilder()
-                            .connectTimeout(30, TimeUnit.SECONDS)
+                            .connectTimeout(12, TimeUnit.SECONDS)
                             .readTimeout(30, TimeUnit.SECONDS)
                             .build();
                 }
@@ -1155,7 +1155,7 @@ public class VtopClient {
                     .addFormDataPart("contactNumber", contact)
                     .addFormDataPart("parentContactNumber", parentContact)
                     .addFormDataPart("_csrf", csrfToken)
-                    .addFormDataPart("x=", getGmtTimestamp())
+                    .addFormDataPart("x", getGmtTimestamp())
                     .build();
 
             String res = executeWafFetch("/hostel/saveOutingForm", body, "/content?");
