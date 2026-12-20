@@ -100,6 +100,7 @@ fun FacultyScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val isDevOptionsEnabled = remember { com.vtop.utils.CourseFileManager.isDevOptionsEnabled(context) }
     var facultyList by remember { mutableStateOf(emptyList<FacultyEntity>()) }
     var refreshing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -250,6 +251,7 @@ fun FacultyScreen(
                                 faculty = faculty,
                                 vtopClient = vtopClient,
                                 isExpanded = expandedId == faculty.id,
+                                showEmpId = isDevOptionsEnabled,
                                 onClick = { expandedId = if (expandedId == faculty.id) null else faculty.id },
                                 onImageClick = { expandedFacultyImage = it },
                                 onSearchCabin = { cabin ->
@@ -312,6 +314,7 @@ fun FacultyCard(
     faculty: FacultyEntity,
     vtopClient: VtopClient,
     isExpanded: Boolean,
+    showEmpId: Boolean = false,
     onClick: () -> Unit,
     onImageClick: (FacultyEntity) -> Unit,
     onSearchCabin: (String) -> Unit = {}
@@ -359,9 +362,32 @@ fun FacultyCard(
                     val designation = faculty.designation ?: ""
                     if (designation.isNotBlank()) Text(designation, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
                     val shortSchool = getShortDept(faculty.department)
-                    if (shortSchool.isNotBlank()) {
-                        Box(modifier = Modifier.padding(top = 6.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 4.dp)) {
-                            Text(shortSchool, color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    if (shortSchool.isNotBlank() || showEmpId) {
+                        Row(
+                            modifier = Modifier.padding(top = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (shortSchool.isNotBlank()) {
+                                Box(modifier = Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 4.dp)) {
+                                    Text(shortSchool, color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (showEmpId) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .clickable {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("Emp ID", faculty.id.toString()))
+                                            Toast.makeText(context, "Copied: ${faculty.id}", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text("ID: ${faculty.id}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     }
                 }
