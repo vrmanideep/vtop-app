@@ -25,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -66,6 +67,21 @@ private fun localToUtcMidnightMillis(localMillis: Long): Long {
         )
         set(Calendar.MILLISECOND, 0)
     }.timeInMillis
+}
+
+private fun formatPunchTime12Hr(raw: String): String {
+    val parts = raw.trim().split(":")
+    if (parts.size < 2) return raw
+    val hour24 = parts[0].trim().toIntOrNull() ?: return raw
+    val min = parts[1].trim().toIntOrNull() ?: return raw
+    if (hour24 !in 0..23 || min !in 0..59) return raw
+    val period = if (hour24 < 12) "AM" else "PM"
+    val hour12 = when {
+        hour24 == 0 -> 12
+        hour24 > 12 -> hour24 - 12
+        else -> hour24
+    }
+    return String.format(Locale.ENGLISH, "%02d:%02d %s", hour12, min, period)
 }
 
 private fun utcMidnightToLocalNoonMillis(utcMillis: Long): Long {
@@ -180,7 +196,12 @@ fun BiometricLogScreen(
     // Reactive lookup: renders immediately whenever dateCache updates (from fetch OR background prefetch)
     val currentResult = dateCache[selectedDateKey]
     val entries = currentResult?.entries.orEmpty()
-    val infoMessage = currentResult?.infoMessage ?: errorMessage
+    val rawInfo = currentResult?.infoMessage?.trim().orEmpty()
+    val infoMessage = when {
+        rawInfo.isBlank() -> errorMessage
+        rawInfo.contains("no record", ignoreCase = true) -> "No biometric punches recorded"
+        else -> rawInfo
+    }
 
     suspend fun resolveReadyClient(): VtopClient? {
         val existing = vtopClient ?: SessionManager.getSyncClient()
@@ -343,25 +364,76 @@ fun BiometricLogScreen(
             DatePicker(state = pickerState)
         }
     }
-
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Biometric Log", fontSize = 20.sp, fontWeight = FontWeight.Black) },
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.padding(start = 4.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = { fetchForDate(selectedMillis, forceRefresh = true) }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
+                TopAppBar(
+                    title = { Text("Biometric Log", fontSize = 22.sp, fontWeight = FontWeight.SemiBold) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack, modifier = Modifier.padding(start = 4.dp)) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = { fetchForDate(selectedMillis, forceRefresh = true) }
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+                )
+
+                // Pinned Pill Date Selector
+                Surface(
+                    onClick = { showDatePicker = true },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                Lucide.CalendarDays,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = displayDateFmt.format(Date(selectedMillis)),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            text = "Change",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
-            )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+            }
         },
         containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
@@ -371,175 +443,191 @@ fun BiometricLogScreen(
                 .padding(padding)
                 .pullRefresh(pullRefreshState)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 20.dp)
-            ) {
-                OutlinedCard(
-                    onClick = { showDatePicker = true },
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            if (isLoading && entries.isEmpty() && !isPtrRefreshing) {
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp)
+                        .fillMaxSize()
+                        .padding(horizontal = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = "Fetching biometric logs...",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Please wait while VTOP fetches the data",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else if (entries.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)),
+                        modifier = Modifier.size(64.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                Lucide.CalendarDays,
+                                Lucide.Fingerprint,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = displayDateFmt.format(Date(selectedMillis)),
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(28.dp)
                             )
                         }
-                        Text(
-                            "Change",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
                     }
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = infoMessage ?: "No biometric punches recorded",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
                 }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp)
+                ) {
+                    items(
+                        count = entries.size,
+                        key = { idx -> "${entries[idx].slNo}_${entries[idx].punchTime}_${entries[idx].venue}_$idx" }
+                    ) { idx ->
+                        val entry = entries[idx]
+                        val isLast = idx == entries.lastIndex
+                        val isIn = entry.venue.contains("-IN", ignoreCase = true)
+                        val isOut = entry.venue.contains("-OUT", ignoreCase = true)
 
-                if (isLoading && entries.isEmpty() && !isPtrRefreshing) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                    }
-                } else if (entries.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            Lucide.Fingerprint,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.size(56.dp)
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = infoMessage ?: "No biometric punches recorded",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(top = 8.dp, bottom = 32.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(entries) { entry ->
-                            val isIn = entry.venue.contains("-IN", ignoreCase = true)
-                            val isOut = entry.venue.contains("-OUT", ignoreCase = true)
-                            val badgeColor = when {
-                                isIn -> Color(0xFF4ADE80)
-                                isOut -> Color(0xFFFBBF24)
-                                else -> MaterialTheme.colorScheme.primary
+                        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                        val (dotColor, containerColor, contentColor) = when {
+                            isIn -> if (isDark) {
+                                Triple(Color(0xFF4ADE80), Color(0xFF132A1C), Color(0xFF86EFAC))
+                            } else {
+                                Triple(Color(0xFF16A34A), Color(0xFFDCFCE7), Color(0xFF166534))
                             }
-                            Card(
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)),
-                                modifier = Modifier.fillMaxWidth()
+                            isOut -> if (isDark) {
+                                Triple(Color(0xFFFBBF24), Color(0xFF2A2010), Color(0xFFFDE68A))
+                            } else {
+                                Triple(Color(0xFFD97706), Color(0xFFFEF3C7), Color(0xFF92400E))
+                            }
+                            else -> Triple(
+                                MaterialTheme.colorScheme.primary,
+                                MaterialTheme.colorScheme.primaryContainer,
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            // Timeline node + vertical connector
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.width(20.dp).fillMaxHeight()
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 4.dp)
+                                        .size(18.dp)
+                                        .background(containerColor, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .background(dotColor, CircleShape)
+                                    )
+                                }
+                                if (!isLast) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(1.dp)
+                                            .weight(1f)
+                                            .padding(top = 8.dp)
+                                            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
+                                    )
+                                }
+                            }
+
+                            // Punch content + bottom divider
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(bottom = if (isLast) 8.dp else 20.dp)
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(16.dp),
+                                        .padding(bottom = if (isLast) 0.dp else 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        modifier = Modifier.weight(1f)
+                                    Column(
+                                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(38.dp)
-                                                .background(badgeColor.copy(alpha = 0.14f), CircleShape),
-                                            contentAlignment = Alignment.Center
+                                        Text(
+                                            text = entry.venue,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
                                             Icon(
-                                                Lucide.Fingerprint,
+                                                Lucide.Clock,
                                                 contentDescription = null,
-                                                tint = badgeColor,
-                                                modifier = Modifier.size(18.dp)
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = formatPunchTime12Hr(entry.punchTime),
+                                                fontSize = 14.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        Column {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Icon(
-                                                    Lucide.MapPin,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(13.dp)
-                                                )
-                                                Text(
-                                                    entry.venue,
-                                                    fontSize = 14.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-                                            }
-                                            Spacer(Modifier.height(3.dp))
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Icon(
-                                                    Lucide.Clock,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(13.dp)
-                                                )
-                                                Text(
-                                                    "${entry.punchDate} · ${entry.punchTime}",
-                                                    fontSize = 12.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                        }
                                     }
-                                    Surface(color = badgeColor.copy(alpha = 0.14f), shape = RoundedCornerShape(8.dp)) {
+
+                                    Surface(
+                                        color = containerColor,
+                                        shape = CircleShape
+                                    ) {
                                         Text(
                                             text = when {
                                                 isIn -> "IN"
                                                 isOut -> "OUT"
                                                 else -> "#${entry.slNo}"
                                             },
-                                            color = badgeColor,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Black,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            color = contentColor,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                                         )
                                     }
+                                }
+                                if (!isLast) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
                                 }
                             }
                         }
