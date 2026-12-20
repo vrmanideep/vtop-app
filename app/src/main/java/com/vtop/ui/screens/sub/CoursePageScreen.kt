@@ -1,6 +1,12 @@
+@file:Suppress("SpellCheckingInspection")
+
 package com.vtop.ui.screens.sub
 
 import android.content.Intent
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
+import android.text.format.DateUtils
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -11,10 +17,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.verticalScroll
@@ -22,12 +30,21 @@ import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.pullrefresh.PullRefreshIndicator
 import androidx.compose.material.pullrefresh.pullRefresh
 import androidx.compose.material.pullrefresh.rememberPullRefreshState
@@ -36,6 +53,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -43,6 +63,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -51,6 +72,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.composables.icons.lucide.ArrowDownToLine
 import com.composables.icons.lucide.ExternalLink
 import com.composables.icons.lucide.Lucide
@@ -59,20 +83,15 @@ import com.vtop.models.*
 import com.vtop.network.VtopClient
 import com.vtop.ui.components.InlineSemesterPicker
 import com.vtop.utils.CourseFileManager
+import com.vtop.utils.DownloadedFileRecord
 import com.vtop.utils.NotificationHelper
+import com.vtop.utils.SavedCourseFileItem
 import com.vtop.utils.Vault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import android.text.format.DateUtils
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.FolderOpen
-import com.vtop.utils.SavedCourseFileItem
-import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.ViewAgenda
+import java.util.Locale
 
 private enum class CoursePageStep { COURSES, SECTIONS, DETAIL }
 
@@ -100,10 +119,12 @@ fun CoursePageScreen(
     }
 
     var groupedCourses by remember { mutableStateOf<List<GroupedCourseOption>>(emptyList()) }
+    var courseFilter by remember { mutableStateOf("All") }
     var sections by remember { mutableStateOf<List<CourseSection>>(emptyList()) }
     var activeTargetClassId by remember { mutableStateOf("") }
     var activeDetailErpId by remember { mutableStateOf("") }
     var courseDetail by remember { mutableStateOf<CourseDetailData?>(null) }
+    var lectureFilter by remember { mutableStateOf("All") }
 
     // Direct lookup inputs
     var directClassId by remember { mutableStateOf("") }
@@ -114,6 +135,7 @@ fun CoursePageScreen(
     var downloadingKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var refreshDownloadTick by remember { mutableIntStateOf(0) }
     var sectionSearchQuery by remember { mutableStateOf("") }
+    var slotFilter by remember { mutableStateOf("All Slots") }
     var downloadedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     val isDevOptionsEnabled = remember { CourseFileManager.isDevOptionsEnabled(context) }
     var showSettingsSheet by remember { mutableStateOf(false) }
@@ -171,6 +193,8 @@ fun CoursePageScreen(
             val parsed = html?.let { CoursePageParser.parseSlotSections(it) } ?: emptyList()
             if (parsed.isNotEmpty()) {
                 sections = parsed
+                slotFilter = "All Slots"
+                sectionSearchQuery = ""
                 step = CoursePageStep.SECTIONS
             } else {
                 Toast.makeText(context, "No faculty/sections found for $classId", Toast.LENGTH_SHORT).show()
@@ -196,6 +220,7 @@ fun CoursePageScreen(
             if (parsed != null) {
                 activeDetailErpId = cleanErpId
                 courseDetail = parsed
+                lectureFilter = "All"
                 refreshDownloadTick++
                 step = CoursePageStep.DETAIL
             } else {
@@ -365,7 +390,7 @@ fun CoursePageScreen(
                 if (uri != null) {
                     CourseFileManager.recordDownloadedFile(
                         context,
-                        com.vtop.utils.DownloadedFileRecord(
+                        DownloadedFileRecord(
                             key = key,
                             courseCode = detail.courseCode,
                             courseTitle = detail.courseTitle,
@@ -487,6 +512,8 @@ fun CoursePageScreen(
         )
     }
 
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -496,33 +523,44 @@ fun CoursePageScreen(
                 detectTapGestures(onTap = { focusManager.clearFocus() })
             }
     ) {
-        // Top Header
+        // Top Header (matches Stitch TopAppBar)
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = {
-                focusManager.clearFocus()
-                when (step) {
-                    CoursePageStep.DETAIL -> step = if (sections.isNotEmpty()) CoursePageStep.SECTIONS else CoursePageStep.COURSES
-                    CoursePageStep.SECTIONS -> step = CoursePageStep.COURSES
-                    CoursePageStep.COURSES -> onBack()
+            IconButton(
+                onClick = {
+                    focusManager.clearFocus()
+                    when (step) {
+                        CoursePageStep.DETAIL -> step = if (sections.isNotEmpty()) CoursePageStep.SECTIONS else CoursePageStep.COURSES
+                        CoursePageStep.SECTIONS -> step = CoursePageStep.COURSES
+                        CoursePageStep.COURSES -> onBack()
+                    }
                 }
-            }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onBackground)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             Spacer(Modifier.width(4.dp))
             Text(
                 text = when (step) {
                     CoursePageStep.COURSES -> "Course Page"
-                    CoursePageStep.SECTIONS -> sections.firstOrNull()?.courseCode ?: "Select Faculty"
-                    CoursePageStep.DETAIL -> courseDetail?.courseCode ?: "Course Details"
+                    CoursePageStep.SECTIONS -> "Sections & Faculty"
+                    CoursePageStep.DETAIL -> "Course Detail"
                 },
                 fontSize = 22.sp,
-                fontWeight = FontWeight.Black,
-                color = MaterialTheme.colorScheme.onBackground
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
-            Spacer(Modifier.weight(1f))
             IconButton(onClick = {
                 focusManager.clearFocus()
                 showSavedFilesSheet = true
@@ -530,14 +568,18 @@ fun CoursePageScreen(
                 Icon(
                     imageVector = Icons.Default.Folder,
                     contentDescription = "Saved Files",
-                    tint = MaterialTheme.colorScheme.onBackground
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             IconButton(onClick = {
                 focusManager.clearFocus()
                 showSettingsSheet = true
             }) {
-                Icon(Icons.Default.Settings, contentDescription = "Course Page Settings", tint = MaterialTheme.colorScheme.onBackground)
+                Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = "Course Page Settings",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
@@ -564,13 +606,25 @@ fun CoursePageScreen(
                         Text(errorMsg!!, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
                     }
                 }
+
+                // ==================== STEP 1: COURSES LIST ====================
                 step == CoursePageStep.COURSES -> {
+                    val filterOptions = listOf("All", "Theory", "Lab", "Project")
+                    val visibleCourses = remember(groupedCourses, courseFilter) {
+                        if (courseFilter == "All") groupedCourses
+                        else groupedCourses.filter { group ->
+                            group.types.any {
+                                formatCourseTypeLabel(it.courseType).equals(courseFilter, ignoreCase = true)
+                            }
+                        }
+                    }
+
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // Reusable Inline Semester Picker
+                        // Pinned Inline Semester Picker
                         item(key = "sem_picker") {
                             InlineSemesterPicker(
                                 selectedSemId = selectedSem.id,
@@ -586,13 +640,50 @@ fun CoursePageScreen(
                             )
                         }
 
+                        // Count + Filter Chips
+                        if (groupedCourses.isNotEmpty()) {
+                            item(key = "course_filters") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "${visibleCourses.size} ${if (visibleCourses.size == 1) "Course" else "Courses"}",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 4.dp)
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(filterOptions) { option ->
+                                            val isSelected = courseFilter == option
+                                            Surface(
+                                                onClick = { courseFilter = option },
+                                                shape = CircleShape,
+                                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                                                else cardSurfaceColor(isDark),
+                                                border = if (isSelected) null
+                                                else BorderStroke(1.dp, hairlineBorderColor(isDark))
+                                            ) {
+                                                Text(
+                                                    text = option,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // Empty courses fallback with Retry
-                        if (groupedCourses.isEmpty()) {
+                        if (visibleCourses.isEmpty()) {
                             item(key = "empty_courses") {
                                 Card(
-                                    colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+                                    colors = CardDefaults.cardColors(containerColor = cardSurfaceColor(isDark)),
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, hairlineBorderColor(isDark)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -601,46 +692,80 @@ fun CoursePageScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = errorMsg ?: "No courses loaded for this semester.",
+                                            text = if (groupedCourses.isEmpty()) errorMsg ?: "No courses loaded for this semester."
+                                            else "No $courseFilter courses in this semester.",
                                             fontSize = 13.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        TextButton(onClick = { loadCoursesForSem(selectedSem.id) }) {
-                                            Text("Retry", fontWeight = FontWeight.Bold)
+                                        if (groupedCourses.isEmpty()) {
+                                            TextButton(onClick = { loadCoursesForSem(selectedSem.id) }) {
+                                                Text("Retry", fontWeight = FontWeight.Bold)
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
 
-                        // Grouped Course Cards
-                        items(groupedCourses, key = { it.courseCode }) { group ->
+                        // Grouped Course Cards (16dp radius, clean monospace course code, pill chips)
+                        items(visibleCourses, key = { it.courseCode }) { group ->
                             Card(
-                                colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+                                colors = CardDefaults.cardColors(containerColor = cardSurfaceColor(isDark)),
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, hairlineBorderColor(isDark)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Column {
-                                        Text(group.courseCode, fontSize = 12.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.primary)
-                                        Text(group.courseTitle, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = group.courseCode.uppercase(Locale.ENGLISH),
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.SemiBold,
+                                            letterSpacing = 0.8.sp,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = group.courseTitle,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            lineHeight = 22.sp
+                                        )
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
                                         group.types.forEach { opt ->
-                                            AssistChip(
+                                            Surface(
                                                 onClick = { loadSections(selectedSem.id, opt.classId) },
-                                                label = { Text(formatCourseTypeLabel(opt.courseType), fontWeight = FontWeight.Bold, fontSize = 12.sp) },
-                                                trailingIcon = {
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.10f)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = formatCourseTypeLabel(opt.courseType),
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 12.sp,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
                                                     Icon(
                                                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                                         contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
                                                         modifier = Modifier.size(16.dp)
                                                     )
                                                 }
-                                            )
+                                            }
                                         }
                                     }
                                 }
@@ -652,13 +777,9 @@ fun CoursePageScreen(
                             item(key = "direct_class_lookup") {
                                 OrDivider()
                                 Card(
-                                    colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
-                                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
-                                    ),
+                                    colors = CardDefaults.cardColors(containerColor = cardSurfaceColor(isDark)),
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, hairlineBorderColor(isDark)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(
@@ -677,25 +798,19 @@ fun CoursePageScreen(
                                             label = { Text("Class ID (e.g. AP2026272000416)") },
                                             singleLine = true,
                                             modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(10.dp)
+                                            shape = RoundedCornerShape(12.dp)
                                         )
                                         Button(
                                             onClick = {
-                                                val semId = CoursePageParser.extractSemIdFromClassId(
-                                                    directClassId
-                                                )
+                                                val semId = CoursePageParser.extractSemIdFromClassId(directClassId)
                                                 if (semId == null) {
-                                                    Toast.makeText(
-                                                        context,
-                                                        "Invalid Class ID",
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
+                                                    Toast.makeText(context, "Invalid Class ID", Toast.LENGTH_SHORT).show()
                                                 } else {
                                                     loadSections(semId, directClassId)
                                                 }
                                             },
                                             modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(10.dp)
+                                            shape = RoundedCornerShape(12.dp)
                                         ) { Text("Fetch Faculty List", fontWeight = FontWeight.Bold) }
                                     }
                                 }
@@ -705,13 +820,9 @@ fun CoursePageScreen(
                             item(key = "direct_detail_lookup") {
                                 OrDivider()
                                 Card(
-                                    colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
-                                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
-                                    ),
+                                    colors = CardDefaults.cardColors(containerColor = cardSurfaceColor(isDark)),
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, hairlineBorderColor(isDark)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(
@@ -730,7 +841,7 @@ fun CoursePageScreen(
                                             label = { Text("Class ID") },
                                             singleLine = true,
                                             modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(10.dp)
+                                            shape = RoundedCornerShape(12.dp)
                                         )
                                         OutlinedTextField(
                                             value = directFacultyId,
@@ -738,57 +849,64 @@ fun CoursePageScreen(
                                             label = { Text("Faculty ID / ERP ID (e.g. 70640)") },
                                             singleLine = true,
                                             modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(10.dp)
+                                            shape = RoundedCornerShape(12.dp)
                                         )
                                         Button(
                                             onClick = {
-                                                val semId = CoursePageParser.extractSemIdFromClassId(
-                                                    directClassId2
-                                                )
+                                                val semId = CoursePageParser.extractSemIdFromClassId(directClassId2)
                                                 if (semId == null || directFacultyId.isBlank()) {
-                                                    Toast.makeText(
-                                                        context,
-                                                        "Enter valid Class ID and Faculty ID",
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
+                                                    Toast.makeText(context, "Enter valid Class ID and Faculty ID", Toast.LENGTH_SHORT).show()
                                                 } else {
                                                     sections = emptyList()
                                                     loadDetail(semId, directFacultyId, directClassId2)
                                                 }
                                             },
                                             modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(10.dp)
+                                            shape = RoundedCornerShape(12.dp)
                                         ) { Text("Open Course Page", fontWeight = FontWeight.Bold) }
                                     }
                                 }
                                 Spacer(Modifier.height(32.dp))
                             }
                         }
+
+                        item(key = "courses_bottom_spacer") { Spacer(Modifier.height(24.dp)) }
                     }
                 }
 
+                // ==================== STEP 2: SECTIONS & FACULTY PICKER ====================
                 step == CoursePageStep.SECTIONS -> {
-                    val filteredSections = remember(sections, sectionSearchQuery) {
-                        val q = sectionSearchQuery.trim()
-                        if (q.isEmpty()) sections
-                        else sections.filter {
-                            it.facultyName.contains(q, ignoreCase = true) ||
-                                    it.slot.contains(q, ignoreCase = true) ||
-                                    it.erpId.contains(q, ignoreCase = true)
-                        }
-                    }
-                    val groupedBySlot = remember(filteredSections) { filteredSections.groupBy { it.slot } }
                     val userSlot = remember(sections, userClassIds, activeTargetClassId) {
                         sections.firstOrNull { it.classId == activeTargetClassId || userClassIds.contains(it.classId) }?.slot
                     }
+                    val totalSlots = remember(sections) { sections.map { it.slot }.distinct().size }
+                    val courseTitleHeader = remember(sections) {
+                        sections.firstOrNull()?.courseCode.orEmpty()
+                    }
+
+                    val filteredSections = remember(sections, sectionSearchQuery, slotFilter, userSlot) {
+                        val q = sectionSearchQuery.trim()
+                        sections.filter { sec ->
+                            val matchesSearch = q.isEmpty() ||
+                                    sec.facultyName.contains(q, ignoreCase = true) ||
+                                    sec.slot.contains(q, ignoreCase = true) ||
+                                    sec.erpId.contains(q, ignoreCase = true)
+                            val matchesSlotFilter = when (slotFilter) {
+                                "Enrolled" -> sec.slot == userSlot || sec.classId == activeTargetClassId || userClassIds.contains(sec.classId)
+                                else -> true
+                            }
+                            matchesSearch && matchesSlotFilter
+                        }
+                    }
+                    val groupedBySlot = remember(filteredSections) { filteredSections.groupBy { it.slot } }
                     val expandedSlots = remember(userSlot) {
                         mutableStateMapOf<String, Boolean>().apply { if (userSlot != null) put(userSlot, true) }
                     }
-                    val isSearching = sectionSearchQuery.isNotBlank()
+                    val isSearching = sectionSearchQuery.isNotBlank() || slotFilter == "Enrolled"
 
                     val sectionsListState = rememberLazyListState()
                     LaunchedEffect(userSlot, groupedBySlot) {
-                        if (userSlot != null && sectionSearchQuery.isBlank()) {
+                        if (userSlot != null && sectionSearchQuery.isBlank() && slotFilter == "All Slots") {
                             val targetIndex = groupedBySlot.keys.indexOf(userSlot)
                             if (targetIndex >= 0) {
                                 sectionsListState.animateScrollToItem(targetIndex)
@@ -796,43 +914,139 @@ fun CoursePageScreen(
                         }
                     }
 
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        OutlinedTextField(
-                            value = sectionSearchQuery,
-                            onValueChange = { sectionSearchQuery = it },
-                            placeholder = { Text("Enter Faculty Name, Slot...") },
-                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                            trailingIcon = {
-                                if (isSearching) {
-                                    IconButton(onClick = { sectionSearchQuery = "" }) {
-                                        Icon(Icons.Default.Close, contentDescription = "Clear")
+                    LazyColumn(
+                        state = sectionsListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // Course Context Header
+                        item(key = "sections_context") {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (courseTitleHeader.isNotBlank()) {
+                                        Text(
+                                            text = courseTitleHeader,
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    val firstCourseType = sections.firstOrNull()?.courseType
+                                    if (!firstCourseType.isNullOrBlank()) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                            border = BorderStroke(1.dp, hairlineBorderColor(isDark))
+                                        ) {
+                                            Text(
+                                                text = formatCourseTypeLabel(firstCourseType),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                            )
+                                        }
                                     }
                                 }
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 6.dp)
-                        )
+                                Text(
+                                    text = "$totalSlots ${if (totalSlots == 1) "Slot" else "Slots"} · ${sections.size} Faculty",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
 
-                        LazyColumn(
-                            state = sectionsListState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
+                        // Pinned Search + Filter Pills
+                        item(key = "sections_search") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = sectionSearchQuery,
+                                    onValueChange = { sectionSearchQuery = it },
+                                    placeholder = { Text("Search faculty name or slot", fontSize = 14.sp) },
+                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                    trailingIcon = {
+                                        if (sectionSearchQuery.isNotBlank()) {
+                                            IconButton(onClick = { sectionSearchQuery = "" }) {
+                                                Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = cardSurfaceColor(isDark),
+                                        unfocusedContainerColor = cardSurfaceColor(isDark),
+                                        unfocusedBorderColor = hairlineBorderColor(isDark)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf("All Slots", "Enrolled").forEach { option ->
+                                        val isSelected = slotFilter == option
+                                        Surface(
+                                            onClick = { slotFilter = option },
+                                            shape = CircleShape,
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                            else cardSurfaceColor(isDark),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                                else hairlineBorderColor(isDark)
+                                            )
+                                        ) {
+                                            Text(
+                                                text = option,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isSelected) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (groupedBySlot.isEmpty()) {
+                            item(key = "sections_empty") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 48.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Search,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                        modifier = Modifier.size(36.dp)
+                                    )
+                                    Text(
+                                        text = "No matching faculty or slots found.",
+                                        fontSize = 14.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        } else {
                             groupedBySlot.forEach { (slot, slotSections) ->
+                                val isEnrolledSlot = slot == userSlot
                                 val isExpanded = isSearching || expandedSlots[slot] == true
                                 item(key = "slot_$slot") {
                                     Card(
-                                        colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
-                                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                                        colors = CardDefaults.cardColors(containerColor = cardSurfaceColor(isDark)),
                                         shape = RoundedCornerShape(14.dp),
                                         border = BorderStroke(
                                             1.dp,
-                                            if (slot == userSlot) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+                                            if (isEnrolledSlot) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                            else hairlineBorderColor(isDark)
                                         ),
                                         modifier = Modifier.fillMaxWidth().animateContentSize()
                                     ) {
@@ -848,45 +1062,118 @@ fun CoursePageScreen(
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    Text(slot, fontSize = 15.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
-                                                    Text("(${slotSections.size})", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = slot,
+                                                        fontSize = 16.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = if (isEnrolledSlot) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                                    ) {
+                                                        Text(
+                                                            text = "(${slotSections.size})",
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = if (isEnrolledSlot) MaterialTheme.colorScheme.primary
+                                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                        )
+                                                    }
                                                 }
                                                 Icon(
-                                                    if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                                    imageVector = Icons.Default.ExpandMore,
                                                     contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.rotate(if (isExpanded) 180f else 0f)
                                                 )
                                             }
 
                                             if (isExpanded) {
-                                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                                                HorizontalDivider(color = hairlineBorderColor(isDark))
                                                 slotSections.forEachIndexed { idx, sec ->
                                                     val isUserFaculty = sec.classId == activeTargetClassId || userClassIds.contains(sec.classId)
                                                     val semId = CoursePageParser.extractSemIdFromClassId(sec.classId) ?: selectedSem.id
+                                                    val initials = remember(sec.facultyName) { facultyInitials(sec.facultyName) }
+
                                                     Row(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
                                                             .background(
-                                                                if (isUserFaculty) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                                                else cardContainerColor()
+                                                                if (isUserFaculty) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                                                                else Color.Transparent
                                                             )
                                                             .clickable { loadDetail(semId, sec.erpId, sec.classId) }
-                                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                                        verticalAlignment = Alignment.CenterVertically
+                                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                                                     ) {
-                                                        Column(modifier = Modifier.weight(1f)) {
+                                                        // Initials Avatar
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(36.dp)
+                                                                .background(
+                                                                    if (isUserFaculty) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                                                    CircleShape
+                                                                ),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
                                                             Text(
-                                                                sec.facultyName,
-                                                                fontSize = 14.sp,
-                                                                fontWeight = if (isUserFaculty) FontWeight.Black else FontWeight.SemiBold,
-                                                                color = if (isUserFaculty) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                                text = initials,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = if (isUserFaculty) MaterialTheme.colorScheme.primary
+                                                                else MaterialTheme.colorScheme.onSurfaceVariant
                                                             )
-                                                            Text("${sec.erpId} · ${sec.classId}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                         }
+
+                                                        Column(
+                                                            modifier = Modifier.weight(1f),
+                                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                        ) {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = sec.facultyName,
+                                                                    fontSize = 15.sp,
+                                                                    fontWeight = if (isUserFaculty) FontWeight.SemiBold else FontWeight.Medium,
+                                                                    color = if (isUserFaculty) MaterialTheme.colorScheme.primary
+                                                                    else MaterialTheme.colorScheme.onSurface,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                    modifier = Modifier.weight(1f, fill = false)
+                                                                )
+                                                            }
+                                                            if (isDevOptionsEnabled) {
+                                                                Text(
+                                                                    text = "${sec.erpId} · ${sec.classId}",
+                                                                    fontSize = 12.sp,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
+                                                        }
+
+                                                        Icon(
+                                                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                            contentDescription = null,
+                                                            tint = if (isUserFaculty) MaterialTheme.colorScheme.primary
+                                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
                                                     }
                                                     if (idx < slotSections.lastIndex) {
-                                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
+                                                        HorizontalDivider(color = hairlineBorderColor(isDark))
                                                     }
                                                 }
                                             }
@@ -895,76 +1182,167 @@ fun CoursePageScreen(
                                 }
                             }
                         }
+
+                        item(key = "sections_bottom_spacer") { Spacer(Modifier.height(24.dp)) }
                     }
                 }
 
+                // ==================== STEP 3: COURSE DETAIL & LECTURES ====================
                 step == CoursePageStep.DETAIL -> {
                     val detail = courseDetail
                     if (detail != null) {
-                        val lecturesWithMats = remember(detail) {
+                        val allLectures = remember(detail) {
                             detail.lectures.filter { it.materials.isNotEmpty() || it.topic.isNotBlank() }
+                        }
+                        val savedLecturesCount = remember(allLectures, downloadedKeys) {
+                            allLectures.count { lec ->
+                                lec.materials.any { !it.isWebLink && downloadedKeys.contains(it.relativePath.ifBlank { it.label }) }
+                            }
+                        }
+                        val filteredLectures = remember(allLectures, lectureFilter, downloadedKeys) {
+                            when (lectureFilter) {
+                                "Saved" -> allLectures.filter { lec ->
+                                    lec.materials.any { !it.isWebLink && downloadedKeys.contains(it.relativePath.ifBlank { it.label }) }
+                                }
+                                "With Files" -> allLectures.filter { it.materials.isNotEmpty() }
+                                else -> allLectures
+                            }
                         }
 
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            // Metadata Card
+                            // Hero Metadata Card (with subtle primary gradient)
                             item(key = "meta_card") {
-                                Card(
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                                    ),
-                                    elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-                                    modifier = Modifier.fillMaxWidth()
+                                val heroGradient = Brush.linearGradient(
+                                    colors = listOf(
+                                        MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.12f),
+                                        cardSurfaceColor(isDark)
+                                    )
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(heroGradient)
                                 ) {
-                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text(detail.courseTitle, fontSize = 16.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
-                                        Text("${detail.courseType} · ${detail.slot}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                                        Text(detail.facultyName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Spacer(Modifier.height(8.dp))
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    Surface(
+                                        color = Color.Transparent,
+                                        shape = RoundedCornerShape(16.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(20.dp),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp)
                                         ) {
-                                            detail.syllabusPath?.let { path ->
-                                                MaterialActionChip(
-                                                    item = CourseMaterialItem("Syllabus", path, "Syllabus.pdf"),
-                                                    downloadingKeys = downloadingKeys,
-                                                    downloadedKeys = downloadedKeys,
-                                                    onClick = { handleMaterialClick(detail, it, isSyllabus = true) }
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                                                ) {
+                                                    Text(
+                                                        text = "${detail.courseType} · ${detail.slot}",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = detail.courseTitle,
+                                                    fontSize = 24.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    lineHeight = 30.sp,
+                                                    color = MaterialTheme.colorScheme.onSurface
                                                 )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(28.dp)
+                                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f), CircleShape),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = facultyInitials(detail.facultyName),
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = detail.facultyName,
+                                                        fontSize = 14.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
-                                            MaterialActionChip(
-                                                item = CourseMaterialItem("Course Plan", "course_plan_${detail.classId}", "CoursePlan.xlsx", isCoursePlan = true),
-                                                downloadingKeys = downloadingKeys,
-                                                downloadedKeys = downloadedKeys,
-                                                onClick = { handleMaterialClick(detail, it) }
-                                            )
-                                            detail.allMaterialsPath?.let { path ->
-                                                MaterialActionChip(
-                                                    item = CourseMaterialItem("Download All", path, "${detail.courseCode}_AllMaterials.zip", isZip = true),
-                                                    downloadingKeys = downloadingKeys,
-                                                    downloadedKeys = downloadedKeys,
-                                                    onClick = { handleMaterialClick(detail, it) }
-                                                )
+
+                                            // Action Pills
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    detail.syllabusPath?.let { path ->
+                                                        MaterialActionChip(
+                                                            item = CourseMaterialItem("Syllabus", path, "Syllabus.pdf"),
+                                                            downloadingKeys = downloadingKeys,
+                                                            downloadedKeys = downloadedKeys,
+                                                            isPrimary = false,
+                                                            onClick = { handleMaterialClick(detail, it, isSyllabus = true) }
+                                                        )
+                                                    }
+                                                    MaterialActionChip(
+                                                        item = CourseMaterialItem("Course Plan", "course_plan_${detail.classId}", "CoursePlan.xlsx", isCoursePlan = true),
+                                                        downloadingKeys = downloadingKeys,
+                                                        downloadedKeys = downloadedKeys,
+                                                        isPrimary = false,
+                                                        onClick = { handleMaterialClick(detail, it) }
+                                                    )
+                                                }
+                                                detail.allMaterialsPath?.let { path ->
+                                                    MaterialActionChip(
+                                                        item = CourseMaterialItem("Download All", path, "${detail.courseCode}_AllMaterials.zip", isZip = true),
+                                                        downloadingKeys = downloadingKeys,
+                                                        downloadedKeys = downloadedKeys,
+                                                        isPrimary = true,
+                                                        onClick = { handleMaterialClick(detail, it) }
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
 
-                            // General Materials
+                            // General Materials Section
                             if (detail.generalMaterials.isNotEmpty()) {
                                 item(key = "gen_header") {
-                                    Text("GENERAL MATERIALS", fontSize = 11.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
+                                    Text(
+                                        text = "GENERAL MATERIALS",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.8.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 4.dp)
+                                    )
                                 }
                                 itemsIndexed(detail.generalMaterials, key = { index, mat -> "gen_${index}_${mat.label}" }) { index, mat ->
                                     MaterialRowCard(
                                         item = mat,
+                                        isDark = isDark,
                                         downloadingKeys = downloadingKeys,
                                         downloadedKeys = downloadedKeys,
                                         onClick = {
@@ -980,11 +1358,11 @@ fun CoursePageScreen(
                                 }
                             }
 
-                            // Lectures with Materials / Empty State
-                            if (lecturesWithMats.isEmpty()) {
+                            // Lectures Section
+                            if (allLectures.isEmpty()) {
                                 item(key = "lec_empty") {
                                     val vtopLinkText = buildAnnotatedString {
-                                        append("The faculty did not update the course page. If you think this is a bug, you can verify with the ")
+                                        append("The faculty did not update the course page. If you think this is a bug, you can verify with ")
                                         pushStringAnnotation(tag = "URL", annotation = "https://vtop.vitap.ac.in")
                                         withStyle(
                                             SpanStyle(
@@ -999,10 +1377,9 @@ fun CoursePageScreen(
                                         append(".")
                                     }
                                     Card(
-                                        colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
-                                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                                        colors = CardDefaults.cardColors(containerColor = cardSurfaceColor(isDark)),
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, hairlineBorderColor(isDark)),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         @Suppress("DEPRECATION")
@@ -1011,7 +1388,7 @@ fun CoursePageScreen(
                                             style = TextStyle(
                                                 fontSize = 13.sp,
                                                 fontStyle = FontStyle.Italic,
-                                                color = MaterialTheme.colorScheme.error,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 lineHeight = 19.sp
                                             ),
                                             modifier = Modifier.padding(16.dp),
@@ -1030,108 +1407,186 @@ fun CoursePageScreen(
                                 }
                             } else {
                                 item(key = "lec_header") {
-                                    Text("LECTURES", fontSize = 11.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "LECTURES",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                letterSpacing = 0.8.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = "${allLectures.size} Lectures · $savedLecturesCount Saved",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            listOf("All", "Saved", "With Files").forEach { option ->
+                                                val isSelected = lectureFilter == option
+                                                Surface(
+                                                    onClick = { lectureFilter = option },
+                                                    shape = CircleShape,
+                                                    color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                                                    else cardSurfaceColor(isDark),
+                                                    border = BorderStroke(
+                                                        1.dp,
+                                                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                                        else hairlineBorderColor(isDark)
+                                                    )
+                                                ) {
+                                                    Text(
+                                                        text = option,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = if (isSelected) MaterialTheme.colorScheme.primary
+                                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                                itemsIndexed(lecturesWithMats, key = { index, lec -> "lec_${index}_${lec.slNo}" }) { _, lec ->
-                                    val hasMaterials = lec.materials.isNotEmpty()
-                                    Card(
-                                        colors = CardDefaults.cardColors(
-                                            containerColor = if (hasMaterials) {
-                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f)
-                                            } else {
-                                                cardContainerColor()
-                                            }
-                                        ),
-                                        elevation = CardDefaults.cardElevation(defaultElevation = if (hasMaterials) 3.dp else 2.dp),
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (hasMaterials) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
-                                        ),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                                Text("#${lec.slNo} · ${lec.date} (${lec.day})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                            }
-                                            if (lec.topic.isNotBlank()) {
-                                                Text(lec.topic, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
-                                            } else {
-                                                Text(
-                                                    text = "! No Description Provided by the faculty",
-                                                    fontSize = 12.sp,
-                                                    fontStyle = FontStyle.Italic,
-                                                    color = MaterialTheme.colorScheme.error
-                                                )
-                                            }
-                                            if (lec.materials.isNotEmpty()) {
-                                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
-                                                lec.materials.forEachIndexed { idx, mat ->
-                                                    val matKey = mat.relativePath.ifBlank { mat.label }
-                                                    val isDownloading = downloadingKeys.contains(matKey)
-                                                    val isDownloaded = !mat.isWebLink && downloadedKeys.contains(matKey)
 
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .clip(RoundedCornerShape(8.dp))
-                                                            .clickable {
-                                                                handleMaterialClick(
-                                                                    detail = detail,
-                                                                    item = mat,
-                                                                    slNo = lec.slNo,
-                                                                    date = lec.date,
-                                                                    topic = lec.topic,
-                                                                    isLecture = true
-                                                                )
-                                                            }
-                                                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Column(modifier = Modifier.weight(1f)) {
-                                                            Text(
-                                                                text = mat.label,
-                                                                fontSize = 13.sp,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                color = MaterialTheme.colorScheme.primary
+                                if (filteredLectures.isEmpty()) {
+                                    item(key = "lec_filter_empty") {
+                                        Text(
+                                            text = "No lectures match \"$lectureFilter\".",
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(vertical = 24.dp, horizontal = 4.dp)
+                                        )
+                                    }
+                                } else {
+                                    itemsIndexed(filteredLectures, key = { index, lec -> "lec_${index}_${lec.slNo}" }) { _, lec ->
+                                        Card(
+                                            colors = CardDefaults.cardColors(containerColor = cardSurfaceColor(isDark)),
+                                            shape = RoundedCornerShape(14.dp),
+                                            border = BorderStroke(1.dp, hairlineBorderColor(isDark)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column {
+                                                Column(
+                                                    modifier = Modifier.padding(16.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "#${lec.slNo} · ${lec.date} (${lec.day})",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    if (lec.topic.isNotBlank()) {
+                                                        Text(
+                                                            text = lec.topic,
+                                                            fontSize = 15.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            text = "No topic description provided",
+                                                            fontSize = 13.sp,
+                                                            fontStyle = FontStyle.Italic,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                                        )
+                                                    }
+                                                }
+                                                if (lec.materials.isNotEmpty()) {
+                                                    HorizontalDivider(color = hairlineBorderColor(isDark))
+                                                    lec.materials.forEachIndexed { idx, mat ->
+                                                        val matKey = mat.relativePath.ifBlank { mat.label }
+                                                        val isDownloading = downloadingKeys.contains(matKey)
+                                                        val isDownloaded = !mat.isWebLink && downloadedKeys.contains(matKey)
+
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .clickable {
+                                                                    handleMaterialClick(
+                                                                        detail = detail,
+                                                                        item = mat,
+                                                                        slNo = lec.slNo,
+                                                                        date = lec.date,
+                                                                        topic = lec.topic,
+                                                                        isLecture = true
+                                                                    )
+                                                                }
+                                                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = if (mat.isWebLink) Lucide.ExternalLink else Icons.Default.Description,
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                modifier = Modifier.size(19.dp)
                                                             )
-                                                            if (mat.isWebLink) {
+                                                            Column(modifier = Modifier.weight(1f)) {
                                                                 Text(
-                                                                    text = mat.relativePath,
-                                                                    fontSize = 11.sp,
-                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    text = mat.label,
+                                                                    fontSize = 14.sp,
+                                                                    fontWeight = FontWeight.Medium,
+                                                                    color = MaterialTheme.colorScheme.onSurface,
                                                                     maxLines = 1,
                                                                     overflow = TextOverflow.Ellipsis
                                                                 )
+                                                                if (mat.isWebLink) {
+                                                                    Text(
+                                                                        text = mat.relativePath,
+                                                                        fontSize = 12.sp,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis
+                                                                    )
+                                                                } else if (mat.fileNameHint.isNotBlank() && mat.fileNameHint != mat.label) {
+                                                                    Text(
+                                                                        text = mat.fileNameHint,
+                                                                        fontSize = 11.sp,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis
+                                                                    )
+                                                                }
+                                                            }
+                                                            when {
+                                                                mat.isWebLink -> Icon(
+                                                                    Lucide.ExternalLink,
+                                                                    contentDescription = "Open web link",
+                                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    modifier = Modifier.size(18.dp)
+                                                                )
+                                                                isDownloading -> CircularProgressIndicator(
+                                                                    modifier = Modifier.size(18.dp),
+                                                                    strokeWidth = 2.dp,
+                                                                    color = MaterialTheme.colorScheme.primary
+                                                                )
+                                                                isDownloaded -> Icon(
+                                                                    Icons.Default.CheckCircle,
+                                                                    contentDescription = "Downloaded",
+                                                                    tint = MaterialTheme.colorScheme.primary,
+                                                                    modifier = Modifier.size(20.dp)
+                                                                )
+                                                                else -> Icon(
+                                                                    Lucide.ArrowDownToLine,
+                                                                    contentDescription = "Download",
+                                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    modifier = Modifier.size(19.dp)
+                                                                )
                                                             }
                                                         }
-                                                        Spacer(Modifier.width(12.dp))
-                                                        when {
-                                                            mat.isWebLink -> Icon(
-                                                                Lucide.ExternalLink,
-                                                                contentDescription = "Open web link",
-                                                                tint = MaterialTheme.colorScheme.primary,
-                                                                modifier = Modifier.size(18.dp)
-                                                            )
-                                                            isDownloading -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                                            isDownloaded -> Icon(
-                                                                Icons.Default.CheckCircle,
-                                                                contentDescription = "Downloaded",
-                                                                tint = MaterialTheme.colorScheme.primary,
-                                                                modifier = Modifier.size(18.dp)
-                                                            )
-                                                            else -> Icon(
-                                                                Lucide.ArrowDownToLine,
-                                                                contentDescription = "Download",
-                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                modifier = Modifier.size(18.dp)
-                                                            )
+                                                        if (idx < lec.materials.lastIndex) {
+                                                            HorizontalDivider(color = hairlineBorderColor(isDark))
                                                         }
-                                                    }
-                                                    if (idx < lec.materials.lastIndex) {
-                                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
                                                     }
                                                 }
                                             }
@@ -1173,33 +1628,55 @@ private fun MaterialActionChip(
     item: CourseMaterialItem,
     downloadingKeys: Set<String>,
     downloadedKeys: Set<String>,
+    isPrimary: Boolean = false,
     onClick: (CourseMaterialItem) -> Unit
 ) {
     val key = item.relativePath.ifBlank { item.label }
     val isDownloading = downloadingKeys.contains(key)
     val isDownloaded = downloadedKeys.contains(key)
 
+    val containerColor = if (isPrimary) MaterialTheme.colorScheme.primary
+    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+    val contentColor = if (isPrimary) MaterialTheme.colorScheme.onPrimary
+    else MaterialTheme.colorScheme.onSurface
+    val iconTint = if (isPrimary) MaterialTheme.colorScheme.onPrimary
+    else MaterialTheme.colorScheme.primary
+
     Surface(
         onClick = { onClick(item) },
         shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.35f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+        color = containerColor,
+        border = if (isPrimary) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = if (isPrimary) 12.dp else 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             when {
-                isDownloading -> CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
-                isDownloaded -> Icon(Icons.Default.CheckCircle, contentDescription = "Downloaded", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-                else -> Icon(Lucide.ArrowDownToLine, contentDescription = "Download", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                isDownloading -> CircularProgressIndicator(
+                    modifier = Modifier.size(13.dp),
+                    strokeWidth = 2.dp,
+                    color = iconTint
+                )
+                isDownloaded -> Icon(
+                    Icons.Default.CheckCircle,
+                    contentDescription = "Downloaded",
+                    tint = iconTint,
+                    modifier = Modifier.size(15.dp)
+                )
+                else -> Icon(
+                    Lucide.ArrowDownToLine,
+                    contentDescription = "Download",
+                    tint = iconTint,
+                    modifier = Modifier.size(15.dp)
+                )
             }
             Text(
                 text = item.label,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 12.sp,
+                fontWeight = if (isPrimary) FontWeight.SemiBold else FontWeight.Medium,
+                color = contentColor,
                 maxLines = 1
             )
         }
@@ -1209,6 +1686,7 @@ private fun MaterialActionChip(
 @Composable
 private fun MaterialRowCard(
     item: CourseMaterialItem,
+    isDark: Boolean,
     downloadingKeys: Set<String>,
     downloadedKeys: Set<String>,
     onClick: () -> Unit
@@ -1218,30 +1696,55 @@ private fun MaterialRowCard(
     val isDownloaded = downloadedKeys.contains(key)
 
     Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f)
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+        colors = CardDefaults.cardColors(containerColor = cardSurfaceColor(isDark)),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, hairlineBorderColor(isDark)),
         modifier = Modifier.fillMaxWidth().clickable { onClick() }
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(item.label, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+            Icon(
+                imageVector = Icons.Default.Description,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = item.label,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 if (item.fileNameHint.isNotBlank() && item.fileNameHint != item.label) {
-                    Text(item.fileNameHint, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = item.fileNameHint,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
-            Spacer(Modifier.width(12.dp))
             when {
                 isDownloading -> CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                isDownloaded -> Icon(Icons.Default.CheckCircle, contentDescription = "Open", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                else -> Icon(Lucide.ArrowDownToLine, contentDescription = "Download", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                isDownloaded -> Icon(
+                    Icons.Default.CheckCircle,
+                    contentDescription = "Open",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                else -> Icon(
+                    Lucide.ArrowDownToLine,
+                    contentDescription = "Download",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }
@@ -1253,13 +1756,25 @@ private fun formatCourseTypeLabel(rawType: String): String = when (rawType.trim(
     else -> rawType.ifBlank { "Open" }
 }
 
-@Composable
-private fun cardContainerColor(): androidx.compose.ui.graphics.Color =
-    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) {
-        androidx.compose.ui.graphics.Color(0xFF18181B)
-    } else {
-        MaterialTheme.colorScheme.surface
+private fun facultyInitials(name: String): String {
+    val clean = name.substringAfter(" - ", name)
+        .replace(Regex("(?i)\\b(dr|prof|mr|mrs|ms)\\.?\\s*"), "")
+        .trim()
+    val parts = clean.split(Regex("\\s+")).filter { it.isNotBlank() }
+    return when {
+        parts.size >= 2 -> "${parts.first().first()}${parts.last().first()}".uppercase(Locale.ENGLISH)
+        parts.size == 1 -> parts.first().take(2).uppercase(Locale.ENGLISH)
+        else -> "FA"
     }
+}
+
+@Composable
+private fun cardSurfaceColor(isDark: Boolean): Color =
+    if (isDark) Color(0xFF1B1B1D) else MaterialTheme.colorScheme.surface
+
+@Composable
+private fun hairlineBorderColor(isDark: Boolean): Color =
+    if (isDark) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
 
 private enum class SavedFileSortOption(val label: String) {
     NAME_ASC("Name (A–Z)"),
@@ -1277,28 +1792,30 @@ private fun SavedFilesSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+
     var files by remember { mutableStateOf<List<SavedCourseFileItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf(initialCourseFilter.orEmpty()) }
-    var sortOption by remember { mutableStateOf(SavedFileSortOption.NAME_ASC) }
+    var sortOption by remember { mutableStateOf(SavedFileSortOption.LATEST) }
     var showSortMenu by remember { mutableStateOf(false) }
     var isDirectoryView by remember { mutableStateOf(false) }
     var currentDirPath by remember { mutableStateOf("") }
     var refreshTick by remember { mutableIntStateOf(0) }
     var hasAllFilesAccess by remember {
         mutableStateOf(
-            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
-                    android.os.Environment.isExternalStorageManager()
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+                    Environment.isExternalStorageManager()
         )
     }
 
     DisposableEffect(lifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                hasAllFilesAccess = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
-                        android.os.Environment.isExternalStorageManager()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasAllFilesAccess = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+                        Environment.isExternalStorageManager()
                 refreshTick++
             }
         }
@@ -1335,7 +1852,6 @@ private fun SavedFilesSheet(
         }
     }
 
-    // Directory structure entries for currentDirPath when isDirectoryView == true and searchQuery is empty
     val directoryEntries = remember(sortedAndFilteredFiles, isDirectoryView, currentDirPath, searchQuery) {
         if (!isDirectoryView || searchQuery.isNotBlank()) {
             emptyList<String>() to sortedAndFilteredFiles
@@ -1369,25 +1885,26 @@ private fun SavedFilesSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = if (isDark) Color(0xFF1B1B1D) else MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.78f)
+                .fillMaxHeight(0.84f)
                 .padding(horizontal = 20.dp)
         ) {
             // Header row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Saved Files",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Black,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     val totalSize = remember(files) {
@@ -1395,7 +1912,7 @@ private fun SavedFilesSheet(
                     }
                     Text(
                         text = "${files.size} ${if (files.size == 1) "file" else "files"} · $totalSize",
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -1404,53 +1921,76 @@ private fun SavedFilesSheet(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Toggle Flat List vs Directory Tree View
-                    OutlinedButton(
+                    Surface(
                         onClick = {
                             isDirectoryView = !isDirectoryView
                             currentDirPath = ""
                         },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        border = BorderStroke(1.dp, hairlineBorderColor(isDark))
                     ) {
-                        Icon(
-                            imageVector = if (isDirectoryView) Icons.Default.ViewAgenda else Icons.Default.AccountTree,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = if (isDirectoryView) "List" else "Folders",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isDirectoryView) Icons.Default.ViewAgenda else Icons.Default.AccountTree,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (isDirectoryView) "List" else "Folders",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
 
-                    OutlinedButton(
+                    Surface(
                         onClick = { CourseFileManager.openDownloadsFolder(context) },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
                     ) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("System", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.FolderOpen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "System",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
 
-            if (!hasAllFilesAccess && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            if (!hasAllFilesAccess && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 OutlinedButton(
                     onClick = {
                         try {
                             val intent = Intent(
-                                android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                                 "package:${context.packageName}".toUri()
                             )
                             context.startActivity(intent)
                         } catch (_: Exception) {
-                            context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                            context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
                         }
                     },
                     shape = RoundedCornerShape(10.dp),
@@ -1461,7 +2001,7 @@ private fun SavedFilesSheet(
                 Spacer(Modifier.height(8.dp))
             }
 
-            // Search bar + Sort dropdown button beside it
+            // Search bar + compact Sort dropdown pill side-by-side
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1470,7 +2010,7 @@ private fun SavedFilesSheet(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search course, folder, file...", fontSize = 13.sp) },
+                    placeholder = { Text("Search files...", fontSize = 14.sp) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
@@ -1480,19 +2020,24 @@ private fun SavedFilesSheet(
                         }
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        unfocusedContainerColor = if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        unfocusedBorderColor = hairlineBorderColor(isDark)
+                    ),
                     modifier = Modifier.weight(1f)
                 )
 
                 Box {
                     Surface(
                         onClick = { showSortMenu = true },
-                        shape = RoundedCornerShape(12.dp),
-                        color = cardContainerColor(),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        border = BorderStroke(1.dp, hairlineBorderColor(isDark))
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 15.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -1500,7 +2045,7 @@ private fun SavedFilesSheet(
                                 imageVector = Icons.AutoMirrored.Filled.Sort,
                                 contentDescription = "Sort files",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                             Text(
                                 text = when (sortOption) {
@@ -1511,8 +2056,8 @@ private fun SavedFilesSheet(
                                     SavedFileSortOption.SIZE_DESC -> "Size↓"
                                     SavedFileSortOption.SIZE_ASC -> "Size↑"
                                 },
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                         }
@@ -1548,18 +2093,16 @@ private fun SavedFilesSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(cardContainerColor())
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isDark) Color(0xFF201F21).copy(alpha = 0.7f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (currentDirPath.isNotEmpty()) {
                         IconButton(
-                            onClick = {
-                                currentDirPath = currentDirPath.substringBeforeLast('/', "")
-                            },
-                            modifier = Modifier.size(28.dp)
+                            onClick = { currentDirPath = currentDirPath.substringBeforeLast('/', "") },
+                            modifier = Modifier.size(26.dp)
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.ArrowBack,
@@ -1572,14 +2115,14 @@ private fun SavedFilesSheet(
                             Icons.Default.Folder,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                     Text(
                         text = if (currentDirPath.isEmpty()) "vtop_course_files /" else "vtop_course_files / $currentDirPath",
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -1622,9 +2165,9 @@ private fun SavedFilesSheet(
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 28.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        // Subfolders (shown when Directory view is active)
+                        // Subfolders
                         items(subFolders, key = { "dir_$it" }) { folderName ->
                             val folderFullPath = if (currentDirPath.isEmpty()) folderName else "$currentDirPath/$folderName"
                             val itemCount = remember(sortedAndFilteredFiles, folderFullPath) {
@@ -1634,9 +2177,11 @@ private fun SavedFilesSheet(
                                 }
                             }
                             Card(
-                                colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.surface
+                                ),
                                 shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                border = BorderStroke(1.dp, hairlineBorderColor(isDark)),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
@@ -1647,26 +2192,33 @@ private fun SavedFilesSheet(
                                         .fillMaxWidth()
                                         .padding(horizontal = 14.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Folder,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(22.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), RoundedCornerShape(8.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Folder,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = folderName,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = "$itemCount ${if (itemCount == 1) "file" else "files"}",
-                                            fontSize = 11.sp,
+                                            fontSize = 12.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
@@ -1681,10 +2233,15 @@ private fun SavedFilesSheet(
 
                         // Files
                         items(visibleFiles, key = { it.id }) { item ->
+                            val isCodeOrNotebook = item.fileName.endsWith(".ipynb", true) ||
+                                    item.fileName.endsWith(".py", true) ||
+                                    item.fileName.endsWith(".zip", true)
                             Card(
-                                colors = CardDefaults.cardColors(containerColor = cardContainerColor()),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.surface
+                                ),
                                 shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)),
+                                border = BorderStroke(1.dp, hairlineBorderColor(isDark)),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
@@ -1695,13 +2252,27 @@ private fun SavedFilesSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        .padding(14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), RoundedCornerShape(8.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isCodeOrNotebook) Icons.Default.Terminal else Icons.Default.Description,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
                                     Column(
                                         modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
                                         val headerBadge = buildList {
                                             if (item.courseCode.isNotBlank()) add(item.courseCode)
@@ -1711,20 +2282,26 @@ private fun SavedFilesSheet(
                                             if (item.isFromDisk) "vtop_course_files" else "App Cache"
                                         }
 
-                                        Text(
-                                            text = headerBadge,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Black,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = headerBadge,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
                                         Text(
                                             text = item.fileName,
-                                            fontSize = 13.sp,
+                                            fontSize = 14.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 2,
+                                            maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         val metaLine = buildList {
@@ -1744,7 +2321,7 @@ private fun SavedFilesSheet(
                                         if (metaLine.isNotEmpty()) {
                                             Text(
                                                 text = metaLine,
-                                                fontSize = 11.sp,
+                                                fontSize = 12.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -1762,8 +2339,8 @@ private fun SavedFilesSheet(
                                         Icon(
                                             Icons.Default.DeleteOutline,
                                             contentDescription = "Delete file",
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(18.dp)
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                            modifier = Modifier.size(19.dp)
                                         )
                                     }
                                 }
