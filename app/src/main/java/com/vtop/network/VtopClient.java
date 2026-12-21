@@ -1718,4 +1718,42 @@ public class VtopClient {
         }
         return false;
     }
+
+    public byte[] fetchProfileImageBytes(String regNo) {
+        long start = SystemClock.elapsedRealtime();
+        String targetId = (regNo != null && !regNo.trim().isEmpty())
+                ? regNo.trim().toUpperCase(Locale.ENGLISH)
+                : this.authorizedId;
+        try {
+            HttpUrl base = HttpUrl.parse(BASE_URL + "/users/image/");
+            if (base == null) return null;
+            HttpUrl builtUrl = base.newBuilder()
+                    .addQueryParameter("id", targetId)
+                    .build();
+
+            Request req = new Request.Builder()
+                    .url(builtUrl)
+                    .get()
+                    .header("Referer", BASE_URL + "/content?")
+                    .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                    .header("Sec-Fetch-Dest", "image")
+                    .header("Sec-Fetch-Mode", "no-cors")
+                    .build();
+
+            try (Response res = client.newCall(req).execute()) {
+                long elapsed = SystemClock.elapsedRealtime() - start;
+                if (!res.isSuccessful() || res.body() == null) {
+                    Log.w(TAG, "[ENDPOINT] GET /vtop/users/image/?id=" + targetId + " -> HTTP " + res.code() + " | duration=" + elapsed + "ms");
+                    return null;
+                }
+                byte[] bytes = res.body().bytes();
+                Log.d(TAG, "[ENDPOINT] GET /vtop/users/image/?id=" + targetId + " -> HTTP " + res.code() + " | duration=" + elapsed + "ms | bytes=" + bytes.length);
+                return bytes.length > 0 ? bytes : null;
+            }
+        } catch (Exception e) {
+            long elapsed = SystemClock.elapsedRealtime() - start;
+            Log.e(TAG, "[ENDPOINT] GET /vtop/users/image/ FAILED after " + elapsed + "ms", e);
+            return null;
+        }
+    }
 }

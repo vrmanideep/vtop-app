@@ -20,6 +20,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import com.vtop.utils.AvatarManager
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -450,10 +455,70 @@ fun MainScreen(
             )
         }
 
+        if (!uiState.currentTab.equals("PROFILE", ignoreCase = true)) {
+            Box(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().zIndex(10f)) {
+                GlobalTopBar(
+                    currentScreen = uiState.currentTab,
+                    onProfileClick = { viewModel.updateTab("PROFILE") },
+                    isProfileSubPage = uiState.isProfileSubPage,
+                    onOpenPortal = { viewModel.updatePortalVisibility(true) },
+                    onExportTimetable = {
+                        val vtopClient = SessionManager.getSyncClient()
+                        if (vtopClient == null) {
+                            Toast.makeText(context, "Session expired. Please sync first.", Toast.LENGTH_SHORT).show()
+                            return@GlobalTopBar
+                        }
+
+                        Toast.makeText(context, "Generating Timetable Image...", Toast.LENGTH_SHORT).show()
+
+                        coroutineScope.launch(Dispatchers.Main) {
+                            val result = TTExport.exportCurrentSemesterTimetable(context, vtopClient)
+
+                            if (result.isSuccess) {
+                                Toast.makeText(context, "Saved to Downloads folder!", Toast.LENGTH_SHORT).show()
+
+                                val imageUri = result.getOrNull()
+                                if (imageUri != null) {
+                                    try {
+                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(imageUri, "image/png")
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(intent)
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "No app found to open images.", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            } else {
+                                val error = result.exceptionOrNull()?.message ?: "Unknown error"
+                                Toast.makeText(context, "Export failed: $error", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                )
+            }
+        }
+
         if (uiState.navStyle == "STATIC" && uiState.currentTab != "PROFILE") {
             Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().zIndex(10f)) {
                 BottomNavigation(uiState.currentTab, navItems) { viewModel.updateTab(it) }
             }
+        }
+
+        if (uiState.navStyle != "STATIC" && uiState.currentTab != "PROFILE") {
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(uiState.dockOffset.x.roundToInt(), uiState.dockOffset.y.roundToInt()) }
+                    .align(Alignment.BottomCenter).padding(bottom = 24.dp).zIndex(10f)
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            val newX = (uiState.dockOffset.x + dragAmount.x).coerceIn(-(screenWidthPx / 2f) + 30.dp.toPx(), (screenWidthPx / 2f) - 30.dp.toPx())
+                            val newY = (uiState.dockOffset.y + dragAmount.y).coerceIn(-(screenHeightPx * 0.72f), 20.dp.toPx())
+                            viewModel.updateDockOffset(Offset(newX, newY))
+                        }
+                    }
+            ) { FloatingDockContainer(uiState.currentTab, navItems, uiState.dockOffset.x, uiState.dockOffset.y, screenWidthPx, screenHeightPx, handleSyncAndUpdateWidget) { viewModel.updateTab(it) } }
         }
 
         if (uiState.navStyle != "STATIC" && uiState.currentTab != "PROFILE") {
@@ -571,8 +636,14 @@ private fun formatRelativeSyncTime(timestampMillis: Long): String {
 }
 
 @Composable
-fun GlobalTopBar(currentScreen: String, onProfileClick: () -> Unit, onExportTimetable: () -> Unit = {}, onOpenPortal: () -> Unit = {}, isProfileSubPage: Boolean) {
-    if (isProfileSubPage) return
+fun GlobalTopBar(
+    currentScreen: String,
+    onProfileClick: () -> Unit,
+    onExportTimetable: () -> Unit = {},
+    onOpenPortal: () -> Unit = {},
+    isProfileSubPage: Boolean
+) {
+    if (isProfileSubPage || currentScreen.equals("PROFILE", ignoreCase = true)) return
     val context = LocalContext.current
     val syncStatus by AppState.syncStatus
     var subtitleText by remember { mutableStateOf("Loading...") }
@@ -655,18 +726,73 @@ fun GlobalTopBar(currentScreen: String, onProfileClick: () -> Unit, onExportTime
                     }
                 }
             }
-            if (currentScreen != "PROFILE" ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            if (currentScreen != "PROFILE") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     if (currentScreen.uppercase(Locale.ROOT) == "HOME") {
-                        IconButton(onClick = onExportTimetable, modifier = Modifier.padding(end = 8.dp).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f), CircleShape)) {
-                            Icon(imageVector = Lucide.ArrowDownToLine, contentDescription = "Export Timetable", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        IconButton(
+                            onClick = onExportTimetable,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Lucide.ArrowDownToLine,
+                                contentDescription = "Export Timetable",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
                     }
-                    IconButton(onClick = onOpenPortal, modifier = Modifier.padding(end = 8.dp).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f), CircleShape)) {
-                        Icon(imageVector = Lucide.Globe, contentDescription = "Open VTOP", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    IconButton(
+                        onClick = onOpenPortal,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Lucide.Globe,
+                            contentDescription = "Open VTOP",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
-                    IconButton(onClick = onProfileClick, modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f), CircleShape)) {
-                        Icon(imageVector = Lucide.User, contentDescription = "Profile", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                    val avatarVer by AvatarManager.avatarVersion
+                    val topBarBitmap = remember(avatarVer) {
+                        AvatarManager.loadActiveBitmap(context)
+                    }
+
+                    if (topBarBitmap != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { onProfileClick() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                bitmap = topBarBitmap.asImageBitmap(),
+                                contentDescription = "Profile",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f), CircleShape)
+                            )
+                        }
+                    } else {
+                        IconButton(
+                            onClick = onProfileClick,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Lucide.User,
+                                contentDescription = "Profile",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }

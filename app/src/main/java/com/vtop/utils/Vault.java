@@ -666,6 +666,7 @@ public class Vault {
         context.getSharedPreferences(PUBLIC_PREFS, Context.MODE_PRIVATE).edit().clear().apply();
         context.getSharedPreferences("vtop_fallback", Context.MODE_PRIVATE).edit().clear().apply();
         context.getSharedPreferences(SECRET_PREFS, Context.MODE_PRIVATE).edit().clear().apply();
+        AvatarManager.INSTANCE.clear(context);
         Log.d(TAG, "All local vault data AND secure credentials cleared.");
     }
 }
