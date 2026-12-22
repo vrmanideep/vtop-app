@@ -59,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -784,7 +785,14 @@ private fun ApprovalJourney(statusStr: String, type: String) {
     }
 
     Column(modifier = Modifier.padding(vertical = 4.dp)) {
-        Text("Approval journey", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 12.dp))
+        Text(
+            text = "APPROVAL JOURNEY",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.sp,
+            modifier = Modifier.padding(bottom = 12.dp)
+        )
 
         steps.forEachIndexed { index, title ->
             val isCompleted = index < currentStep
@@ -793,30 +801,467 @@ private fun ApprovalJourney(statusStr: String, type: String) {
             val dotColor = when {
                 currentStep == -1 && index <= 1 -> OutingColorDanger
                 isCompleted -> OutingColorSuccess
-                isCurrent -> themePrimary
+                isCurrent -> OutingColorWarning
                 else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
             }
 
             Row(modifier = Modifier.height(IntrinsicSize.Min)) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(20.dp)) {
-                    Box(modifier = Modifier.size(10.dp).background(dotColor, CircleShape))
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.width(20.dp)
+                ) {
+                    if (isCompleted) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .background(OutingColorSuccess.copy(alpha = 0.15f), CircleShape)
+                                .border(1.dp, OutingColorSuccess.copy(alpha = 0.4f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Lucide.Check,
+                                contentDescription = null,
+                                tint = OutingColorSuccess,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
+                    } else if (isCurrent) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .background(dotColor.copy(alpha = 0.15f), CircleShape)
+                                .border(1.dp, dotColor, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .background(dotColor, CircleShape)
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .background(MaterialTheme.colorScheme.surface, CircleShape)
+                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), CircleShape)
+                            )
+                        }
+                    }
+
                     if (index != steps.lastIndex) {
-                        Box(modifier = Modifier
-                            .width(2.dp)
-                            .fillMaxHeight()
-                            .weight(1f)
-                            .background(if (index < currentStep && currentStep != -1) OutingColorSuccess else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                        Box(
+                            modifier = Modifier
+                                .width(1.5.dp)
+                                .fillMaxHeight()
+                                .weight(1f)
+                                .background(
+                                    if (index < currentStep && currentStep != -1) OutingColorSuccess.copy(alpha = 0.5f)
+                                    else if (isCurrent && currentStep != -1) dotColor.copy(alpha = 0.45f)
+                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                                )
                         )
                     }
                 }
 
-                Column(modifier = Modifier.padding(start = 12.dp, bottom = if (index == steps.lastIndex) 0.dp else 24.dp).offset(y = (-2).dp)) {
-                    Text(title, color = if (index <= currentStep || currentStep == -1) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Column(
+                    modifier = Modifier
+                        .padding(start = 12.dp, bottom = if (index == steps.lastIndex) 0.dp else 18.dp)
+                        .offset(y = (-1).dp)
+                ) {
+                    Text(
+                        text = title,
+                        color = if (isCurrent) dotColor else if (index <= currentStep || currentStep == -1) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold
+                    )
 
                     if (isCurrent) {
-                        Text(statusStr.toTitleCase(), color = dotColor, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 2.dp))
+                        Text(
+                            text = statusStr.toTitleCase(),
+                            color = dotColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveCardContent(
+    outing: OutingModel,
+    currentMillis: Long,
+    isHighlighted: Boolean = false,
+    isCachedOffline: Boolean,
+    isFetching: Boolean,
+    isSharing: Boolean,
+    isDownloading: Boolean,
+    onViewPass: () -> Unit,
+    onSharePass: () -> Unit,
+    onDownloadPass: () -> Unit
+) {
+    val statusUpper = outing.status.uppercase(Locale.getDefault())
+    val isApproved = OutpassCacheManager.isStrictlyApproved(outing.status)
+    val isForwarded = statusUpper.contains("FORWARD")
+    val isRejected = statusUpper.let { it.contains("REJECT") || it.contains("CANCEL") || it.contains("DECLINE") }
+
+    val shortStatus = when {
+        isApproved -> "Approved"
+        isForwarded -> "Forwarded"
+        isRejected -> "Rejected"
+        else -> "Pending"
+    }
+
+    val isWeekend = outing.type.uppercase(Locale.getDefault()) == "WEEKEND"
+    val (durationText, progressPct, isOngoing) = if (isApproved) {
+        calculateLiveProgress(
+            outing.fromDate, outing.fromTime, outing.toDate, outing.toTime, currentMillis, isWeekend
+        )
+    } else {
+        Triple("", 0f, false)
+    }
+
+    // Gradient only for currently ongoing passes or cards in the approval journey
+    val useGradient = isOngoing || (!isApproved && !isRejected)
+
+    val themePrimary = MaterialTheme.colorScheme.primary
+    val statusColor = when {
+        isApproved -> OutingColorSuccess
+        isForwarded -> themePrimary
+        isRejected -> OutingColorDanger
+        else -> OutingColorWarning
+    }
+    val statusBg = statusColor.copy(alpha = 0.15f)
+    val animatedBorderColor by animateColorAsState(
+        targetValue = when {
+            isHighlighted -> themePrimary
+            useGradient -> themePrimary.copy(alpha = 0.35f)
+            else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)
+        },
+        animationSpec = tween(300),
+        label = "highlightBorder"
+    )
+
+    // Translucent dark tint on gradient cards, pure AMOLED black on resting cards
+    val innerContainerBg = if (useGradient) {
+        Color.Black.copy(alpha = 0.25f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val innerBorderColor = if (useGradient) {
+        themePrimary.copy(alpha = 0.2f)
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+    }
+
+    val cardModifier = if (useGradient) {
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(themePrimary.copy(alpha = 0.15f), Color.Transparent)
+                )
+            )
+            .border(if (isHighlighted) 2.dp else 1.dp, animatedBorderColor, RoundedCornerShape(16.dp))
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(if (isHighlighted) 2.dp else 1.dp, animatedBorderColor, RoundedCornerShape(16.dp))
+    }
+
+    Box(modifier = cardModifier) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Header: Type + Place + Purpose + Status Pill
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = outing.type.uppercase(Locale.getDefault()),
+                        color = themePrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp
+                    )
+                    Text(
+                        text = outing.place,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                    Text(
+                        text = outing.purpose,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .background(statusBg, CircleShape)
+                        .border(1.dp, statusColor.copy(alpha = 0.35f), CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = shortStatus,
+                        color = statusColor,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            // Leave / Return date-time row
+            val outT = if (isWeekend) outing.fromTime.substringBefore("-").trim() else outing.fromTime.replace("-", "").trim()
+            val inT = if (isWeekend) outing.fromTime.substringAfter("-").trim() else outing.toTime.replace("-", "").trim()
+            val inD = if (isWeekend) outing.fromDate else outing.toDate
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(innerContainerBg)
+                    .border(1.dp, innerBorderColor, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "LEAVE",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp
+                    )
+                    Text(
+                        text = formatDate(outing.fromDate),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = outT,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                Text(
+                    text = "to",
+                    color = MaterialTheme.colorScheme.outline,
+                    fontSize = 13.sp,
+                    fontStyle = FontStyle.Italic,
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "RETURN",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp
+                    )
+                    Text(
+                        text = formatDate(inD),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = inT,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            if (isApproved) {
+                if (isOngoing) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = durationText,
+                                color = OutingColorSuccess,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                            )
+                            Text(
+                                text = "Active Pass",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                        ) {
+                            if (progressPct > 0f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(progressPct)
+                                        .height(3.dp)
+                                        .background(
+                                            brush = Brush.horizontalGradient(
+                                                listOf(OutingColorSuccess.copy(alpha = 0.4f), OutingColorSuccess)
+                                            ),
+                                            shape = CircleShape
+                                        )
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val showDuration = durationText.isNotBlank() && durationText != "Completed"
+                    if (showDuration) {
+                        Text(
+                            text = durationText,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            modifier = Modifier.align(Alignment.End)
+                        )
+                    }
+                }
+
+                HorizontalDivider(
+                    color = if (useGradient) themePrimary.copy(alpha = 0.2f)
+                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)
+                )
+
+                // Footer: View Outpass button + Download & Share circular buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val isWorking = isFetching || isSharing || isDownloading
+
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(statusBg, CircleShape)
+                            .border(1.dp, statusColor.copy(alpha = 0.3f), CircleShape)
+                            .clickable(enabled = !isWorking) { onViewPass() }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isFetching) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                color = statusColor,
+                                strokeWidth = 1.5.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Lucide.FileCheck,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp),
+                                tint = statusColor
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "View Outpass",
+                            color = statusColor,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (isCachedOffline) {
+                            Spacer(Modifier.width(2.dp))
+                            Icon(
+                                imageVector = Lucide.ChevronRight,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = statusColor
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .background(innerContainerBg, CircleShape)
+                                .border(1.dp, innerBorderColor, CircleShape)
+                                .clip(CircleShape)
+                                .clickable(enabled = !isWorking) { onDownloadPass() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isDownloading) CircularProgressIndicator(modifier = Modifier.size(16.dp), color = MaterialTheme.colorScheme.onSurface, strokeWidth = 2.dp)
+                            else Icon(Lucide.Download, contentDescription = "Download", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(16.dp))
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .background(innerContainerBg, CircleShape)
+                                .border(1.dp, innerBorderColor, CircleShape)
+                                .clip(CircleShape)
+                                .clickable(enabled = !isWorking) { onSharePass() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSharing) CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                strokeWidth = 2.dp
+                            )
+                            else Icon(
+                                Lucide.Share,
+                                contentDescription = "Share",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                ApprovalJourney(outing.status, outing.type)
+                Text(
+                    text = "← swipe left to cancel",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    fontStyle = FontStyle.Italic,
+                    modifier = Modifier.align(Alignment.End)
+                )
             }
         }
     }
@@ -939,211 +1384,7 @@ private fun ActiveOutingCard(
     }
 }
 
-@Composable
-private fun ActiveCardContent(
-    outing: OutingModel,
-    currentMillis: Long,
-    isHighlighted: Boolean = false,
-    isCachedOffline: Boolean,
-    isFetching: Boolean,
-    isSharing: Boolean,
-    isDownloading: Boolean,
-    onViewPass: () -> Unit,
-    onSharePass: () -> Unit,
-    onDownloadPass: () -> Unit
-) {
-    val statusUpper = outing.status.uppercase(Locale.getDefault())
-    val isApproved = OutpassCacheManager.isStrictlyApproved(outing.status)
 
-    val shortStatus = when {
-        isApproved -> "Approved"
-        statusUpper.contains("FORWARD") -> "Forwarded"
-        else -> "Pending"
-    }
-
-    val themePrimary = MaterialTheme.colorScheme.primary
-    val statusColor = if (isApproved) OutingColorSuccess else OutingColorWarning
-    val statusBg = statusColor.copy(alpha = 0.15f)
-    val animatedBorderColor by animateColorAsState(
-        targetValue = if (isHighlighted) themePrimary else MaterialTheme.colorScheme.outline.copy(alpha = 0.1f),
-        animationSpec = tween(300),
-        label = "highlightBorder"
-    )
-
-
-
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(if (isHighlighted) 2.dp else 1.dp, animatedBorderColor),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = outing.type.toTitleCase(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp
-                )
-                if (isApproved) {
-                    Box(modifier = Modifier
-                        .background(statusBg, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)) {
-                        Text(shortStatus, color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-                } else {
-                    Box(modifier = Modifier
-                        .border(1.dp, statusColor.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)) {
-                        Text(shortStatus, color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(outing.place, color = MaterialTheme.colorScheme.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Black)
-            Text(outing.purpose, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            val isWeekend = outing.type.uppercase(Locale.getDefault()) == "WEEKEND"
-            val outT = if (isWeekend) outing.fromTime.substringBefore("-").trim() else outing.fromTime.replace("-", "").trim()
-            val inT = if (isWeekend) outing.fromTime.substringAfter("-").trim() else outing.toTime.replace("-", "").trim()
-            val inD = if (isWeekend) outing.fromDate else outing.toDate
-
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(formatDate(outing.fromDate ), color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Text(outT, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                }
-
-                Text(
-                    text = "to",
-                    color = MaterialTheme.colorScheme.outline,
-                    fontSize = 13.sp,
-                    fontStyle = FontStyle.Italic,
-                    modifier = Modifier.padding(horizontal = 8.dp)
-                )
-
-                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                    Text(formatDate(inD), color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Text(inT, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                }
-            }
-
-            if (isApproved) {
-                val (durationText, progressPct, isOngoing) = calculateLiveProgress(outing.fromDate, outing.fromTime, outing.toDate, outing.toTime, currentMillis, isWeekend)
-
-                if (isOngoing) {
-                    Row(Modifier.fillMaxWidth().padding(top = 16.dp)) {
-                        if (progressPct > 0f) {
-                            Box(Modifier
-                                .weight(progressPct)
-                                .height(3.dp)
-                                .background(
-                                    themePrimary,
-                                    RoundedCornerShape(topStart = 2.dp, bottomStart = 2.dp)
-                                ))
-                        }
-                        if (progressPct < 1f) {
-                            Box(Modifier
-                                .weight(1f - progressPct)
-                                .height(1.dp)
-                                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-                                .align(Alignment.CenterVertically))
-                        }
-                    }
-                }
-
-                val showDuration = durationText.isNotBlank() && (durationText != "Completed" || isOngoing)
-                if (showDuration) {
-                    val topPadding = if (isOngoing) 8.dp else 16.dp
-                    Text(durationText, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, modifier = Modifier.align(Alignment.End).padding(top = topPadding))
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .background(statusBg, RoundedCornerShape(8.dp))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Lucide.FileCheck, contentDescription = null, modifier = Modifier.size(12.dp), tint = statusColor)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (isCachedOffline) "Offline ready" else "Pass available",
-                            color = statusColor,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val isWorking = isFetching || isSharing || isDownloading
-
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
-                                .clip(CircleShape)
-                                .clickable(enabled = !isWorking) { onViewPass() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isFetching) CircularProgressIndicator(modifier = Modifier.size(16.dp), color = MaterialTheme.colorScheme.onSurface, strokeWidth = 2.dp)
-                            else Icon(Lucide.SquareArrowUpRight, contentDescription = "View", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(16.dp))
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
-                                .clip(CircleShape)
-                                .clickable(enabled = !isWorking) { onDownloadPass() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isDownloading) CircularProgressIndicator(modifier = Modifier.size(16.dp), color = MaterialTheme.colorScheme.onSurface, strokeWidth = 2.dp)
-                            else Icon(Lucide.FileDown, contentDescription = "Download", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(16.dp))
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
-                                .clip(CircleShape)
-                                .clickable(enabled = !isWorking) { onSharePass() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isSharing) CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                strokeWidth = 2.dp
-                            )
-                            else Icon(
-                                Lucide.Share,
-                                contentDescription = "Share",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            } else {
-                Spacer(modifier = Modifier.height(16.dp))
-                ApprovalJourney(outing.status, outing.type)
-                Spacer(modifier = Modifier.height(12.dp))
-                Text("← swipe left to cancel", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontStyle = FontStyle.Italic)
-            }
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
