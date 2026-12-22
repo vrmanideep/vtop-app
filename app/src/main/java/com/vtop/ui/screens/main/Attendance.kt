@@ -67,10 +67,116 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 @Composable
-fun premiumSurfaceColor(): Color = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF141414) else Color(0xFFFFFFFF)
+fun premiumSurfaceColor(): Color = MaterialTheme.colorScheme.surface
 
 @Composable
-fun premiumBorderColor(): Color = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.08f)
+fun premiumBorderColor(): Color =
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) {
+        Color.Transparent
+    } else {
+        Color.Black.copy(alpha = 0.08f)
+    }
+
+@Composable
+fun AttendanceCard(item: AttendanceModel, showBunkChip: Boolean = true, onClick: () -> Unit) {
+    val attended = item.attendedClasses?.toIntOrNull() ?: 0
+    val total = item.totalClasses?.toIntOrNull() ?: 0
+    val percentage = item.attendancePercentage?.toFloatOrNull()?.toInt() ?: 0
+    val progress = (percentage / 100f).coerceIn(0f, 1f)
+
+    val statusColor = when {
+        percentage < 75 -> MaterialTheme.colorScheme.error
+        percentage < 80 -> Color(0xFFF59E0B)
+        else -> Color(0xFF4CAF50)
+    }
+
+    val historySize = item.history?.size ?: 0
+    val sessionWeight = if (historySize > 0 && total > 0) max(1, (total.toFloat() / historySize).roundToInt()) else 1
+    val bunkState = remember(attended, total, sessionWeight) { calculateBunkBudget(attended, total, sessionWeight) }
+
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = premiumSurfaceColor()),
+        border = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) null else BorderStroke(1.dp, premiumBorderColor()),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    if (!item.courseCode.isNullOrBlank()) {
+                        Text(
+                            text = item.courseCode,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                    }
+                    Text(
+                        text = item.courseName ?: "Unknown Course",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 20.sp
+                    )
+
+                    if (showBunkChip) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        BunkPredictorChip(bunkState)
+                    }
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "$percentage%",
+                        color = statusColor,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "$attended/$total",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+            ) {
+                if (progress > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress)
+                            .height(3.dp)
+                            .background(
+                                brush = Brush.horizontalGradient(
+                                    listOf(
+                                        statusColor.copy(alpha = 0.4f),
+                                        statusColor
+                                    )
+                                ),
+                                shape = CircleShape
+                            )
+                    )
+                }
+            }
+        }
+    }
+}
 
 // Ignores VTOP's raw lab hours and counts physical history rows
 fun getRealAttendanceCounts(item: AttendanceModel): Pair<Int, Int> {
@@ -342,98 +448,6 @@ private fun buildAttendanceHistoryWithUnposted(
             .thenBy { (idx, _) -> idx }
     )
     return sorted.map { (_, row) -> row }
-}
-
-@Composable
-fun AttendanceCard(item: AttendanceModel, showBunkChip: Boolean = true, onClick: () -> Unit) {
-    val attended = item.attendedClasses?.toIntOrNull() ?: 0
-    val total = item.totalClasses?.toIntOrNull() ?: 0
-    val percentage = item.attendancePercentage?.toFloatOrNull()?.toInt() ?: 0
-    val progress = (percentage / 100f).coerceIn(0f, 1f)
-
-    val statusColor = when {
-        percentage < 75 -> MaterialTheme.colorScheme.error
-        percentage < 80 -> Color(0xFFF59E0B)
-        else -> Color(0xFF4CAF50)
-    }
-
-    val historySize = item.history?.size ?: 0
-    val sessionWeight = if (historySize > 0 && total > 0) max(1, (total.toFloat() / historySize).roundToInt()) else 1
-    val bunkState = remember(attended, total, sessionWeight) { calculateBunkBudget(attended, total, sessionWeight) }
-
-    Card(
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = premiumSurfaceColor()),
-        border = BorderStroke(1.dp, premiumBorderColor()),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onClick() }
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(
-                        text = "${item.courseCode ?: ""} - ${item.courseName ?: "Unknown Course"}",
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = 20.sp
-                    )
-
-                    if (showBunkChip) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        BunkPredictorChip(bunkState)
-                    }
-                }
-
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = "$percentage%",
-                        color = statusColor,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "$attended/$total",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .clip(CircleShape)
-                    .background(premiumBorderColor())
-            ) {
-                if (progress > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(progress)
-                            .height(3.dp)
-                            .background(
-                                brush = Brush.horizontalGradient(
-                                    listOf(
-                                        statusColor.copy(alpha = 0.4f),
-                                        statusColor
-                                    )
-                                ),
-                                shape = CircleShape
-                            )
-                    )
-                }
-            }
-        }
-    }
 }
 
 @Composable
