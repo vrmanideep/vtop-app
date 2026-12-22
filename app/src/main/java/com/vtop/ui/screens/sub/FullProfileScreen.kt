@@ -177,8 +177,8 @@ fun FullProfileScreen(
     val activeAvatarBitmap = remember(avatarVer) {
         AvatarManager.loadActiveBitmap(context)?.asImageBitmap()
     }
-    val studentPhoto = activeAvatarBitmap ?: remember(basic["photo_base64"], avatarVer) {
-        if (AvatarManager.isAvatarHidden(context)) null else decodeBase64ImageBitmap(basic["photo_base64"])
+    val studentPhoto = remember(basic["photo_base64"]) {
+        decodeBase64ImageBitmap(basic["photo_base64"])
     }
     val proctorPhoto = remember(proctor["photo_base64"]) {
         decodeBase64ImageBitmap(proctor["photo_base64"])
