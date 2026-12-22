@@ -21,6 +21,8 @@ public class ProfileParser {
         Map<String, String> father = new LinkedHashMap<>();
         Map<String, String> mother = new LinkedHashMap<>();
         Map<String, String> proctor = new LinkedHashMap<>();
+        Map<String, String> hostel = new LinkedHashMap<>();
+        data.put("hostel", hostel);
 
         // Initialize defaults for existing callers
         basic.put("name", "-");
@@ -100,6 +102,8 @@ public class ProfileParser {
                         parseFamilyTable(table, family, father, mother);
                     } else if (heading.contains("PROCTOR")) {
                         parseProctorTable(table, proctor);
+                    } else if (heading.contains("HOSTEL")) {
+                        parseHostelTable(table, hostel);
                     }
                 }
             } else {
@@ -114,7 +118,10 @@ public class ProfileParser {
                         parseEducationalTable(table, education);
                     } else if (fullText.contains("father name") || fullText.contains("no.of.brothers")) {
                         parseFamilyTable(table, family, father, mother);
+                    } else if (fullText.contains("block name") || fullText.contains("bed type") || fullText.contains("mess information")) {
+                        parseHostelTable(table, hostel);
                     }
+
                 }
             }
         } catch (Exception e) {
@@ -186,6 +193,25 @@ public class ProfileParser {
                     ? prefix + k
                     : k;
             education.put(finalKey, v.isEmpty() ? "-" : v);
+        }
+    }
+
+    private static void parseHostelTable(Element table, Map<String, String> hostel) {
+        for (Element row : table.select("tr")) {
+            Elements cols = row.select("td");
+            if (cols.size() < 2) continue;
+            String k = normalizeLabel(cols.get(0).text());
+            String v = normalizeLabel(cols.get(1).text());
+            if (k.isEmpty()) continue;
+
+            // Clean up trailing dashes/parentheses in VTOP values
+            String upper = k.toUpperCase();
+            if (upper.contains("BLOCK") && v.contains("(")) {
+                v = v.substring(0, v.indexOf('(')).trim();
+            } else if (upper.contains("MESS") && v.endsWith("-")) {
+                v = v.substring(0, v.length() - 1).trim();
+            }
+            hostel.put(k, v.isEmpty() ? "-" : v);
         }
     }
 
