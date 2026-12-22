@@ -1040,17 +1040,19 @@ fun Marks(
     val context = LocalContext.current
     val sharedPrefs = remember { context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    var mergeMarks by remember { mutableStateOf(sharedPrefs.getBoolean("MERGE_MARKS", true)) }
+    var mergeMarks by remember {
+        mutableStateOf(SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "MERGE_MARKS", false))
+    }
 
     DisposableEffect(lifecycleOwner, sharedPrefs) {
-        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == "MERGE_MARKS") {
-                mergeMarks = prefs.getBoolean("MERGE_MARKS", true)
+                mergeMarks = SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "MERGE_MARKS", false)
             }
         }
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                mergeMarks = sharedPrefs.getBoolean("MERGE_MARKS", true)
+                mergeMarks = SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "MERGE_MARKS", false)
             }
         }
         sharedPrefs.registerOnSharedPreferenceChangeListener(listener)
@@ -1078,7 +1080,7 @@ fun Marks(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
             when (page) {
                 0 -> CurrentSemesterMarksView(marksData, mergeMarks)
@@ -1100,27 +1102,39 @@ fun Marks(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 80.dp),
-            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-            divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)) },
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+            divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)) },
             indicator = { tabPositions ->
                 TabRowDefaults.SecondaryIndicator(
                     modifier = Modifier.tabIndicatorOffset(tabPositions[pagerState.currentPage]),
                     color = MaterialTheme.colorScheme.primary,
-                    height = 3.dp
+                    height = 2.dp
                 )
             }
         ) {
             Tab(
                 selected = pagerState.currentPage == 0,
                 onClick = { coroutineScope.launch { pagerState.animateScrollToPage(0) } },
-                text = { Text("Marks", fontSize = 15.sp, fontWeight = if (pagerState.currentPage == 0) FontWeight.Bold else FontWeight.Medium) },
+                text = {
+                    Text(
+                        "Marks",
+                        fontSize = 15.sp,
+                        fontWeight = if (pagerState.currentPage == 0) FontWeight.Bold else FontWeight.Medium
+                    )
+                },
                 selectedContentColor = MaterialTheme.colorScheme.onSurface,
                 unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Tab(
                 selected = pagerState.currentPage == 1,
                 onClick = { coroutineScope.launch { pagerState.animateScrollToPage(1) } },
-                text = { Text("History", fontSize = 15.sp, fontWeight = if (pagerState.currentPage == 1) FontWeight.Bold else FontWeight.Medium) },
+                text = {
+                    Text(
+                        "History",
+                        fontSize = 15.sp,
+                        fontWeight = if (pagerState.currentPage == 1) FontWeight.Bold else FontWeight.Medium
+                    )
+                },
                 selectedContentColor = MaterialTheme.colorScheme.onSurface,
                 unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1141,6 +1155,306 @@ fun Marks(
                 shape = CircleShape
             ) {
                 Icon(Lucide.Calculator, contentDescription = "CGPA Calculator", modifier = Modifier.size(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun MarksExpandableCard(mark: UiMark) {
+    var expanded by remember { mutableStateOf(false) }
+    val rotation by animateFloatAsState(if (expanded) 180f else 0f, label = "arrow")
+    val gainedStr = formatVal(mark.gainedRaw)
+    val totalStr = formatVal(mark.totalRaw)
+
+    val barColor = getMarksColor(mark.gainedRaw, mark.totalRaw)
+    val progress = if (mark.totalRaw > 0) (mark.gainedRaw / mark.totalRaw).toFloat().coerceIn(0f, 1f) else 0f
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { expanded = !expanded }
+            .animateContentSize(animationSpec = tween(250, easing = FastOutSlowInEasing)),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    val codeHeader = if (mark.courseType.isNotBlank()) {
+                        "${mark.courseCode} • ${mark.courseType}"
+                    } else {
+                        mark.courseCode
+                    }
+                    Text(
+                        text = codeHeader,
+                        color = if (barColor == MarksColorDanger) MarksColorDanger else MaterialTheme.colorScheme.primary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = mark.courseTitle,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = gainedStr,
+                        color = barColor,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Black,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                    )
+                    Text(
+                        text = " / $totalStr",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(bottom = 2.dp),
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                    )
+                }
+            }
+
+            // Slim gradient progress bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+            ) {
+                if (progress > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress)
+                            .height(3.dp)
+                            .background(
+                                brush = Brush.horizontalGradient(
+                                    listOf(barColor.copy(alpha = 0.4f), barColor)
+                                ),
+                                shape = CircleShape
+                            )
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Icon(
+                    Icons.Default.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.rotate(rotation)
+                )
+            }
+
+            if (expanded) {
+                val hasAnyDetails = mark.components.any { it.details.isNotEmpty() }
+
+                if (hasAnyDetails) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(top = 4.dp),
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                    )
+
+                    mark.components.forEachIndexed { index, comp ->
+                        if (comp.details.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (mark.components.size > 1) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.Bottom
+                                    ) {
+                                        Text(
+                                            comp.name,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        val compColor = getMarksColor(comp.gainedRaw, comp.totalRaw)
+                                        Text(
+                                            "${formatVal(comp.gainedRaw)} / ${formatVal(comp.totalRaw)}",
+                                            color = compColor,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Black,
+                                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                                        )
+                                    }
+
+                                    val compProgress = if (comp.totalRaw > 0) (comp.gainedRaw / comp.totalRaw).toFloat().coerceIn(0f, 1f) else 0f
+                                    val compBarColor = getMarksColor(comp.gainedRaw, comp.totalRaw)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(2.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                                    ) {
+                                        if (compProgress > 0f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(compProgress)
+                                                    .height(2.dp)
+                                                    .background(
+                                                        brush = Brush.horizontalGradient(
+                                                            listOf(compBarColor.copy(alpha = 0.4f), compBarColor)
+                                                        ),
+                                                        shape = CircleShape
+                                                    )
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f), RoundedCornerShape(10.dp))
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Mark Title", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                        Text("Scored / Max", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+                                        Text("Wgt / Max", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f), textAlign = TextAlign.End)
+                                    }
+
+                                    comp.details.forEach { detail ->
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(detail.title, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                            Text(detail.scoredMaxStr, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.Center, style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
+                                            Text(detail.wgtMaxStr, color = barColor, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f), textAlign = TextAlign.End, style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (index < mark.components.lastIndex) {
+                                Spacer(Modifier.height(4.dp))
+                            }
+                        }
+                    }
+                } else {
+                    Text("No assessment details uploaded yet.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun EnhancedHistoryItemCard(
+    course: GradeHistoryItem,
+    subtitleSuffix: String? = null,
+    onClick: () -> Unit = {}
+) {
+    val cCode = course.courseCode
+    val cTitle = course.courseTitle
+    val cGrade = course.grade.trim().uppercase(Locale.ENGLISH)
+    val cCredits = formatNumStr(course.credits)
+    val cDist = course.courseDistribution?.trim()?.uppercase(Locale.ENGLISH).orEmpty()
+    val gradeColor = getGradeColor(cGrade)
+
+    val meta = buildString {
+        append("$cCode • $cCredits Credits")
+        if (cDist.isNotEmpty()) append(" • $cDist")
+        if (!subtitleSuffix.isNullOrBlank()) append(" • $subtitleSuffix")
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { onClick() },
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f).padding(end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = meta,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Normal,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                )
+                Text(
+                    text = cTitle.ifEmpty { cCode },
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(gradeColor.copy(alpha = 0.14f), CircleShape)
+                        .border(1.dp, gradeColor.copy(alpha = 0.35f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = cGrade,
+                        color = gradeColor,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "View Grade Details",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }
@@ -3837,176 +4151,7 @@ private fun formatComponentLabel(rawType: String): String {
     }
 }
 
-@Composable
-fun MarksExpandableCard(mark: UiMark) {
-    var expanded by remember { mutableStateOf(false) }
-    val rotation by animateFloatAsState(if (expanded) 180f else 0f, label = "arrow")
-    val gainedStr = formatVal(mark.gainedRaw)
-    val totalStr = formatVal(mark.totalRaw)
 
-    val barColor = getMarksColor(mark.gainedRaw, mark.totalRaw)
-    val progress = if (mark.totalRaw > 0) (mark.gainedRaw / mark.totalRaw).toFloat().coerceIn(0f, 1f) else 0f
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable { expanded = !expanded }
-            .animateContentSize(animationSpec = tween(300, easing = FastOutSlowInEasing)),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column(
-                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    val codeHeader = if (mark.courseType.isNotBlank()) {
-                        "${mark.courseCode} • ${mark.courseType}"
-                    } else {
-                        mark.courseCode
-                    }
-                    Text(
-                        text = codeHeader,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = mark.courseTitle,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(gainedStr, color = barColor, fontSize = 18.sp, fontWeight = FontWeight.Black)
-                    Text(" / $totalStr", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 2.dp))
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .clip(CircleShape)
-                    .background(premiumBorderColor())
-            ) {
-                if (progress > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(progress)
-                            .height(3.dp)
-                            .background(
-                                brush = Brush.horizontalGradient(
-                                    listOf(barColor.copy(alpha = 0.4f), barColor)
-                                ),
-                                shape = CircleShape
-                            )
-                    )
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.KeyboardArrowDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.rotate(rotation))
-            }
-
-            if (expanded) {
-                val hasAnyDetails = mark.components.any { it.details.isNotEmpty() }
-
-                if (hasAnyDetails) {
-                    Spacer(Modifier.height(16.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
-                    Spacer(Modifier.height(16.dp))
-
-                    mark.components.forEachIndexed { index, comp ->
-                        if (comp.details.isNotEmpty()) {
-
-                            if (mark.components.size > 1) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
-                                    Text(comp.name, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    val compColor = getMarksColor(comp.gainedRaw, comp.totalRaw)
-                                    Text("${formatVal(comp.gainedRaw)} / ${formatVal(comp.totalRaw)}", color = compColor, fontSize = 12.sp, fontWeight = FontWeight.Black)
-                                }
-                                Spacer(Modifier.height(6.dp))
-
-                                val compProgress = if (comp.totalRaw > 0) (comp.gainedRaw / comp.totalRaw).toFloat().coerceIn(0f, 1f) else 0f
-                                val compBarColor = getMarksColor(comp.gainedRaw, comp.totalRaw)
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(2.dp)
-                                        .clip(CircleShape)
-                                        .background(premiumBorderColor())
-                                ) {
-                                    if (compProgress > 0f) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth(compProgress)
-                                                .height(2.dp)
-                                                .background(
-                                                    brush = Brush.horizontalGradient(
-                                                        listOf(compBarColor.copy(alpha = 0.4f), compBarColor)
-                                                    ),
-                                                    shape = CircleShape
-                                                )
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(12.dp))
-                            }
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.1f), RoundedCornerShape(8.dp))
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("Mark Title", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                    Text("Scored / Max", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
-                                    Text("Wgt / Max", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f), textAlign = TextAlign.End)
-                                }
-
-                                comp.details.forEach { detail ->
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(detail.title, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                        Text(detail.scoredMaxStr, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
-                                        Text(detail.wgtMaxStr, color = barColor, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f), textAlign = TextAlign.End)
-                                    }
-                                }
-                            }
-
-                            if (index < mark.components.lastIndex) {
-                                Spacer(Modifier.height(8.dp))
-                            }
-                        }
-                    }
-                } else {
-                    Spacer(Modifier.height(16.dp))
-                    Text("No assessment details uploaded yet.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                }
-            }
-        }
-    }
-}
 
 @Composable
 fun AcademicHistoryView(
@@ -4272,7 +4417,7 @@ fun AcademicHistoryView(
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 130.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -4282,84 +4427,98 @@ fun AcademicHistoryView(
                 label = "creditsDistArrow"
             )
 
-            Card(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .animateContentSize(animationSpec = tween(250, easing = FastOutSlowInEasing)),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                        RoundedCornerShape(20.dp)
+                    )
+                    .animateContentSize(animationSpec = tween(250, easing = FastOutSlowInEasing))
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.Top
                     ) {
                         Column {
                             Text(
                                 text = "Overall CGPA",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
+                                color = MaterialTheme.colorScheme.primary
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 text = historySummary?.cgpa ?: "0.00",
                                 fontSize = 36.sp,
                                 fontWeight = FontWeight.Black,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                             )
                         }
 
                         Column(
                             horizontalAlignment = Alignment.End,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .then(
-                                    if (creditBaskets.isNotEmpty()) {
-                                        Modifier
-                                            .clickable { isCreditsDistExpanded = !isCreditsDistExpanded }
-                                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            Box(
+                                modifier = Modifier
+                                    .background(MaterialTheme.colorScheme.primaryContainer, CircleShape)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = "Credits",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
+                                    text = "${formatNumStr(historySummary?.creditsEarned)} / $totalRequiredCredits",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                                 )
-                                if (creditBaskets.isNotEmpty()) {
+                            }
+
+                            if (creditBaskets.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { isCreditsDistExpanded = !isCreditsDistExpanded }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "Credits Breakdown",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                     Icon(
                                         imageVector = Icons.Default.KeyboardArrowDown,
                                         contentDescription = "Toggle Credits Distribution",
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier
                                             .size(16.dp)
                                             .rotate(creditsArrowRot)
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "${formatNumStr(historySummary?.creditsEarned)} / $totalRequiredCredits",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
                         }
                     }
 
                     if (isCreditsDistExpanded && creditBaskets.isNotEmpty()) {
                         Spacer(Modifier.height(16.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                         Spacer(Modifier.height(12.dp))
 
                         Row(
@@ -4371,7 +4530,7 @@ fun AcademicHistoryView(
                                 text = "Credits Distribution",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = MaterialTheme.colorScheme.onSurface
                             )
 
                             val hasAnyUngraded = ungradedCreditsByCategoryAndSubBasket.first.isNotEmpty()
@@ -4383,7 +4542,7 @@ fun AcademicHistoryView(
                                     color = if (includeUngradedCredits) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
-                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                                        MaterialTheme.colorScheme.onSurfaceVariant
                                     },
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
@@ -4450,7 +4609,7 @@ fun AcademicHistoryView(
                                                 text = basket.category,
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -4458,7 +4617,7 @@ fun AcademicHistoryView(
                                                 Icon(
                                                     imageVector = Icons.Default.KeyboardArrowDown,
                                                     contentDescription = "Expand sub-baskets",
-                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     modifier = Modifier
                                                         .size(15.dp)
                                                         .rotate(subArrowRot)
@@ -4475,14 +4634,16 @@ fun AcademicHistoryView(
                                                     text = "+${formatVal(displayEarned - basket.totalCredits)} extra",
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    color = MarksColorSuccess
+                                                    color = MarksColorSuccess,
+                                                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                                                 )
                                             }
                                             Text(
                                                 text = "${formatVal(displayEarned)} / ${formatVal(basket.totalCredits)}",
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (isCompleted) MarksColorSuccess else MaterialTheme.colorScheme.onPrimaryContainer
+                                                color = if (isCompleted) MarksColorSuccess else MaterialTheme.colorScheme.onSurface,
+                                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                                             )
                                         }
                                     }
@@ -4492,7 +4653,7 @@ fun AcademicHistoryView(
                                             .fillMaxWidth()
                                             .height(4.dp)
                                             .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f))
+                                            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                                     ) {
                                         if (fraction > 0f) {
                                             Box(
@@ -4545,7 +4706,7 @@ fun AcademicHistoryView(
                                                             text = sub.name,
                                                             fontSize = 11.sp,
                                                             fontWeight = FontWeight.Medium,
-                                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis,
                                                             modifier = Modifier
@@ -4561,14 +4722,16 @@ fun AcademicHistoryView(
                                                                     text = "+${formatVal(subEarned - sub.minCredits)}",
                                                                     fontSize = 10.sp,
                                                                     fontWeight = FontWeight.SemiBold,
-                                                                    color = MarksColorSuccess
+                                                                    color = MarksColorSuccess,
+                                                                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                                                                 )
                                                             }
                                                             Text(
                                                                 text = "${formatVal(subEarned)} / ${formatVal(sub.minCredits)}",
                                                                 fontSize = 11.sp,
                                                                 fontWeight = FontWeight.SemiBold,
-                                                                color = if (subCompleted) MarksColorSuccess else MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                                                color = if (subCompleted) MarksColorSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                                                             )
                                                         }
                                                     }
@@ -4578,7 +4741,7 @@ fun AcademicHistoryView(
                                                             .fillMaxWidth()
                                                             .height(3.dp)
                                                             .clip(CircleShape)
-                                                            .background(MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f))
+                                                            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                                                     ) {
                                                         if (subFraction > 0f) {
                                                             Box(
@@ -4612,7 +4775,7 @@ fun AcademicHistoryView(
                         text = "Grade Distribution",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(8.dp))
 
@@ -4625,13 +4788,13 @@ fun AcademicHistoryView(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
-                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                                    .border(1.dp, gColor.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surface, CircleShape)
+                                    .border(1.dp, gColor.copy(alpha = 0.35f), CircleShape)
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Text(grade, color = gColor, fontSize = 14.sp, fontWeight = FontWeight.Black)
                                 Spacer(Modifier.width(6.dp))
-                                Text(count.toString(), color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text(count.toString(), color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold, style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
                             }
                         }
                     }
@@ -4657,12 +4820,12 @@ fun AcademicHistoryView(
                         Icon(imageVector = Icons.Default.Search, contentDescription = "Search", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = CircleShape,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                         focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f),
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
                         focusedTextColor = MaterialTheme.colorScheme.onSurface,
                         unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
                         cursorColor = MaterialTheme.colorScheme.primary
@@ -4673,16 +4836,16 @@ fun AcademicHistoryView(
                 Box {
                     val isCustomSort = selectedSort != HistorySortOption.SEMESTER_DESC
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (isCustomSort) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                        shape = CircleShape,
+                        color = if (isCustomSort) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                         border = BorderStroke(
                             1.dp,
-                            if (isCustomSort) MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
-                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)
+                            if (isCustomSort) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
                         ),
                         modifier = Modifier
-                            .size(56.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .size(52.dp)
+                            .clip(CircleShape)
                             .clickable { sortMenuExpanded = true }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -4697,7 +4860,10 @@ fun AcademicHistoryView(
 
                     DropdownMenu(
                         expanded = sortMenuExpanded,
-                        onDismissRequest = { sortMenuExpanded = false }
+                        onDismissRequest = { sortMenuExpanded = false },
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                     ) {
                         HistorySortOption.entries.forEach { option ->
                             val isSelected = selectedSort == option
@@ -4713,7 +4879,7 @@ fun AcademicHistoryView(
                                 text = {
                                     Text(
                                         text = option.label,
-                                        fontSize = 13.sp,
+                                        fontSize = 14.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                         color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                     )
@@ -4729,12 +4895,12 @@ fun AcademicHistoryView(
 
                 if (isDevOptionsEnabled) {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
                         modifier = Modifier
-                            .size(56.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .size(52.dp)
+                            .clip(CircleShape)
                             .clickable(enabled = !isDownloadingPdf) {
                                 isDownloadingPdf = true
                                 Toast.makeText(context, "Downloading Grade_History.pdf...", Toast.LENGTH_SHORT).show()
@@ -4798,15 +4964,15 @@ fun AcademicHistoryView(
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                                 selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                containerColor = MaterialTheme.colorScheme.surface,
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
                                 labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                             ),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = CircleShape,
                             border = FilterChipDefaults.filterChipBorder(
                                 enabled = true,
                                 selected = isSelected,
-                                borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f),
-                                selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                                borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                                selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
                             )
                         )
                     }
@@ -4826,15 +4992,15 @@ fun AcademicHistoryView(
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                                     selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
                                     labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                                 ),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = CircleShape,
                                 border = FilterChipDefaults.filterChipBorder(
                                     enabled = true,
                                     selected = isSelected,
-                                    borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f),
-                                    selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                                    borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                                    selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
                                 )
                             )
                         }
@@ -4882,7 +5048,7 @@ fun AcademicHistoryView(
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text(
                                 text = mappedSem ?: formattedMonth,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -4897,12 +5063,23 @@ fun AcademicHistoryView(
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = String.format(Locale.US, "SGPA %.2f", semGpa),
-                                color = MaterialTheme.colorScheme.primary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .background(
+                                        if (isExpanded) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceVariant,
+                                        CircleShape
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = String.format(Locale.US, "SGPA %.2f", semGpa),
+                                    color = if (isExpanded) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                                )
+                            }
 
                             Spacer(Modifier.width(8.dp))
 
@@ -4945,109 +5122,3 @@ fun AcademicHistoryView(
     }
 }
 
-@Composable
-fun EnhancedHistoryItemCard(
-    course: GradeHistoryItem,
-    subtitleSuffix: String? = null,
-    onClick: () -> Unit = {}
-) {
-    val cCode = course.courseCode
-    val cTitle = course.courseTitle
-    val cType = course.courseType
-    val cGrade = course.grade
-    val cCredits = formatNumStr(course.credits)
-    val cDist = course.courseDistribution?.trim()?.uppercase(Locale.ENGLISH).orEmpty()
-    val gradeColor = getGradeColor(cGrade)
-    val isLabOrProject = cType.contains("Lab", true) || cType.contains("Project", true)
-
-    val meta = buildString {
-        append("$cCode • $cCredits Credits")
-        if (cDist.isNotEmpty()) {
-            append(" • $cDist")
-        }
-        if (!subtitleSuffix.isNullOrBlank()) {
-            append(" • $subtitleSuffix")
-        }
-    }
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable { onClick() },
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f).padding(end = 12.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isLabOrProject) Lucide.Calculator else Lucide.BookOpen,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    Spacer(Modifier.width(12.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = cTitle.ifEmpty { cCode },
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = meta,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Normal
-                        )
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .background(gradeColor.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
-                            .border(1.5.dp, gradeColor.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
-                            .size(42.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = cGrade,
-                            color = gradeColor,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "View Grade Details",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-        }
-    }
-}
