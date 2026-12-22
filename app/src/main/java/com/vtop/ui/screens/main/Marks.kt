@@ -61,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -1037,7 +1039,27 @@ fun Marks(
     }
     val context = LocalContext.current
     val sharedPrefs = remember { context.getSharedPreferences("VTOP_PREFS", Context.MODE_PRIVATE) }
-    val mergeMarks = sharedPrefs.getBoolean("MERGE_MARKS", true)
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var mergeMarks by remember { mutableStateOf(sharedPrefs.getBoolean("MERGE_MARKS", true)) }
+
+    DisposableEffect(lifecycleOwner, sharedPrefs) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+            if (key == "MERGE_MARKS") {
+                mergeMarks = prefs.getBoolean("MERGE_MARKS", true)
+            }
+        }
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                mergeMarks = sharedPrefs.getBoolean("MERGE_MARKS", true)
+            }
+        }
+        sharedPrefs.registerOnSharedPreferenceChangeListener(listener)
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            sharedPrefs.unregisterOnSharedPreferenceChangeListener(listener)
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val pagerState = rememberPagerState(pageCount = { 2 })
     val coroutineScope = rememberCoroutineScope()
@@ -3678,46 +3700,62 @@ fun CurrentSemesterMarksView(marksData: List<CourseMark>, mergeMarks: Boolean) {
                     val t = it.courseType.uppercase(Locale.getDefault())
                     t.contains("ELA") || t.contains("EPJ") || t.contains("PJT") || t.contains("LAB") || t.contains("PROJECT")
                 }
+                val firstComp = eth ?: groupMarks.firstOrNull()
+                val secondComp = if (eth != null) {
+                    elaOrEpj ?: groupMarks.firstOrNull { it != eth }
+                } else {
+                    groupMarks.firstOrNull { it != firstComp }
+                }
 
-                if (mergeMarks && eth != null && elaOrEpj != null) {
-                    val thTotals = getBestAttemptTotals(eth)
-                    val pracTotals = getBestAttemptTotals(elaOrEpj)
+                if (mergeMarks && firstComp != null && secondComp != null && groupMarks.size >= 2) {
+                    val firstTotals = getBestAttemptTotals(firstComp)
+                    val secondTotals = getBestAttemptTotals(secondComp)
 
-                    val finalGained = (thTotals.first * 0.75) + (pracTotals.first * 0.25)
-                    val finalMax = (thTotals.second * 0.75) + (pracTotals.second * 0.25)
+                    val isTheoryPlusPrac = eth != null && elaOrEpj != null
+                    val finalGained = if (isTheoryPlusPrac) {
+                        (firstTotals.first * 0.75) + (secondTotals.first * 0.25)
+                    } else {
+                        firstTotals.first + secondTotals.first
+                    }
+                    val finalMax = if (isTheoryPlusPrac) {
+                        (firstTotals.second * 0.75) + (secondTotals.second * 0.25)
+                    } else {
+                        firstTotals.second + secondTotals.second
+                    }
 
-                    val isLab = elaOrEpj.courseType.uppercase(Locale.getDefault()).contains("LAB") || elaOrEpj.courseType.uppercase(Locale.getDefault()).contains("ELA")
-                    val pracName = if (isLab) "Lab" else "Project"
+                    val firstName = formatComponentLabel(firstComp.courseType)
+                    val secondName = formatComponentLabel(secondComp.courseType)
 
-                    val thComponent = UiMarkComponent(
-                        name = "Theory",
-                        gainedRaw = thTotals.first,
-                        totalRaw = thTotals.second,
-                        details = eth.details.map { d -> UiMarkDetail(d.title, "${cleanMark(d.scoredMark)} / ${cleanMark(d.maxMark)}", "${cleanMark(d.weightageMark)} / ${cleanMark(d.weightagePercent)}") }
+                    val comp1 = UiMarkComponent(
+                        name = firstName,
+                        gainedRaw = firstTotals.first,
+                        totalRaw = firstTotals.second,
+                        details = firstComp.details.map { d -> UiMarkDetail(d.title, "${cleanMark(d.scoredMark)} / ${cleanMark(d.maxMark)}", "${cleanMark(d.weightageMark)} / ${cleanMark(d.weightagePercent)}") }
                     )
 
-                    val pracComponent = UiMarkComponent(
-                        name = pracName,
-                        gainedRaw = pracTotals.first,
-                        totalRaw = pracTotals.second,
-                        details = elaOrEpj.details.map { d -> UiMarkDetail(d.title, "${cleanMark(d.scoredMark)} / ${cleanMark(d.maxMark)}", "${cleanMark(d.weightageMark)} / ${cleanMark(d.weightagePercent)}") }
+                    val comp2 = UiMarkComponent(
+                        name = secondName,
+                        gainedRaw = secondTotals.first,
+                        totalRaw = secondTotals.second,
+                        details = secondComp.details.map { d -> UiMarkDetail(d.title, "${cleanMark(d.scoredMark)} / ${cleanMark(d.maxMark)}", "${cleanMark(d.weightageMark)} / ${cleanMark(d.weightagePercent)}") }
                     )
 
                     list.add(
                         UiMark(
                             courseCode = code,
-                            courseType = "Theory + $pracName",
-                            courseTitle = eth.courseTitle,
+                            courseType = "$firstName + $secondName",
+                            courseTitle = firstComp.courseTitle,
                             gainedRaw = finalGained,
                             totalRaw = finalMax,
-                            components = listOf(thComponent, pracComponent)
+                            components = listOf(comp1, comp2)
                         )
                     )
 
-                    groupMarks.filter { it != eth && it != elaOrEpj }.forEach { remaining ->
+                    groupMarks.filter { it != firstComp && it != secondComp }.forEach { remaining ->
                         val remTotals = getBestAttemptTotals(remaining)
+                        val compLabel = formatComponentLabel(remaining.courseType)
                         val comp = UiMarkComponent(
-                            name = remaining.courseType,
+                            name = compLabel,
                             gainedRaw = remTotals.first,
                             totalRaw = remTotals.second,
                             details = remaining.details.map { d -> UiMarkDetail(d.title, "${cleanMark(d.scoredMark)} / ${cleanMark(d.maxMark)}", "${cleanMark(d.weightageMark)} / ${cleanMark(d.weightagePercent)}") }
@@ -3725,7 +3763,7 @@ fun CurrentSemesterMarksView(marksData: List<CourseMark>, mergeMarks: Boolean) {
                         list.add(
                             UiMark(
                                 courseCode = code,
-                                courseType = remaining.courseType,
+                                courseType = compLabel,
                                 courseTitle = remaining.courseTitle,
                                 gainedRaw = remTotals.first,
                                 totalRaw = remTotals.second,
@@ -3736,8 +3774,9 @@ fun CurrentSemesterMarksView(marksData: List<CourseMark>, mergeMarks: Boolean) {
                 } else {
                     groupMarks.forEach { mark ->
                         val totals = getBestAttemptTotals(mark)
+                        val compLabel = formatComponentLabel(mark.courseType)
                         val comp = UiMarkComponent(
-                            name = "Assessments",
+                            name = compLabel,
                             gainedRaw = totals.first,
                             totalRaw = totals.second,
                             details = mark.details.map { d -> UiMarkDetail(d.title, "${cleanMark(d.scoredMark)} / ${cleanMark(d.maxMark)}", "${cleanMark(d.weightageMark)} / ${cleanMark(d.weightagePercent)}") }
@@ -3745,7 +3784,7 @@ fun CurrentSemesterMarksView(marksData: List<CourseMark>, mergeMarks: Boolean) {
                         list.add(
                             UiMark(
                                 courseCode = code,
-                                courseType = mark.courseType,
+                                courseType = compLabel,
                                 courseTitle = mark.courseTitle,
                                 gainedRaw = totals.first,
                                 totalRaw = totals.second,
@@ -3785,6 +3824,19 @@ fun CurrentSemesterMarksView(marksData: List<CourseMark>, mergeMarks: Boolean) {
     }
 }
 
+private fun formatComponentLabel(rawType: String): String {
+    val upper = rawType.trim().uppercase(Locale.ENGLISH)
+    return when {
+        upper.contains("ETH") || upper.contains("THEORY") || upper == "TH" -> "Theory"
+        upper.contains("ELA") || upper.contains("LAB") || upper == "LO" -> "Lab"
+        upper.contains("EPJ") || upper.contains("PJT") || upper.contains("PROJECT") -> "Project"
+        else -> rawType.trim()
+            .lowercase(Locale.ENGLISH)
+            .split(" ")
+            .joinToString(" ") { word -> word.replaceFirstChar { it.uppercase(Locale.ENGLISH) } }
+    }
+}
+
 @Composable
 fun MarksExpandableCard(mark: UiMark) {
     var expanded by remember { mutableStateOf(false) }
@@ -3806,9 +3858,23 @@ fun MarksExpandableCard(mark: UiMark) {
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Row(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    val codeHeader = if (mark.courseType.isNotBlank()) {
+                        "${mark.courseCode} • ${mark.courseType}"
+                    } else {
+                        mark.courseCode
+                    }
                     Text(
-                        text = "${mark.courseCode} - ${mark.courseTitle}",
+                        text = codeHeader,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = mark.courseTitle,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
@@ -3821,8 +3887,26 @@ fun MarksExpandableCard(mark: UiMark) {
             }
 
             Spacer(Modifier.height(10.dp))
-            Box(modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))) {
-                Box(modifier = Modifier.fillMaxWidth(progress).height(3.dp).clip(CircleShape).background(barColor))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(CircleShape)
+                    .background(premiumBorderColor())
+            ) {
+                if (progress > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress)
+                            .height(3.dp)
+                            .background(
+                                brush = Brush.horizontalGradient(
+                                    listOf(barColor.copy(alpha = 0.4f), barColor)
+                                ),
+                                shape = CircleShape
+                            )
+                    )
+                }
             }
             Spacer(Modifier.height(12.dp))
 
@@ -3851,8 +3935,26 @@ fun MarksExpandableCard(mark: UiMark) {
 
                                 val compProgress = if (comp.totalRaw > 0) (comp.gainedRaw / comp.totalRaw).toFloat().coerceIn(0f, 1f) else 0f
                                 val compBarColor = getMarksColor(comp.gainedRaw, comp.totalRaw)
-                                Box(modifier = Modifier.fillMaxWidth().height(2.dp).clip(CircleShape).background(MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))) {
-                                    Box(modifier = Modifier.fillMaxWidth(compProgress).height(2.dp).clip(CircleShape).background(compBarColor))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(2.dp)
+                                        .clip(CircleShape)
+                                        .background(premiumBorderColor())
+                                ) {
+                                    if (compProgress > 0f) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(compProgress)
+                                                .height(2.dp)
+                                                .background(
+                                                    brush = Brush.horizontalGradient(
+                                                        listOf(compBarColor.copy(alpha = 0.4f), compBarColor)
+                                                    ),
+                                                    shape = CircleShape
+                                                )
+                                        )
+                                    }
                                 }
                                 Spacer(Modifier.height(12.dp))
                             }
@@ -4338,7 +4440,9 @@ fun AcademicHistoryView(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Row(
-                                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
@@ -4390,13 +4494,22 @@ fun AcademicHistoryView(
                                             .clip(CircleShape)
                                             .background(MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f))
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth(fraction)
-                                                .height(4.dp)
-                                                .clip(CircleShape)
-                                                .background(barTint)
-                                        )
+                                        if (fraction > 0f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(fraction)
+                                                    .height(4.dp)
+                                                    .background(
+                                                        brush = Brush.horizontalGradient(
+                                                            listOf(
+                                                                barTint.copy(alpha = 0.4f),
+                                                                barTint
+                                                            )
+                                                        ),
+                                                        shape = CircleShape
+                                                    )
+                                            )
+                                        }
                                     }
 
                                     if (isCatExpanded && hasSubBaskets) {
@@ -4435,7 +4548,9 @@ fun AcademicHistoryView(
                                                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .padding(end = 8.dp)
                                                         )
                                                         Row(
                                                             verticalAlignment = Alignment.CenterVertically,
@@ -4465,13 +4580,22 @@ fun AcademicHistoryView(
                                                             .clip(CircleShape)
                                                             .background(MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f))
                                                     ) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .fillMaxWidth(subFraction)
-                                                                .height(3.dp)
-                                                                .clip(CircleShape)
-                                                                .background(subTint)
-                                                        )
+                                                        if (subFraction > 0f) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth(subFraction)
+                                                                    .height(3.dp)
+                                                                    .background(
+                                                                        brush = Brush.horizontalGradient(
+                                                                            listOf(
+                                                                                subTint.copy(alpha = 0.4f),
+                                                                                subTint
+                                                                            )
+                                                                        ),
+                                                                        shape = CircleShape
+                                                                    )
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
