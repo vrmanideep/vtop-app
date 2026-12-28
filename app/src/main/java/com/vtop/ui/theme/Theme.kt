@@ -47,6 +47,21 @@ enum class AuthState { FORM, LOADING_SEMESTERS, SELECT_SEMESTER, DOWNLOADING_DAT
 enum class DockPosition { TOP, BOTTOM, LEFT, RIGHT }
 enum class AppThemeMode { SYSTEM, LIGHT, DARK }
 
+val EventExamLightBg = Color(0xFFFEE2E2)
+val EventExamLightAccent = Color(0xFF991B1B)
+val EventExamDarkBg = Color(0xFF3F1215)
+val EventExamDarkAccent = Color(0xFFFCA5A5)
+
+val EventLabLightBg = Color(0xFFFEF3C7)
+val EventLabLightAccent = Color(0xFF92400E)
+val EventLabDarkBg = Color(0xFF3B2308)
+val EventLabDarkAccent = Color(0xFFFCD34D)
+
+val EventHolidayLightBg = Color(0xFFD1FAE5)
+val EventHolidayLightAccent = Color(0xFF065F46)
+val EventHolidayDarkBg = Color(0xFF092E22)
+val EventHolidayDarkAccent = Color(0xFF6EE7B7)
+
 object AppColors {
     private val isDark: Boolean
         @Composable get() = when (ThemeManager.themeMode.value) {
@@ -61,7 +76,15 @@ object AppColors {
     val danger: Color = VtopRed
     val warning: Color = VtopYellow
     val info: Color = VtopPrimaryBlue
+
+    val examBg: Color @Composable get() = if (isDark) EventExamDarkBg else EventExamLightBg
+    val examAccent: Color @Composable get() = if (isDark) EventExamDarkAccent else EventExamLightAccent
+    val labFatBg: Color @Composable get() = if (isDark) EventLabDarkBg else EventLabLightBg
+    val labFatAccent: Color @Composable get() = if (isDark) EventLabDarkAccent else EventLabLightAccent
+    val holidayBg: Color @Composable get() = if (isDark) EventHolidayDarkBg else EventHolidayLightBg
+    val holidayAccent: Color @Composable get() = if (isDark) EventHolidayDarkAccent else EventHolidayLightAccent
 }
+
 
 // Generates a complete cohesive palette from a single custom accent color
 private fun createCustomColorScheme(accent: Color, isDark: Boolean): ColorScheme {

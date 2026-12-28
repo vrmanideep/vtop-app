@@ -3,7 +3,6 @@
 package com.vtop.ui.screens.sub
 
 import android.annotation.SuppressLint
-import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -14,10 +13,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Event
@@ -42,6 +45,8 @@ import com.vtop.core.SessionManager
 import com.vtop.logic.AcademicCalendarSyncEngine
 import com.vtop.models.AcademicCalendarEvent
 import com.vtop.sync.SyncManager
+import com.vtop.ui.screens.main.*
+import com.vtop.ui.theme.*
 import com.vtop.utils.AnalyticsManager
 import com.vtop.utils.Vault
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +54,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
@@ -73,11 +79,6 @@ data class TimelineEvent(
     val monthYearHeader: String
 )
 
-// ====================================================================
-// Set `enableMerging = true` to combine consecutive days with the same
-// description (e.g., "Instructional Day" from the 4th to the 10th).
-// Set to `false` to show every single day individually.
-// ====================================================================
 private fun mergeConsecutiveEvents(events: List<TimelineEvent>, enableMerging: Boolean = true): List<TimelineEvent> {
     if (!enableMerging || events.isEmpty()) return events
     val merged = mutableListOf<TimelineEvent>()
@@ -88,7 +89,7 @@ private fun mergeConsecutiveEvents(events: List<TimelineEvent>, enableMerging: B
 
         val isAdjacent = ChronoUnit.DAYS.between(current.endDate, next.startDate) == 1L
         val isSameTitle = current.title.equals(next.title, ignoreCase = true)
-        val isSameMonth = current.startDate.monthValue == next.startDate.monthValue // Keeps tab filters clean
+        val isSameMonth = current.startDate.monthValue == next.startDate.monthValue
 
         if (isAdjacent && isSameTitle && isSameMonth) {
             current = current.copy(
@@ -135,8 +136,10 @@ fun AcademicCalendarScreen(onBack: () -> Unit) {
                             withContext(Dispatchers.Main) { availableSemesters = fetched }
                         }
                     }
-                } catch (_: Exception) {}
-                finally { isFetchingSemesters = false }
+                } catch (_: Exception) {
+                } finally {
+                    isFetchingSemesters = false
+                }
             }
         }
     }
@@ -216,9 +219,10 @@ fun AcademicCalendarScreen(onBack: () -> Unit) {
 
             val dateObj = try {
                 LocalDate.parse(safeDateStr, parseFormatter)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 return@mapNotNull null
             }
+
             var cleanTitle = event.particulars
                 .replace(" - General (Semester)", "")
                 .replace(" - Combined", "")
@@ -239,6 +243,7 @@ fun AcademicCalendarScreen(onBack: () -> Unit) {
             else if (cleanTitle.contains("Instructional Day", ignoreCase = true) && !cleanTitle.contains("No ", ignoreCase = true) && !cleanTitle.contains("Non ", ignoreCase = true)) cleanTitle = "Instructional Day"
 
             val category = when {
+                cleanTitle.contains("Lab FAT", true) -> "Lab FAT"
                 cleanTitle.contains("Exam", true) || catRegex.containsMatchIn(cleanTitle) || fatRegex.containsMatchIn(cleanTitle) -> "Exam"
                 cleanTitle.contains("Holiday", true) || cleanTitle.contains("no instructional", true) || cleanTitle.contains("non instructional", true) || cleanTitle.contains("VITOPIA", true) -> "Holiday"
                 else -> "Event"
@@ -257,31 +262,39 @@ fun AcademicCalendarScreen(onBack: () -> Unit) {
             )
         }.sortedBy { it.startDate }
 
-        // Apply dynamic merging
         mergeConsecutiveEvents(unmerged, enableMerging = true)
     }
 
-    val currentMonthHeader = remember(todayDate) { todayDate.format(DateTimeFormatter.ofPattern("MMM-yyyy", Locale.ENGLISH)).uppercase(Locale.getDefault()) }
-
-    val filterOptions = remember(parsedTimeline) {
-        parsedTimeline.map { it.monthYearHeader }.distinct()
+    val months = remember(parsedTimeline) {
+        parsedTimeline.map { YearMonth.from(it.startDate) }.distinct().sorted()
     }
 
-    var selectedFilter by remember(filterOptions) {
-        mutableStateOf(
-            if (filterOptions.contains(currentMonthHeader)) currentMonthHeader
-            else filterOptions.firstOrNull() ?: ""
-        )
+    val eventsByDate = remember(parsedTimeline) {
+        val map = mutableMapOf<LocalDate, MutableList<TimelineEvent>>()
+        parsedTimeline.forEach { ev ->
+            var cursor = ev.startDate
+            while (!cursor.isAfter(ev.endDate)) {
+                map.getOrPut(cursor) { mutableListOf() }.add(ev)
+                cursor = cursor.plusDays(1)
+            }
+        }
+        map
     }
 
-    val filteredEvents = remember(parsedTimeline, selectedFilter) {
-        parsedTimeline.filter { it.monthYearHeader == selectedFilter }
+    val currentYearMonth = remember(todayDate) { YearMonth.from(todayDate) }
+    val initialPage = remember(months, currentYearMonth) {
+        months.indexOf(currentYearMonth).takeIf { it >= 0 }
+            ?: if (months.isNotEmpty() && currentYearMonth.isBefore(months.first())) 0
+            else (months.size - 1).coerceAtLeast(0)
     }
 
-    val nextExam = remember(parsedTimeline) { parsedTimeline.firstOrNull { it.category == "Exam" && !it.endDate.isBefore(todayDate) } }
+    val nextExam = remember(parsedTimeline) {
+        parsedTimeline.firstOrNull { (it.category == "Exam" || it.category == "Lab FAT") && !it.endDate.isBefore(todayDate) }
+    }
     val nextHoliday = remember(parsedTimeline) { parsedTimeline.firstOrNull { it.category == "Holiday" && !it.endDate.isBefore(todayDate) } }
 
     val listState = rememberLazyListState()
+    val headerFormatter = remember { DateTimeFormatter.ofPattern("MMM-yyyy", Locale.ENGLISH) }
 
     Scaffold(
         topBar = {
@@ -299,7 +312,8 @@ fun AcademicCalendarScreen(onBack: () -> Unit) {
                         modifier = Modifier
                             .padding(end = 8.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .background(premiumSurfaceColor())
+                            .border(1.dp, premiumBorderColor(), RoundedCornerShape(16.dp))
                             .clickable { showSemesterSheet = true }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -318,69 +332,77 @@ fun AcademicCalendarScreen(onBack: () -> Unit) {
                         Icon(Icons.Default.Refresh, contentDescription = "Force Full Sync")
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = MaterialTheme.colorScheme.background)
-            )
-        },
-        floatingActionButton = {
-            val showFab = remember(listState.firstVisibleItemIndex, selectedFilter, filterOptions) {
-                if (selectedFilter == currentMonthHeader) {
-                    val todayIndex = filteredEvents.indexOfFirst { !it.endDate.isBefore(todayDate) }
-                    todayIndex != -1 && kotlin.math.abs(listState.firstVisibleItemIndex - (todayIndex + 1)) > 5
-                } else {
-                    filterOptions.contains(currentMonthHeader)
-                }
-            }
-
-            AnimatedVisibility(visible = showFab, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
-                ExtendedFloatingActionButton(
-                    onClick = {
-                        if (filterOptions.contains(currentMonthHeader)) {
-                            selectedFilter = currentMonthHeader
-                            coroutineScope.launch {
-                                kotlinx.coroutines.delay(50)
-                                val todayIndex = parsedTimeline.filter { it.monthYearHeader == currentMonthHeader }
-                                    .indexOfFirst { !it.endDate.isBefore(todayDate) }
-                                if (todayIndex != -1) {
-                                    listState.scrollToItem(index = todayIndex + 1)
-                                }
-                            }
-                        }
-                    },
-                    icon = { Icon(Icons.Default.Today, "Today") },
-                    text = { Text("Jump to Today", fontWeight = FontWeight.Bold) },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color.Transparent,
+                    scrolledContainerColor = MaterialTheme.colorScheme.background
                 )
-            }
+            )
         },
         containerColor = MaterialTheme.colorScheme.background
     ) { paddingValues ->
         Column(modifier = Modifier.fillMaxSize().padding(paddingValues)) {
             if (showSemesterSheet) {
                 val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-                val groupedSemesters = remember(availableSemesters) { availableSemesters.groupBy { extractYearFromSemId(it.id) }.toSortedMap(compareByDescending { it }) }
+                val groupedSemesters = remember(availableSemesters) {
+                    availableSemesters.groupBy { extractYearFromSemId(it.id) }.toSortedMap(compareByDescending { it })
+                }
                 val yearTabs = groupedSemesters.keys.toList()
-                var selectedYearTab by remember { mutableStateOf(extractYearFromSemId(selectedSemId).takeIf { yearTabs.contains(it) } ?: yearTabs.firstOrNull() ?: "") }
+                var selectedYearTab by remember {
+                    mutableStateOf(extractYearFromSemId(selectedSemId).takeIf { yearTabs.contains(it) } ?: yearTabs.firstOrNull() ?: "")
+                }
 
-                ModalBottomSheet(onDismissRequest = { showSemesterSheet = false }, sheetState = sheetState, containerColor = premiumSurfaceColor()) {
+                ModalBottomSheet(
+                    onDismissRequest = { showSemesterSheet = false },
+                    sheetState = sheetState,
+                    containerColor = premiumSurfaceColor()
+                ) {
                     Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.7f)) {
-                        Text("Select Semester", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 16.dp))
+                        Text(
+                            "Select Semester",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 16.dp)
+                        )
                         if (isFetchingSemesters) {
-                            Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                            Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
+                            }
                         } else if (yearTabs.isEmpty()) {
-                            Text("No semesters available.", modifier = Modifier.fillMaxWidth().padding(32.dp), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "No semesters available.",
+                                modifier = Modifier.fillMaxWidth().padding(32.dp),
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         } else {
                             ScrollableTabRow(
                                 selectedTabIndex = yearTabs.indexOf(selectedYearTab).coerceAtLeast(0),
-                                containerColor = Color.Transparent, edgePadding = 24.dp,
+                                containerColor = Color.Transparent,
+                                edgePadding = 24.dp,
                                 divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)) },
                                 indicator = { tabPositions ->
                                     val index = yearTabs.indexOf(selectedYearTab).coerceAtLeast(0)
-                                    if (index < tabPositions.size) TabRowDefaults.SecondaryIndicator(modifier = Modifier.tabIndicatorOffset(tabPositions[index]), color = MaterialTheme.colorScheme.primary)
+                                    if (index < tabPositions.size) {
+                                        TabRowDefaults.SecondaryIndicator(
+                                            modifier = Modifier.tabIndicatorOffset(tabPositions[index]),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                             ) {
                                 yearTabs.forEach { year ->
-                                    Tab(selected = year == selectedYearTab, onClick = { selectedYearTab = year }, text = { Text(year, fontWeight = if (year == selectedYearTab) FontWeight.Bold else FontWeight.Medium, color = if (year == selectedYearTab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) })
+                                    Tab(
+                                        selected = year == selectedYearTab,
+                                        onClick = { selectedYearTab = year },
+                                        text = {
+                                            Text(
+                                                year,
+                                                fontWeight = if (year == selectedYearTab) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (year == selectedYearTab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    )
                                 }
                             }
                             val semestersInActiveYear = groupedSemesters[selectedYearTab] ?: emptyList()
@@ -388,11 +410,26 @@ fun AcademicCalendarScreen(onBack: () -> Unit) {
                                 items(items = semestersInActiveYear) { option ->
                                     val isSelected = option.id == selectedSemId
                                     Row(
-                                        modifier = Modifier.fillMaxWidth().clickable { selectedSemId = option.id; selectedSemName = option.name; showSemesterSheet = false }.padding(horizontal = 24.dp, vertical = 16.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                selectedSemId = option.id
+                                                selectedSemName = option.name
+                                                showSemesterSheet = false
+                                            }
+                                            .padding(horizontal = 24.dp, vertical = 16.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(option.name, color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                                        if (isSelected) Icon(Icons.Default.Check, "Selected", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                        Text(
+                                            option.name,
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                            fontSize = 15.sp,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (isSelected) {
+                                            Icon(Icons.Default.Check, "Selected", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                        }
                                     }
                                 }
                             }
@@ -407,17 +444,38 @@ fun AcademicCalendarScreen(onBack: () -> Unit) {
                         if (syncError == "RECONNECTING") {
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.height(16.dp))
-                            Text("Reconnecting to VTOP...\n$globalSyncStatus", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp, textAlign = TextAlign.Center)
+                            Text(
+                                "Reconnecting to VTOP...\n$globalSyncStatus",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 15.sp,
+                                textAlign = TextAlign.Center
+                            )
                         } else if (isSyncing) {
                             if (syncTotalSteps > 0) {
                                 val progress = syncCompletedSteps.toFloat() / syncTotalSteps.toFloat()
-                                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(0.8f).height(8.dp).clip(RoundedCornerShape(4.dp)), color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.surfaceVariant, strokeCap = StrokeCap.Round)
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier.fillMaxWidth(0.8f).height(8.dp).clip(RoundedCornerShape(4.dp)),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                    strokeCap = StrokeCap.Round
+                                )
                                 Spacer(Modifier.height(16.dp))
-                                Text("Syncing $selectedSemName\nMonth $syncCompletedSteps of $syncTotalSteps", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp, textAlign = TextAlign.Center)
+                                Text(
+                                    "Syncing $selectedSemName\nMonth $syncCompletedSteps of $syncTotalSteps",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 15.sp,
+                                    textAlign = TextAlign.Center
+                                )
                             } else {
                                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                                 Spacer(Modifier.height(16.dp))
-                                Text("Initializing calendar sync...", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp, textAlign = TextAlign.Center)
+                                Text(
+                                    "Initializing calendar sync...",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 15.sp,
+                                    textAlign = TextAlign.Center
+                                )
                             }
                         } else if (syncError != null) {
                             Icon(Icons.Default.Event, null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.error.copy(alpha = 0.5f))
@@ -426,49 +484,378 @@ fun AcademicCalendarScreen(onBack: () -> Unit) {
                             Spacer(Modifier.height(8.dp))
                             Text(syncError!!, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, textAlign = TextAlign.Center)
                             Spacer(Modifier.height(24.dp))
-                            Button(onClick = { fetchCalendar(selectedSemId, false) }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)) { Text("Retry Sync", fontWeight = FontWeight.Bold) }
+                            Button(
+                                onClick = { fetchCalendar(selectedSemId, false) },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                            ) { Text("Retry Sync", fontWeight = FontWeight.Bold) }
                         } else {
                             Icon(Icons.Default.Event, null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
                             Spacer(Modifier.height(16.dp))
-                            Text("No calendar events found.\nTap the refresh icon at the top to sync.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 16.sp, textAlign = TextAlign.Center)
+                            Text(
+                                "No calendar events found.\nTap the refresh icon at the top to sync.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 16.sp,
+                                textAlign = TextAlign.Center
+                            )
                         }
                     }
                 }
-            }
-            else {
-                if (filterOptions.isNotEmpty()) {
-                    CategoryFilters(
-                        options = filterOptions,
-                        selectedOption = selectedFilter,
-                        onOptionSelected = { selectedFilter = it }
-                    )
-                }
+            } else {
+                key(selectedSemId, months.size) {
+                    val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { months.size })
+                    var selectedDate by remember { mutableStateOf<LocalDate?>(null) }
 
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 80.dp, start = 16.dp, end = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    item {
-                        if (nextExam != null || nextHoliday != null) {
-                            NextEventDashboard(nextExam, nextHoliday, todayDate)
-                            Spacer(Modifier.height(4.dp))
+                    val currentMonth = months.getOrElse(pagerState.currentPage.coerceIn(0, (months.size - 1).coerceAtLeast(0))) { currentYearMonth }
+                    val currentMonthHeader = currentMonth.format(headerFormatter).uppercase(Locale.getDefault())
+
+                    val monthEvents = remember(parsedTimeline, currentMonthHeader) {
+                        parsedTimeline.filter { it.monthYearHeader == currentMonthHeader }
+                    }
+
+                    val displayedEvents = remember(monthEvents, selectedDate) {
+                        val sel = selectedDate
+                        if (sel == null) {
+                            monthEvents
+                        } else {
+                            monthEvents.filter { !sel.isBefore(it.startDate) && !sel.isAfter(it.endDate) }
                         }
                     }
 
-                    if (filteredEvents.isEmpty()) {
-                        item {
-                            Text("No events scheduled for $selectedFilter.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(32.dp), textAlign = TextAlign.Center)
+                    LaunchedEffect(pagerState.currentPage) {
+                        selectedDate = null
+                    }
+
+                    val filterOptions = remember(months) {
+                        months.map { it.format(headerFormatter).uppercase(Locale.getDefault()) }
+                    }
+
+                    val todayMonthIndex = months.indexOf(currentYearMonth)
+
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            CategoryFilters(
+                                options = filterOptions,
+                                selectedOption = currentMonthHeader,
+                                onOptionSelected = { clicked ->
+                                    val idx = filterOptions.indexOf(clicked)
+                                    if (idx >= 0) {
+                                        coroutineScope.launch { pagerState.animateScrollToPage(idx) }
+                                    }
+                                }
+                            )
+
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = 96.dp, start = 16.dp, end = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                if (nextExam != null || nextHoliday != null) {
+                                    item(key = "dashboard") {
+                                        NextEventDashboard(nextExam, nextHoliday, todayDate)
+                                    }
+                                }
+
+                                item(key = "month_grid") {
+                                    CalendarMonthCard(
+                                        months = months,
+                                        pagerState = pagerState,
+                                        today = todayDate,
+                                        selectedDate = selectedDate,
+                                        eventsByDate = eventsByDate,
+                                        onDayClick = { date ->
+                                            selectedDate = if (selectedDate == date) null else date
+                                        },
+                                        onStepMonth = { delta ->
+                                            val target = (pagerState.currentPage + delta).coerceIn(0, months.lastIndex)
+                                            if (target != pagerState.currentPage) {
+                                                coroutineScope.launch { pagerState.animateScrollToPage(target) }
+                                            }
+                                        }
+                                    )
+                                }
+
+                                item(key = "section_header") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        val label = selectedDate?.format(DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH))
+                                            ?: currentMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH))
+                                        Text(
+                                            text = label,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (selectedDate != null) {
+                                            Text(
+                                                text = "Show full month",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { selectedDate = null }
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (displayedEvents.isEmpty()) {
+                                    item(key = "empty_events") {
+                                        Text(
+                                            text = if (selectedDate != null) "No events on this day." else "No events scheduled for $currentMonthHeader.",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                } else {
+                                    items(items = displayedEvents) { event ->
+                                        TimelineEventRow(event = event, today = todayDate)
+                                    }
+                                }
+                            }
                         }
-                    } else {
-                        items(items = filteredEvents) { event ->
-                            TimelineEventRow(event = event, today = todayDate)
+
+                        if (todayMonthIndex >= 0 && pagerState.currentPage != todayMonthIndex) {
+                            ExtendedFloatingActionButton(
+                                onClick = {
+                                    selectedDate = null
+                                    coroutineScope.launch { pagerState.animateScrollToPage(todayMonthIndex) }
+                                },
+                                icon = { Icon(Icons.Default.Today, "Today") },
+                                text = { Text("Jump to Today", fontWeight = FontWeight.Bold) },
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(16.dp)
+                            )
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@SuppressLint("NewApi")
+@Composable
+private fun CalendarMonthCard(
+    months: List<YearMonth>,
+    pagerState: androidx.compose.foundation.pager.PagerState,
+    today: LocalDate,
+    selectedDate: LocalDate?,
+    eventsByDate: Map<LocalDate, List<TimelineEvent>>,
+    onDayClick: (LocalDate) -> Unit,
+    onStepMonth: (Int) -> Unit
+) {
+    val activeMonth = months[pagerState.currentPage.coerceIn(months.indices)]
+    val monthTitle = activeMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH))
+    val dayHeaders = remember { listOf("S", "M", "T", "W", "T", "F", "S") }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = premiumSurfaceColor()),
+        border = BorderStroke(1.dp, premiumBorderColor())
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = monthTitle,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Black,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(
+                        onClick = { onStepMonth(-1) },
+                        enabled = pagerState.currentPage > 0,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = "Previous month",
+                            tint = if (pagerState.currentPage > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                        )
+                    }
+                    IconButton(
+                        onClick = { onStepMonth(1) },
+                        enabled = pagerState.currentPage < months.lastIndex,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Next month",
+                            tint = if (pagerState.currentPage < months.lastIndex) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                        )
+                    }
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth()) {
+                dayHeaders.forEach { day ->
+                    Text(
+                        text = day,
+                        modifier = Modifier.weight(1f),
+                        textAlign = TextAlign.Center,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top
+            ) { page ->
+                val ym = months[page]
+                val firstOfMonth = ym.atDay(1)
+                // Sunday = 0, Monday = 1, ..., Saturday = 6
+                val leadingEmpty = firstOfMonth.dayOfWeek.value % 7
+                val daysInMonth = ym.lengthOfMonth()
+                val totalCells = ((leadingEmpty + daysInMonth + 6) / 7) * 7
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (week in 0 until totalCells / 7) {
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            for (dow in 0..6) {
+                                val cellIndex = week * 7 + dow
+                                val dayNum = cellIndex - leadingEmpty + 1
+                                if (dayNum in 1..daysInMonth) {
+                                    val date = ym.atDay(dayNum)
+                                    val dayEvents = eventsByDate[date].orEmpty()
+                                    val isToday = date == today
+                                    val isSelected = date == selectedDate
+
+                                    val hasExam = dayEvents.any { it.category.equals("Exam", true) }
+                                    val hasLabFat = dayEvents.any { it.category.equals("Lab FAT", true) }
+                                    val hasHoliday = dayEvents.any { it.category.equals("Holiday", true) }
+                                    val markerColor = when {
+                                        hasExam -> AppColors.examAccent
+                                        hasLabFat -> AppColors.labFatAccent
+                                        hasHoliday -> AppColors.holidayAccent
+                                        else -> Color.Transparent
+                                    }
+
+                                    val bgColor = when {
+                                        isToday -> MaterialTheme.colorScheme.primary
+                                        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                        hasExam -> AppColors.examBg
+                                        hasLabFat -> AppColors.labFatBg
+                                        hasHoliday -> AppColors.holidayBg
+                                        else -> Color.Transparent
+                                    }
+
+                                    val textColor = when {
+                                        isToday -> MaterialTheme.colorScheme.onPrimary
+                                        isSelected -> MaterialTheme.colorScheme.primary
+                                        hasExam -> AppColors.examAccent
+                                        hasLabFat -> AppColors.labFatAccent
+                                        hasHoliday -> AppColors.holidayAccent
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    }
+
+                                    val borderColor = if (isSelected && !isToday) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        Color.Transparent
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .aspectRatio(1f)
+                                            .padding(2.dp)
+                                            .clip(CircleShape)
+                                            .background(bgColor)
+                                            .border(1.dp, borderColor, CircleShape)
+                                            .clickable { onDayClick(date) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Text(
+                                                text = dayNum.toString(),
+                                                fontSize = 13.sp,
+                                                fontWeight = if (isToday || isSelected || hasExam || hasLabFat || hasHoliday) FontWeight.Bold else FontWeight.Medium,
+                                                color = textColor,
+                                                maxLines = 1
+                                            )
+                                            if (markerColor != Color.Transparent && !isToday) {
+                                                Spacer(Modifier.height(2.dp))
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(4.dp)
+                                                        .background(markerColor, CircleShape)
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Spacer(modifier = Modifier.weight(1f).aspectRatio(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CalendarLegendItem(color = AppColors.examAccent, label = "Exam")
+                CalendarLegendItem(color = AppColors.labFatAccent, label = "Lab FAT")
+                CalendarLegendItem(color = AppColors.holidayAccent, label = "Holiday")
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalendarLegendItem(color: Color, label: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .background(color, CircleShape)
+        )
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
     }
 }
 
@@ -505,6 +892,7 @@ fun NextEventDashboard(nextExam: TimelineEvent?, nextHoliday: TimelineEvent?, to
     val context = LocalContext.current
     Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         if (nextExam != null) {
+            val examAccent = if (nextExam.category.equals("Lab FAT", true)) AppColors.labFatAccent else AppColors.examAccent
             CountdownCard(
                 modifier = Modifier
                     .weight(1f)
@@ -515,11 +903,11 @@ fun NextEventDashboard(nextExam: TimelineEvent?, nextHoliday: TimelineEvent?, to
                     },
                 event = nextExam,
                 today = today,
-                accentColor = Color(0xFF8B5CF6)
+                accentColor = examAccent
             )
         }
         if (nextHoliday != null) {
-            CountdownCard(Modifier.weight(1f).fillMaxHeight(), nextHoliday, today, Color(0xFF4ADE80))
+            CountdownCard(Modifier.weight(1f).fillMaxHeight(), nextHoliday, today, AppColors.holidayAccent)
         }
     }
 }
@@ -534,7 +922,6 @@ fun CountdownCard(modifier: Modifier, event: TimelineEvent, today: LocalDate, ac
         else -> "In $days days"
     }
 
-    // Format strictly as dd-MMM-yy (e.g., 28-Sep-26) using only the start date
     val formatter = remember { DateTimeFormatter.ofPattern("dd-MMM-yy", Locale.ENGLISH) }
     val exactDate = event.startDate.format(formatter)
 
@@ -556,6 +943,7 @@ fun CountdownCard(modifier: Modifier, event: TimelineEvent, today: LocalDate, ac
         }
     }
 }
+
 @Composable
 fun TimelineEventRow(event: TimelineEvent, today: LocalDate) {
     val isToday = !today.isBefore(event.startDate) && !today.isAfter(event.endDate)
@@ -563,16 +951,17 @@ fun TimelineEventRow(event: TimelineEvent, today: LocalDate) {
     val isHoliday = event.category.equals("Holiday", true)
     val isNoInstructional = event.title.contains("No Instructional", true)
     val isInstructional = event.title.contains("Instructional Day", true) && !isNoInstructional
+    val isLabFat = event.category.equals("Lab FAT", true)
     val isExam = event.category.equals("Exam", true)
 
     val cardBg = if (isToday) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f) else premiumSurfaceColor()
     val cardBorder = if (isToday) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else premiumBorderColor()
 
     val dotColor = when {
-        isHoliday -> Color(0xFFF59E0B) // Orange
-        isExam -> Color(0xFF8B5CF6) // Purple
-        isInstructional -> Color.Transparent
-        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f) // Gray for No Instructional Day/Misc
+        isExam -> AppColors.examAccent
+        isLabFat -> AppColors.labFatAccent
+        isHoliday -> AppColors.holidayAccent
+        else -> Color.Transparent
     }
 
     val isMultiDay = event.startDate != event.endDate
@@ -587,7 +976,6 @@ fun TimelineEventRow(event: TimelineEvent, today: LocalDate) {
             modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 20.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Flexible width container to prevent line-wrapping on double digits
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.widthIn(min = 48.dp)
@@ -595,7 +983,7 @@ fun TimelineEventRow(event: TimelineEvent, today: LocalDate) {
                 if (isMultiDay) {
                     Text(
                         text = "${event.displayStartDayNum.toInt()}-${event.displayEndDayNum.toInt()}",
-                        fontSize = 17.sp, // Scaled down slightly to fit cleanly
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
