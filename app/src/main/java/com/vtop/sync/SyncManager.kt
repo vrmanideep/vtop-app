@@ -870,6 +870,7 @@ object SyncManager {
     private fun syncOutings(context: Context, client: VtopClient, authorizedId: String) {
         TelemetryTracer.trace("Outings", TelemetryModule.SYNC) {
             val oldOutings = Vault.getOutings(context) ?: emptyList()
+            client.fetchLeaveSelectionRawHtml(authorizedId, null)
             val genHtml = client.fetchGeneralOutingRawHtml(authorizedId, null)
             val weekHtml = client.fetchWeekendOutingRawHtml(authorizedId, null)
             val vacHtml = client.fetchVacationOutingRawHtml(authorizedId, null)
@@ -900,8 +901,8 @@ object SyncManager {
 
             if (availableDates.isNotEmpty()) {
                 val allEvents = mutableListOf<AcademicCalendarEvent>()
-                availableDates.forEachIndexed { idx, dateStr ->
-                    val html = client.fetchCalendarRawHtml(semId, dateStr, "ALL", idx == 0)
+                availableDates.forEach { dateStr ->
+                    val html = client.fetchCalendarRawHtml(semId, dateStr, "ALL", false)
                     if (!html.isNullOrBlank()) {
                         val monthlyEvents = CalendarParser.parseCalendarHtml(html)
                         allEvents.addAll(monthlyEvents)

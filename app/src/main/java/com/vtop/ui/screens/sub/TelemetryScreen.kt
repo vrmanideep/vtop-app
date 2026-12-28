@@ -4,8 +4,13 @@ package com.vtop.ui.screens.sub
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -14,10 +19,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -61,14 +68,17 @@ import com.vtop.telemetry.model.TelemetryModule
 import com.vtop.telemetry.viewer.TelemetryFilter
 import com.vtop.telemetry.viewer.TelemetrySessionInfo
 import com.vtop.telemetry.viewer.TelemetryViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URI
 import java.net.URLDecoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.time.Duration.Companion.seconds
 
 private val StatusInfoColor = Color(0xFF3B82F6)
 private val StatusWarnColor = Color(0xFFF59E0B)
@@ -107,25 +117,23 @@ private data class PairedHttpCall(
     val responseEvent: TelemetryEvent
 )
 
-@Suppress("SENSELESS_COMPARISON")
 private fun extractDurationMs(event: TelemetryEvent): Long? {
-    val meta = event.metadata.orEmpty()
+    val meta = event.metadata
     when (val metaVal = meta["durationMs"]) {
         is Number -> return metaVal.toLong()
         is String -> metaVal.toLongOrNull()?.let { return it }
     }
-    val msgMatch = Regex("""\((\d+)ms\)""").find(event.message.orEmpty())
+    val msgMatch = Regex("""\((\d+)ms\)""").find(event.message)
     return msgMatch?.groupValues?.getOrNull(1)?.toLongOrNull()
 }
 
-@Suppress("SENSELESS_COMPARISON")
 private fun extractStatusCode(event: TelemetryEvent): Int? {
-    val meta = event.metadata.orEmpty()
+    val meta = event.metadata
     when (val metaVal = meta["status"]) {
         is Number -> return metaVal.toInt()
         is String -> metaVal.toIntOrNull()?.let { return it }
     }
-    val msgMatch = Regex("""<--\s*(\d{3})\b""").find(event.message.orEmpty())
+    val msgMatch = Regex("""<--\s*(\d{3})\b""").find(event.message)
     return msgMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
 }
 
@@ -152,17 +160,16 @@ private fun formatFormEncodedBlock(raw: String): String {
     }
 }
 
-@Suppress("SENSELESS_COMPARISON")
 private fun buildPairedHttpCalls(events: List<TelemetryEvent>): List<PairedHttpCall> {
     val chronological = events.sortedBy { it.timestamp }
     val pendingQueue = ArrayDeque<PendingHttpRequest>()
     val calls = mutableListOf<PairedHttpCall>()
 
     chronological.forEachIndexed { idx, ev ->
-        val evTag = ev.tag.orEmpty()
-        val evMsg = ev.message.orEmpty()
-        val evMeta = ev.metadata.orEmpty()
-        val evLevelName = ev.level?.name.orEmpty()
+        val evTag = ev.tag
+        val evMsg = ev.message
+        val evMeta = ev.metadata
+        val evLevelName = ev.level.name
 
         val isHttpTag = evTag.equals("HTTP", ignoreCase = true) ||
                 evMsg.startsWith("-->") ||
@@ -204,7 +211,7 @@ private fun buildPairedHttpCalls(events: List<TelemetryEvent>): List<PairedHttpC
 
             calls.add(
                 PairedHttpCall(
-                    uid = "res_${idx}_${ev.id.orEmpty()}_${ev.timestamp}",
+                    uid = "res_${idx}_${ev.id}_${ev.timestamp}",
                     method = method,
                     path = path,
                     fullUrl = rawUrl.ifBlank { path },
@@ -222,13 +229,13 @@ private fun buildPairedHttpCalls(events: List<TelemetryEvent>): List<PairedHttpC
 
     pendingQueue.forEachIndexed { idx, pending ->
         val reqEv = pending.event
-        val reqMeta = reqEv.metadata.orEmpty()
+        val reqMeta = reqEv.metadata
         val rawUrl = reqMeta["url"]?.toString().orEmpty()
         val method = reqMeta["method"]?.toString().orEmpty().ifBlank { "REQ" }
-        val path = if (rawUrl.isNotBlank()) extractEndpointPath(rawUrl) else reqEv.message.orEmpty()
+        val path = if (rawUrl.isNotBlank()) extractEndpointPath(rawUrl) else reqEv.message
         calls.add(
             PairedHttpCall(
-                uid = "req_${idx}_${reqEv.id.orEmpty()}_${reqEv.timestamp}",
+                uid = "req_${idx}_${reqEv.id}_${reqEv.timestamp}",
                 method = method,
                 path = path,
                 fullUrl = rawUrl.ifBlank { path },
@@ -246,11 +253,45 @@ private fun buildPairedHttpCalls(events: List<TelemetryEvent>): List<PairedHttpC
     return calls.sortedByDescending { it.startTimestamp }
 }
 
+private const val SAFE_CLIPBOARD_LIMIT = 250_000
+
 @Suppress("UsePropertyAccessSyntax")
 private fun copyToClipboard(context: Context, label: String, text: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-    clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
-    Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
+    if (text.length > SAFE_CLIPBOARD_LIMIT) {
+        shareAsTextFile(context, label, text)
+        return
+    }
+    try {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
+    } catch (_: Exception) {
+        shareAsTextFile(context, label, text)
+    }
+}
+
+private fun shareAsTextFile(context: Context, label: String, text: String) {
+    try {
+        val safeName = label.lowercase(Locale.ENGLISH).replace(Regex("[^a-z0-9]+"), "_").trim('_')
+        val outFile = File(context.cacheDir, "${safeName}_${System.currentTimeMillis()}.txt")
+        outFile.writeText(text, Charsets.UTF_8)
+
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.provider",
+            outFile
+        )
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, label)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        Toast.makeText(context, "Too large for clipboard — sharing as file", Toast.LENGTH_SHORT).show()
+        context.startActivity(Intent.createChooser(shareIntent, "Share $label"))
+    } catch (_: Exception) {
+        Toast.makeText(context, "Unable to copy or share $label.", Toast.LENGTH_SHORT).show()
+    }
 }
 
 private fun shareZipFile(context: Context, zipFile: File, subject: String) {
@@ -273,7 +314,6 @@ private fun shareZipFile(context: Context, zipFile: File, subject: String) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Suppress("SENSELESS_COMPARISON")
 @Composable
 fun TelemetryScreen(
     vm: TelemetryViewModel = viewModel(),
@@ -304,8 +344,8 @@ fun TelemetryScreen(
     var selectedViewTab by remember { mutableIntStateOf(0) }
 
     val importArchiveLauncher = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.OpenDocument()
-            ) { uri ->
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
         if (uri != null) {
             vm.importArchive(uri) { result ->
                 val importedCount = result.importedSessions.size
@@ -338,7 +378,7 @@ fun TelemetryScreen(
         val sessionId = current?.sessionId
         if (sessionId == null) {
             while (true) {
-                delay(1000L)
+                delay(1.seconds)
                 vm.refreshSessions()
             }
         } else if (!vm.isImportedSession(current)) {
@@ -354,7 +394,7 @@ fun TelemetryScreen(
                         vm.openSession(latestInfo)
                     }
                 }
-                delay(1000L)
+                delay(1.seconds)
             }
         }
     }
@@ -369,11 +409,11 @@ fun TelemetryScreen(
         val filtered = when (activeSeverityFilter) {
             QuickSeverityFilter.ALL -> events
             QuickSeverityFilter.ERRORS -> events.filter {
-                val lvl = it.level?.name.orEmpty()
+                val lvl = it.level.name
                 lvl.equals("ERROR", true) || lvl.equals("FATAL", true)
             }
             QuickSeverityFilter.WARNINGS -> events.filter {
-                it.level?.name.orEmpty().startsWith("WARN", true)
+                it.level.name.startsWith("WARN", true)
             }
             QuickSeverityFilter.SLOW -> events.filter {
                 (extractDurationMs(it) ?: 0L) >= 2000L
@@ -938,7 +978,7 @@ fun TelemetryScreen(
                             selectedViewTab = 0
                             activeSeverityFilter = QuickSeverityFilter.ALL
                             val errIdx = displayedEvents.indexOfFirst {
-                                val lvl = it.level?.name.orEmpty()
+                                val lvl = it.level.name
                                 lvl.equals("ERROR", true) || lvl.equals("FATAL", true)
                             }
                             if (errIdx >= 0) {
@@ -971,7 +1011,7 @@ fun TelemetryScreen(
                 ) {
                     itemsIndexed(
                         items = displayedEvents,
-                        key = { idx, event -> "${idx}_${event.id.orEmpty()}_${event.timestamp}" }
+                        key = { idx, event -> "${idx}_${event.id}_${event.timestamp}" }
                     ) { _, event ->
                         TelemetryEventCard(event = event) {
                             selectedEvent = event
@@ -1577,13 +1617,60 @@ private fun HttpInspectorCallCard(
     }
 }
 
-@Suppress("SENSELESS_COMPARISON")
+private suspend fun saveHtmlResponseToDownloads(
+    context: Context,
+    endpointPath: String,
+    timestampMillis: Long,
+    htmlContent: String
+): Result<Uri> = withContext(Dispatchers.IO) {
+    try {
+        val cleanSlug = endpointPath
+            .removePrefix("/vtop")
+            .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+            .trim('_')
+            .ifBlank { "response" }
+        val fileName = "vtop_${cleanSlug}_${timestampMillis}.html"
+
+        val uri: Uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, "text/html")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val inserted = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: return@withContext Result.failure(Exception("Unable to create file in Downloads"))
+
+            resolver.openOutputStream(inserted)?.use { out ->
+                out.write(htmlContent.toByteArray(Charsets.UTF_8))
+            } ?: return@withContext Result.failure(Exception("Unable to write HTML to Downloads"))
+
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(inserted, values, null, null)
+            inserted
+        } else {
+            @Suppress("DEPRECATION")
+            val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            if (!downloadsDir.exists()) downloadsDir.mkdirs()
+            val outFile = File(downloadsDir, fileName)
+            outFile.writeText(htmlContent, Charsets.UTF_8)
+            FileProvider.getUriForFile(context, "${context.packageName}.provider", outFile)
+        }
+
+        Result.success(uri)
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+}
+
 @Composable
 private fun TelemetryEventCard(event: TelemetryEvent, onClick: () -> Unit) {
-    val levelName = event.level?.name.orEmpty()
-    val moduleName = event.module?.name.orEmpty()
-    val tagText = event.tag.orEmpty()
-    val msgText = event.message.orEmpty()
+    val levelName = event.level.name
+    val moduleName = event.module.name
+    val tagText = event.tag
+    val msgText = event.message
     val levelColor = getLevelColor(levelName)
     val durationMs = remember(event) { extractDurationMs(event) }
 
@@ -1681,7 +1768,6 @@ private fun TelemetryEventCard(event: TelemetryEvent, onClick: () -> Unit) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Suppress("SENSELESS_COMPARISON")
 @Composable
 private fun EventDetailSheet(
     event: TelemetryEvent,
@@ -1689,34 +1775,57 @@ private fun EventDetailSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var expandRequestBlock by remember { mutableStateOf(true) }
     var expandResponseBlock by remember { mutableStateOf(true) }
+    var showRawJsonEnvelope by remember { mutableStateOf(false) }
+    var isSavingHtml by remember { mutableStateOf(false) }
     val gson = remember { com.google.gson.GsonBuilder().setPrettyPrinting().create() }
 
-    val levelName = event.level?.name.orEmpty()
-    val moduleName = event.module?.name.orEmpty()
-    val eventMeta = event.metadata.orEmpty()
+    val levelName = event.level.name
+    val moduleName = event.module.name
+    val eventMeta = event.metadata
 
     val levelColor = getLevelColor(levelName)
     val prettyResponseJson = remember(event) { gson.toJson(event) }
-    val prettyRequestJson = remember(pairedCall) {
-        pairedCall?.requestEvent?.let { gson.toJson(it) }
+
+    val rawRequestText = remember(event, pairedCall) {
+        val reqMeta = pairedCall?.requestEvent?.metadata
+        reqMeta?.get("rawRequest")?.toString()?.takeIf { it.isNotBlank() }
+            ?: eventMeta["rawRequest"]?.toString()?.takeIf { it.isNotBlank() }
+            ?: run {
+                val raw = reqMeta?.get("requestPayload")?.toString()
+                    ?: eventMeta["requestPayload"]?.toString()
+                    ?: reqMeta?.get("query")?.toString()
+                    ?: eventMeta["query"]?.toString()
+                raw?.takeIf { it.isNotBlank() }?.let { formatFormEncodedBlock(it) }
+            }
     }
-    val requestFormPayload = remember(event, pairedCall) {
-        val reqMeta = pairedCall?.requestEvent?.metadata.orEmpty()
-        val raw = reqMeta["requestPayload"]?.toString()
-            ?: eventMeta["requestPayload"]?.toString()
-            ?: reqMeta["query"]?.toString()
-            ?: eventMeta["query"]?.toString()
-        raw?.takeIf { it.isNotBlank() }?.let { formatFormEncodedBlock(it) }
+
+    val rawResponseText = remember(event, pairedCall) {
+        val resMeta = pairedCall?.responseEvent?.metadata
+        eventMeta["rawResponse"]?.toString()?.takeIf { it.isNotBlank() }
+            ?: resMeta?.get("rawResponse")?.toString()?.takeIf { it.isNotBlank() }
+            ?: eventMeta["responseBody"]?.toString()?.takeIf { it.isNotBlank() }
+            ?: resMeta?.get("responseBody")?.toString()?.takeIf { it.isNotBlank() }
     }
-    val responseBodyPreview = remember(event, pairedCall) {
-        val resMeta = pairedCall?.responseEvent?.metadata.orEmpty()
-        val raw = eventMeta["responseBody"]?.toString()
-            ?: resMeta["responseBody"]?.toString()
-        raw?.takeIf { it.isNotBlank() }
+
+    val isHttpResponse = pairedCall != null ||
+            event.tag.equals("HTTP", ignoreCase = true) ||
+            eventMeta.containsKey("status") ||
+            eventMeta.containsKey("rawResponse") ||
+            eventMeta.containsKey("responseBody")
+
+    val httpHtmlBody = remember(event, pairedCall, rawResponseText) {
+        val explicitBody = eventMeta["responseBody"]?.toString()
+            ?: pairedCall?.responseEvent?.metadata?.get("responseBody")?.toString()
+        val body = explicitBody
+            ?: rawResponseText?.substringAfter("\r\n\r\n", missingDelimiterValue = "")?.takeIf { it.isNotBlank() }
+            ?: rawResponseText?.substringAfter("\n\n", missingDelimiterValue = "")
+        body?.takeIf { it.isNotBlank() && !it.startsWith("[binary response body") }
     }
+
     val endpointUrl = remember(event, pairedCall) {
         pairedCall?.fullUrl?.takeIf { it.isNotBlank() }
             ?: eventMeta["url"]?.toString()?.takeIf { it.isNotBlank() }
@@ -1767,7 +1876,7 @@ private fun EventDetailSheet(
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = pairedCall?.let { "${it.method} ${it.path}" } ?: event.message.orEmpty(),
+                    text = pairedCall?.let { "${it.method} ${it.path}" } ?: event.message,
                     fontSize = 15.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
@@ -1775,30 +1884,29 @@ private fun EventDetailSheet(
                 )
                 Spacer(Modifier.height(10.dp))
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (requestFormPayload != null || prettyRequestJson != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (rawRequestText != null) {
                         OutlinedButton(
-                            onClick = {
-                                copyToClipboard(
-                                    context,
-                                    "Request Payload",
-                                    requestFormPayload ?: prettyRequestJson.orEmpty()
-                                )
-                            },
+                            onClick = { copyToClipboard(context, "Raw Request", rawRequestText) },
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("Copy Payload", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("Copy Request", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     OutlinedButton(
                         onClick = {
                             copyToClipboard(
                                 context,
-                                if (responseBodyPreview != null) "Response Body" else "Response JSON",
-                                responseBodyPreview ?: prettyResponseJson
+                                if (rawResponseText != null) "Raw Response" else "Event JSON",
+                                rawResponseText ?: prettyResponseJson
                             )
                         },
                         shape = RoundedCornerShape(10.dp),
@@ -1807,6 +1915,35 @@ private fun EventDetailSheet(
                         Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(5.dp))
                         Text("Copy Response", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    if (isHttpResponse && httpHtmlBody != null) {
+                        val pathForName = pairedCall?.path ?: eventMeta["url"]?.toString() ?: event.message
+                        OutlinedButton(
+                            enabled = !isSavingHtml,
+                            onClick = {
+                                isSavingHtml = true
+                                scope.launch {
+                                    val res = saveHtmlResponseToDownloads(
+                                        context = context,
+                                        endpointPath = pathForName,
+                                        timestampMillis = event.timestamp,
+                                        htmlContent = httpHtmlBody
+                                    )
+                                    isSavingHtml = false
+                                    res.onSuccess {
+                                        Toast.makeText(context, "Saved HTML to Downloads", Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        Toast.makeText(context, err.message ?: "Failed to save HTML", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Lucide.Download, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(if (isSavingHtml) "Saving..." else "Download HTML", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                     if (endpointUrl != null) {
                         OutlinedButton(
@@ -1835,18 +1972,20 @@ private fun EventDetailSheet(
                     modifier = Modifier.padding(bottom = 6.dp)
                 )
 
-                DetailRowThemed("Tag", event.tag.orEmpty())
-                DetailRowThemed("Thread", event.thread.orEmpty())
+                val ignoredKeys = setOf("requestPayload", "responseBody", "rawRequest", "rawResponse")
+
+                DetailRowThemed("Tag", event.tag)
+                DetailRowThemed("Thread", event.thread)
                 DetailRowThemed("PID", event.pid.toString())
 
-                pairedCall?.requestEvent?.metadata.orEmpty().forEach { (key, value) ->
-                    if (key != "requestPayload" && !eventMeta.containsKey(key)) {
+                pairedCall?.requestEvent?.metadata?.forEach { (key, value) ->
+                    if (key !in ignoredKeys && !eventMeta.containsKey(key)) {
                         DetailRowThemed("req.$key", value?.toString() ?: "null")
                     }
                 }
 
                 eventMeta.forEach { (key, value) ->
-                    if (key != "requestPayload" && key != "responseBody") {
+                    if (key !in ignoredKeys) {
                         DetailRowThemed(key, value?.toString() ?: "null")
                     }
                 }
@@ -1855,7 +1994,7 @@ private fun EventDetailSheet(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
             }
 
-            if (requestFormPayload != null || prettyRequestJson != null) {
+            if (rawRequestText != null) {
                 item {
                     Row(
                         modifier = Modifier
@@ -1874,7 +2013,7 @@ private fun EventDetailSheet(
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "Request Payload",
+                                text = "Request",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
@@ -1891,39 +2030,19 @@ private fun EventDetailSheet(
                     }
 
                     if (expandRequestBlock) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (requestFormPayload != null) {
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
-                                ) {
-                                    Text(
-                                        text = requestFormPayload,
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(12.dp)
-                                    )
-                                }
-                            }
-                            if (prettyRequestJson != null) {
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
-                                ) {
-                                    Text(
-                                        text = prettyRequestJson,
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(12.dp)
-                                    )
-                                }
-                            }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                        ) {
+                            Text(
+                                text = rawRequestText,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(12.dp)
+                            )
                         }
                     }
                 }
@@ -1947,7 +2066,7 @@ private fun EventDetailSheet(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = if (pairedCall != null || responseBodyPreview != null) "Response" else "Raw Payload",
+                            text = if (rawResponseText != null) "Response" else "Event JSON",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -1962,34 +2081,62 @@ private fun EventDetailSheet(
                 }
 
                 if (expandResponseBlock) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (responseBodyPreview != null) {
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.3f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f))
-                            ) {
-                                Text(
-                                    text = responseBodyPreview,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(12.dp)
-                                )
-                            }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                    ) {
+                        Text(
+                            text = rawResponseText ?: prettyResponseJson,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            }
+
+            if (rawResponseText != null) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showRawJsonEnvelope = !showRawJsonEnvelope }
+                            .padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (showRawJsonEnvelope) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Raw Telemetry JSON",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
+                    }
+
+                    if (showRawJsonEnvelope) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
                         ) {
                             Text(
                                 text = prettyResponseJson,
-                                fontSize = 11.sp,
+                                fontSize = 10.sp,
                                 fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(12.dp)
                             )
                         }

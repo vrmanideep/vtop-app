@@ -17,6 +17,10 @@ import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.zip.GZIPInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.security.SecureRandom;
@@ -43,6 +47,10 @@ import okhttp3.Cookie;
 import okhttp3.CookieJar;
 import okhttp3.FormBody;
 import okhttp3.HttpUrl;
+import okhttp3.Headers;
+import okhttp3.MediaType;
+import okhttp3.Protocol;
+import okio.Buffer;
 import okhttp3.MultipartBody;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -958,7 +966,6 @@ public class VtopClient {
     }
 
     public String fetchGeneralOutingRawHtml(String regNo, StatusListener listener) {
-        postMenuWithAuth("/hostel/StudentLeaveSelection", regNo);
         return postSubPageWithAuth("/hostel/StudentGeneralOuting", regNo);
     }
 
@@ -967,7 +974,6 @@ public class VtopClient {
     }
 
     public String fetchVacationOutingRawHtml(String regNo, StatusListener listener) {
-        postMenuWithAuth("/hostel/StudentLeaveSelection", regNo);
         return postSubPageWithAuth("/hostel/StudentVacationRequest", regNo);
     }
 
@@ -1306,7 +1312,7 @@ public class VtopClient {
     }
 
     public String fetchCalendarRawHtml(String semId, String calDate, String classGroupId) {
-        return fetchCalendarRawHtml(semId, calDate, classGroupId, true);
+        return fetchCalendarRawHtml(semId, calDate, classGroupId, false);
     }
 
     public String fetchCalendarRawHtml(String semId, String calDate, String classGroupId, boolean activateFirst) {
@@ -1555,6 +1561,136 @@ public class VtopClient {
         return payloadSb.toString();
     }
 
+    private static String maskSensitiveBody(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        return raw
+                .replaceAll("(?i)(password|pass|pwd|otpcode|otp)=([^&\\r\\n]+)", "$1=***")
+                .replaceAll("(?is)(name=\"(?:password|pass|pwd|otpCode|otp)\"\\r?\\n\\r?\\n)([^\\r\\n]+)", "$1***");
+    }
+
+    private static String formatRawRequest(Request request) {
+        StringBuilder sb = new StringBuilder(512);
+        HttpUrl url = request.url();
+        String path = url.encodedPath();
+        String query = url.encodedQuery();
+        if (query != null && !query.isEmpty()) {
+            path += "?" + query;
+        }
+        sb.append(request.method()).append(' ').append(path).append(" HTTP/1.1\r\n");
+        sb.append("Host: ").append(url.host()).append("\r\n");
+
+        Headers headers = request.headers();
+        for (int i = 0; i < headers.size(); i++) {
+            String name = headers.name(i);
+            if ("Host".equalsIgnoreCase(name)) continue;
+            sb.append(name).append(": ").append(headers.value(i)).append("\r\n");
+        }
+        sb.append("\r\n");
+
+        RequestBody reqBody = request.body();
+        if (reqBody != null) {
+            try {
+                MediaType mt = reqBody.contentType();
+                String mtStr = mt != null ? mt.toString().toLowerCase(Locale.ENGLISH) : "";
+                boolean isTextLike = mtStr.isEmpty()
+                        || mtStr.contains("form")
+                        || mtStr.contains("text")
+                        || mtStr.contains("json")
+                        || mtStr.contains("xml")
+                        || mtStr.contains("javascript");
+
+                if (isTextLike) {
+                    Buffer buffer = new Buffer();
+                    reqBody.writeTo(buffer);
+                    String bodyStr = buffer.readString(StandardCharsets.UTF_8);
+                    sb.append(maskSensitiveBody(bodyStr));
+                } else {
+                    long len = -1L;
+                    try {
+                        len = reqBody.contentLength();
+                    } catch (Exception ignored) {
+                    }
+                    sb.append("[binary request body: ").append(mtStr).append(", ").append(len).append(" bytes]");
+                }
+            } catch (Exception e) {
+                sb.append("[failed to read request body: ").append(e.getMessage()).append(']');
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String protocolToHttpVersion(Protocol protocol) {
+        if (protocol == null) return "HTTP/1.1";
+        switch (protocol) {
+            case HTTP_1_0:
+                return "HTTP/1.0";
+            case HTTP_2:
+                return "HTTP/2";
+            case QUIC:
+                return "HTTP/3";
+            default:
+                return "HTTP/1.1";
+        }
+    }
+
+    private static String decodeResponseBody(Response response) throws Exception {
+        // Full response body without truncation (capped at 16 MB safety limit)
+        byte[] rawBytes = response.peekBody(16L * 1024L * 1024L).bytes();
+        String cEnc = response.header("Content-Encoding");
+        if (cEnc != null && cEnc.toLowerCase(Locale.ENGLISH).contains("gzip")) {
+            try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(rawBytes));
+                 ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = gis.read(buf)) != -1) {
+                    baos.write(buf, 0, n);
+                }
+                return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+            }
+        }
+        return new String(rawBytes, StandardCharsets.UTF_8);
+    }
+
+    private static String formatRawResponse(Response response) {
+        StringBuilder sb = new StringBuilder(2048);
+        sb.append(protocolToHttpVersion(response.protocol()))
+                .append(' ')
+                .append(response.code());
+        String msg = response.message();
+        if (!msg.isEmpty()) {
+            sb.append(' ').append(msg);
+        }
+        sb.append("\r\n");
+
+        Headers headers = response.headers();
+        for (int i = 0; i < headers.size(); i++) {
+            sb.append(headers.name(i)).append(": ").append(headers.value(i)).append("\r\n");
+        }
+        sb.append("\r\n");
+
+        String cType = response.header("Content-Type", "");
+        String cTypeLower = cType != null ? cType.toLowerCase(Locale.ENGLISH) : "";
+        boolean isTextLike = cTypeLower.contains("text")
+                || cTypeLower.contains("json")
+                || cTypeLower.contains("xml")
+                || cTypeLower.contains("html")
+                || cTypeLower.contains("javascript")
+                || cTypeLower.contains("x-www-form-urlencoded");
+
+        if (isTextLike && response.body() != null) {
+            try {
+                sb.append(decodeResponseBody(response));
+            } catch (Exception e) {
+                sb.append("[failed to read/decode response body: ").append(e.getMessage()).append(']');
+            }
+        } else if (response.body() != null) {
+            String cLen = response.header("Content-Length", "unknown");
+            sb.append("[binary response body: ").append(cTypeLower.isEmpty() ? "unknown" : cTypeLower)
+                    .append(", content-length=").append(cLen).append(']');
+        }
+        return sb.toString();
+    }
+
     @SuppressLint("CustomX509TrustManager")
     private static OkHttpClient.Builder getUnsafeOkHttpClientBuilder() {
         try {
@@ -1615,12 +1751,7 @@ public class VtopClient {
                     if (query != null && !query.isEmpty()) {
                         meta.put("query", query);
                     }
-                    RequestBody reqBody = request.body();
-                    if (reqBody instanceof FormBody) {
-                        meta.put("requestPayload", buildFormPayload((FormBody) reqBody));
-                    } else if (reqBody != null && reqBody.contentType() != null) {
-                        meta.put("requestContentType", String.valueOf(reqBody.contentType()));
-                    }
+                    meta.put("rawRequest", formatRawRequest(request));
                     Telemetry.INSTANCE.log(TelemetryStatus.INFO, "HTTP", request.method() + " " + request.url().encodedPath(), TelemetryModule.NETWORK, meta);
                 }
 
@@ -1641,15 +1772,8 @@ public class VtopClient {
                         if (cLen != null) meta.put("contentLength", cLen);
                         String loc = response.header("Location");
                         if (loc != null) meta.put("redirectLocation", loc);
-                        if (cType != null && (cType.contains("text") || cType.contains("json") || cType.contains("xml") || cType.contains("html"))) {
-                            try {
-                                String bodyPreview = sanitizeTelemetryBody(response.peekBody(32768).string());
-                                if (!bodyPreview.isEmpty()) {
-                                    meta.put("responseBody", bodyPreview);
-                                }
-                            } catch (Exception ignored) {
-                            }
-                        }
+                        meta.put("rawRequest", formatRawRequest(response.request()));
+                        meta.put("rawResponse", formatRawResponse(response));
                         Telemetry.INSTANCE.log(response.isSuccessful() ? TelemetryStatus.SUCCESS : TelemetryStatus.WARNING, "HTTP", request.method() + " " + request.url().encodedPath(), TelemetryModule.NETWORK, meta);
                     }
                     return response;
@@ -1669,6 +1793,7 @@ public class VtopClient {
                         if (e.getCause() != null && e.getCause() != e) {
                             meta.put("cause", describeNetworkException(e.getCause()));
                         }
+                        meta.put("rawRequest", formatRawRequest(request));
                         Telemetry.INSTANCE.log(TelemetryStatus.ERROR, "HTTP", "<-- ERR " + request.method() + " " + request.url().encodedPath() + " (" + detail + ")", TelemetryModule.NETWORK, meta);
                     }
                     throw e;
