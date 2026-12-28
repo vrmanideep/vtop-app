@@ -9,16 +9,16 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,15 +31,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.Image
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import com.vtop.utils.AvatarManager
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,7 +54,6 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Refresh
@@ -106,6 +96,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -114,9 +105,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.font.FontWeight
@@ -157,13 +151,23 @@ import com.vtop.ui.screens.sub.*
 import com.vtop.ui.theme.AppThemeMode
 import com.vtop.ui.theme.VtopPrimaryBlue
 import com.vtop.utils.AnalyticsManager
+import com.vtop.utils.AvatarManager
 import com.vtop.utils.Vault
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+
+private enum class ProfileSubRoute {
+    NONE,
+    MORE,
+    PREFERENCES
+}
 
 private fun formatReminderDate(dateStr: String): String {
     return try {
@@ -242,21 +246,30 @@ fun Profile(
     var currentPage by rememberSaveable {
         mutableStateOf(initialPage)
     }
-    LaunchedEffect(currentPage) {
-        onProfilePageChanged(currentPage != ProfilePage.MAIN)
+    var subRoute by rememberSaveable {
+        mutableStateOf(ProfileSubRoute.NONE)
+    }
+    val mainScrollState = rememberScrollState()
+
+    LaunchedEffect(currentPage, subRoute) {
+        onProfilePageChanged(currentPage != ProfilePage.MAIN || subRoute != ProfileSubRoute.NONE)
     }
 
-    BackHandler(enabled = currentPage != ProfilePage.MAIN) {
-        currentPage = when (currentPage) {
-            ProfilePage.FULL_PROFILE -> ProfilePage.MAIN
-            ProfilePage.ABOUT -> ProfilePage.MAIN
-            ProfilePage.CHANGELOG -> ProfilePage.MAIN
-            ProfilePage.TELEMETRY -> ProfilePage.MAIN
-            ProfilePage.ACADEMIC_CALENDAR -> ProfilePage.MAIN
-            ProfilePage.PORTAL -> ProfilePage.MAIN
-            ProfilePage.LICENSES -> ProfilePage.ABOUT
-            ProfilePage.LEGAL -> ProfilePage.ABOUT
-            ProfilePage.MAIN -> ProfilePage.MAIN
+    BackHandler(enabled = currentPage != ProfilePage.MAIN || subRoute != ProfileSubRoute.NONE) {
+        if (currentPage == ProfilePage.MAIN && subRoute != ProfileSubRoute.NONE) {
+            subRoute = ProfileSubRoute.NONE
+        } else {
+            currentPage = when (currentPage) {
+                ProfilePage.FULL_PROFILE -> ProfilePage.MAIN
+                ProfilePage.ABOUT -> ProfilePage.MAIN
+                ProfilePage.CHANGELOG -> ProfilePage.MAIN
+                ProfilePage.TELEMETRY -> ProfilePage.MAIN
+                ProfilePage.ACADEMIC_CALENDAR -> ProfilePage.MAIN
+                ProfilePage.PORTAL -> ProfilePage.MAIN
+                ProfilePage.LICENSES -> ProfilePage.ABOUT
+                ProfilePage.LEGAL -> ProfilePage.ABOUT
+                ProfilePage.MAIN -> ProfilePage.MAIN
+            }
         }
     }
 
@@ -275,7 +288,6 @@ fun Profile(
     var showGradeBellCurve by remember { mutableStateOf(SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "SHOW_GRADE_BELL_CURVE", true)) }
     var keepPortalResponsiveDuringSync by remember { mutableStateOf(SharedVaultBridge.getBoolean(context, "VTOP_PREFS", "PARALLEL_PORTAL_SESSION", false)) }
 
-    // Avatar photo picker hook (wire to AvatarManager once added)
     val coroutineScope = rememberCoroutineScope()
     val avatarVer by AvatarManager.avatarVersion
     val activeAvatarBitmap = remember(avatarVer) {
@@ -295,6 +307,7 @@ fun Profile(
             pendingCropUri = uri
         }
     }
+
     val exportBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -420,9 +433,6 @@ fun Profile(
     val regNo = basicInfo["regno"]?.takeIf { it != "-" && it.isNotBlank() } ?: "Fetching details..."
     val initial = name.firstOrNull()?.uppercase() ?: ""
 
-    var isMoreExpanded by remember { mutableStateOf(false) }
-    var isPreferencesExpanded by remember { mutableStateOf(false) }
-
     var showSemesterDialog by remember { mutableStateOf(false) }
     var showColorPickerDialog by remember { mutableStateOf(false) }
     var showCredDialog by remember { mutableStateOf(false) }
@@ -441,401 +451,23 @@ fun Profile(
 
     when (currentPage) {
         ProfilePage.MAIN -> {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 40.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                // --- TOP BAR ---
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Surface(
-                            onClick = { onBack() },
-                            shape = CircleShape,
-                            color = profileCardColor(isDark),
-                            border = BorderStroke(1.dp, profileBorderColor(isDark)),
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = "Profile",
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-
-                    Surface(
-                        onClick = { currentPage = ProfilePage.ACADEMIC_CALENDAR },
-                        shape = CircleShape,
-                        color = if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        border = BorderStroke(1.dp, profileBorderColor(isDark))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CalendarMonth,
-                                contentDescription = "Open Calendar",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Calendar",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-                }
-
-                // --- PROFILE HERO CARD ---
-                var devTapCount by remember { mutableIntStateOf(0) }
-                var lastDevTapTime by remember { mutableLongStateOf(0L) }
-                val heroGradient = Brush.linearGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.35f else 0.20f),
-                        profileCardColor(isDark)
-                    )
-                )
-
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = Color.Transparent,
-                    border = BorderStroke(1.dp, profileBorderColor(isDark)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(heroGradient)
-                        .clickable {
-                            val now = System.currentTimeMillis()
-                            if (now - lastDevTapTime > 1500L) {
-                                devTapCount = 1
-                            } else {
-                                devTapCount++
-                            }
-                            lastDevTapTime = now
-                            if (devTapCount >= 5) {
-                                devTapCount = 0
-                                val nextState = !com.vtop.utils.CourseFileManager.isDevOptionsEnabled(context)
-                                com.vtop.utils.CourseFileManager.setDevOptionsEnabled(context, nextState)
-                                Toast.makeText(
-                                    context,
-                                    if (nextState) "Developer options enabled" else "Developer options disabled",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        }
-                ) {
+            when (subRoute) {
+                ProfileSubRoute.MORE -> {
                     Column(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 40.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            // 72dp Editable Avatar with floating camera badge
-                            Box(
-                                modifier = Modifier
-                                    .size(72.dp)
-                                    .clickable { showAvatarSheet = true }
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(CircleShape)
-                                        .background(if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.surfaceVariant)
-                                        .border(1.dp, profileBorderColor(isDark), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (activeAvatarBitmap != null) {
-                                        Image(
-                                            bitmap = activeAvatarBitmap.asImageBitmap(),
-                                            contentDescription = "Profile photo",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Text(
-                                            text = initial,
-                                            fontSize = 26.sp,
-                                            fontWeight = FontWeight.Black,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .size(24.dp)
-                                        .background(MaterialTheme.colorScheme.primary, CircleShape)
-                                        .border(2.dp, profileCardColor(isDark), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.PhotoCamera,
-                                        contentDescription = "Edit profile photo",
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                            }
+                        ProfileSubTopBar(
+                            title = "More",
+                            isDark = isDark,
+                            onBack = { subRoute = ProfileSubRoute.NONE }
+                        )
 
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = name,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = regNo,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = "VIT-AP University",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = profileBorderColor(isDark))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Surface(
-                                onClick = { currentPage = ProfilePage.FULL_PROFILE },
-                                shape = CircleShape,
-                                color = if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                border = BorderStroke(1.dp, profileBorderColor(isDark)),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(vertical = 10.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "View Full Profile",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                                    .combinedClickable(
-                                        onClick = { onOpenPortal() },
-                                        onLongClick = {
-                                            onSyncClick(true)
-                                            onOpenPortal()
-                                        }
-                                    )
-                                    .padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "Open VTOP ↗",
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // --- ACCOUNT ACTIONS (exact original order) ---
-                SectionHeader("ACCOUNT")
-                CardGroup(isDark) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .combinedClickable(
-                                onClick = { if (!activeSync) onSyncClick(false) },
-                                onLongClick = { if (!activeSync) onSyncClick(true) }
-                            )
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (activeSync) "Sync in Progress" else "Last Synced",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = if (activeSync && liveSyncStatus != "IDLE") {
-                                    liveSyncStatus
-                                } else {
-                                    formatLastSync(lastSyncTime.toLongOrNull() ?: 0L)
-                                },
-                                color = if (activeSync) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (activeSync) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f))
-                                    .border(1.dp, profileBorderColor(isDark), CircleShape)
-                                    .clickable { onStopSyncClick() }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Stop,
-                                    contentDescription = "Stop Sync",
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = "Stop",
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .background(if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), CircleShape)
-                                    .border(1.dp, profileBorderColor(isDark), CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Sync", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                    HorizontalDivider(color = profileBorderColor(isDark))
-                    SettingRow(
-                        label = "Change Semester",
-                        value = "Current: $selectedSemester",
-                        actionText = "Switch",
-                        onClick = { showSemesterDialog = true }
-                    )
-                    HorizontalDivider(color = profileBorderColor(isDark))
-                    SettingRow(
-                        label = "Manage Credentials",
-                        value = "Update VTOP password",
-                        actionText = "Edit",
-                        onClick = { showCredDialog = true }
-                    )
-                    HorizontalDivider(color = profileBorderColor(isDark))
-
-                    if (googleEmail.isNotBlank()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Linked Gmail for OTP", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.height(2.dp))
-                                Text(googleEmail, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            IconButton(onClick = {
-                                googleSignInClient.signOut().addOnCompleteListener {
-                                    Vault.saveGoogleEmail(context, "")
-                                    googleEmail = ""
-                                    Toast.makeText(context, "Google Account Unlinked", Toast.LENGTH_SHORT).show()
-                                }
-                            }) {
-                                Icon(imageVector = Lucide.Link2Off, contentDescription = "Unlink Google", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
-                            }
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                googleSignInLauncher.launch(googleSignInClient.signInIntent)
-                            }.padding(16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Linked Gmail for OTP", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.height(2.dp))
-                                Text("Link @vitapstudent.ac.in email", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .background(if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), CircleShape)
-                                    .border(1.dp, profileBorderColor(isDark), CircleShape)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text("Link", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.width(6.dp))
-                                Icon(imageVector = Lucide.Link, contentDescription = "Link Google", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-                            }
-                        }
-                    }
-                }
-
-                // --- THE "MORE" ACCORDION (exact original order) ---
-                Card(
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = profileCardColor(isDark)),
-                    border = BorderStroke(1.dp, profileBorderColor(isDark)),
-                    modifier = Modifier.fillMaxWidth().animateContentSize()
-                ) {
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable { isMoreExpanded = !isMoreExpanded }.padding(16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text("More", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                                Spacer(Modifier.height(2.dp))
-                                Text("Calendar export, Auto Sync", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Icon(imageVector = if (isMoreExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, contentDescription = "Expand/Collapse", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-
-                        if (isMoreExpanded) {
-                            HorizontalDivider(color = profileBorderColor(isDark))
-
+                        CardGroup(isDark) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(16.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -863,9 +495,8 @@ fun Profile(
                                     }
                                 )
                             }
-                            HorizontalDivider(color = profileBorderColor(isDark))
+                            HorizontalDivider(color = profileDividerColor(isDark))
 
-                            // Background AutoSync
                             Row(
                                 modifier = Modifier.fillMaxWidth().clickable { syncDropdownExpanded = true }.padding(16.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -881,8 +512,7 @@ fun Profile(
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
-                                            .background(if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), CircleShape)
-                                            .border(1.dp, profileBorderColor(isDark), CircleShape)
+                                            .background(profileActionBg(isDark), CircleShape)
                                             .padding(horizontal = 12.dp, vertical = 6.dp)
                                     ) {
                                         Text(text = syncOptions[autoSyncInterval] ?: "12 hrs", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -892,12 +522,18 @@ fun Profile(
                                     DropdownMenu(
                                         expanded = syncDropdownExpanded,
                                         onDismissRequest = { syncDropdownExpanded = false },
-                                        modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant).border(1.dp, profileBorderColor(isDark), RoundedCornerShape(8.dp))
+                                        modifier = Modifier
+                                            .background(profileCardColor(isDark))
+                                            .border(1.dp, profileDividerColor(isDark), RoundedCornerShape(8.dp))
                                     ) {
                                         syncOptions.forEach { (hours, label) ->
                                             DropdownMenuItem(
                                                 text = {
-                                                    Text(text = label, color = if (autoSyncInterval == hours) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = if (autoSyncInterval == hours) FontWeight.Bold else FontWeight.Normal)
+                                                    Text(
+                                                        text = label,
+                                                        color = if (autoSyncInterval == hours) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        fontWeight = if (autoSyncInterval == hours) FontWeight.Bold else FontWeight.Normal
+                                                    )
                                                 },
                                                 onClick = {
                                                     autoSyncInterval = hours
@@ -919,7 +555,7 @@ fun Profile(
                                     }
                                 }
                             }
-                            HorizontalDivider(color = profileBorderColor(isDark))
+                            HorizontalDivider(color = profileDividerColor(isDark))
                             SettingRow(
                                 label = "Force sync attendance",
                                 value = if (isForceAttendanceSyncing) {
@@ -936,7 +572,7 @@ fun Profile(
                                     }
                                 }
                             )
-                            HorizontalDivider(color = profileBorderColor(isDark))
+                            HorizontalDivider(color = profileDividerColor(isDark))
                             SettingRow(
                                 label = "Export to Google Calendar",
                                 value = "Add classes & exams to your calendar",
@@ -949,30 +585,22 @@ fun Profile(
                     }
                 }
 
-                // --- PREFERENCES & APPEARANCE ACCORDION (exact original order, inline theme selector) ---
-                Card(
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = profileCardColor(isDark)),
-                    border = BorderStroke(1.dp, profileBorderColor(isDark)),
-                    modifier = Modifier.fillMaxWidth().animateContentSize()
-                ) {
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable { isPreferencesExpanded = !isPreferencesExpanded }.padding(16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text("Preferences & Appearance", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                                Spacer(Modifier.height(2.dp))
-                                Text("Theme, Accent, Outings, Timetable", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Icon(imageVector = if (isPreferencesExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, contentDescription = "Expand/Collapse", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                ProfileSubRoute.PREFERENCES -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 40.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        ProfileSubTopBar(
+                            title = "Preferences & Appearance",
+                            isDark = isDark,
+                            onBack = { subRoute = ProfileSubRoute.NONE }
+                        )
 
-                        if (isPreferencesExpanded) {
-                            HorizontalDivider(color = profileBorderColor(isDark))
-
+                        CardGroup(isDark) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(16.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -992,7 +620,7 @@ fun Profile(
                                 )
                             }
 
-                            HorizontalDivider(color = profileBorderColor(isDark))
+                            HorizontalDivider(color = profileDividerColor(isDark))
 
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -1013,7 +641,7 @@ fun Profile(
                                 )
                             }
 
-                            HorizontalDivider(color = profileBorderColor(isDark))
+                            HorizontalDivider(color = profileDividerColor(isDark))
 
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -1034,7 +662,7 @@ fun Profile(
                                 )
                             }
 
-                            HorizontalDivider(color = profileBorderColor(isDark))
+                            HorizontalDivider(color = profileDividerColor(isDark))
 
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -1055,7 +683,7 @@ fun Profile(
                                 )
                             }
 
-                            HorizontalDivider(color = profileBorderColor(isDark))
+                            HorizontalDivider(color = profileDividerColor(isDark))
 
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -1076,9 +704,8 @@ fun Profile(
                                 )
                             }
 
-                            HorizontalDivider(color = profileBorderColor(isDark))
+                            HorizontalDivider(color = profileDividerColor(isDark))
 
-                            // Inline single-row 3-option segmented control for App Theme
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1093,8 +720,7 @@ fun Profile(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(CircleShape)
-                                        .background(if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                                        .border(1.dp, profileBorderColor(isDark), CircleShape)
+                                        .background(profileActionBg(isDark))
                                         .padding(4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
@@ -1138,7 +764,7 @@ fun Profile(
                                 }
                             }
 
-                            HorizontalDivider(color = profileBorderColor(isDark))
+                            HorizontalDivider(color = profileDividerColor(isDark))
 
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Text("Accent Color", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
@@ -1156,18 +782,17 @@ fun Profile(
                                 )
 
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    // Dynamic Color Bubble
                                     Box(
                                         modifier = Modifier
                                             .size(36.dp)
                                             .clip(CircleShape)
                                             .background(
-                                                if (useDynamicColor) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else if (isDark) Color(0xFF201F21) else Color.Transparent,
+                                                if (useDynamicColor) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else profileActionBg(isDark),
                                                 CircleShape
                                             )
                                             .border(
                                                 width = if (useDynamicColor) 2.dp else 1.dp,
-                                                color = if (useDynamicColor) MaterialTheme.colorScheme.primary else profileBorderColor(isDark),
+                                                color = if (useDynamicColor) MaterialTheme.colorScheme.primary else profileDividerColor(isDark),
                                                 shape = CircleShape
                                             )
                                             .clickable {
@@ -1184,7 +809,6 @@ fun Profile(
                                         )
                                     }
 
-                                    // Preset Accent Color Bubbles
                                     com.vtop.ui.theme.AccentColors.forEach { color ->
                                         val isSelected = !useDynamicColor && customAccent == color
                                         Box(
@@ -1216,7 +840,6 @@ fun Profile(
                                         }
                                     }
 
-                                    // Custom Color Picker Bubble
                                     Box(
                                         modifier = Modifier
                                             .size(36.dp)
@@ -1228,7 +851,7 @@ fun Profile(
                                                         .border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
                                                 } else {
                                                     Modifier
-                                                        .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                                                        .background(profileActionBg(isDark), CircleShape)
                                                         .border(2.dp, rainbowBrush, CircleShape)
                                                 }
                                             )
@@ -1249,9 +872,8 @@ fun Profile(
                                 }
                             }
 
-                            HorizontalDivider(color = profileBorderColor(isDark))
+                            HorizontalDivider(color = profileDividerColor(isDark))
 
-                            // Navigation Style Toggle
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(16.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1275,244 +897,634 @@ fun Profile(
                     }
                 }
 
-                // --- REMINDERS (exact original order) ---
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "UPCOMING REMINDERS",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Black,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                        letterSpacing = 1.5.sp
-                    )
-                    if (localReminders.isNotEmpty()) {
-                        Text(
-                            text = "${localReminders.size} active",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                if (localReminders.isEmpty()) {
-                    Text(
-                        "No upcoming reminders.\nCreate one by tapping on a subject in home page.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp)
-                    )
-                } else {
-                    localReminders.forEach { reminder ->
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.surface),
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, profileBorderColor(isDark)),
-                            modifier = Modifier.fillMaxWidth()
+                ProfileSubRoute.NONE -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(mainScrollState)
+                            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 40.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        // --- TOP BAR ---
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.Top
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                Surface(
+                                    onClick = { onBack() },
+                                    shape = CircleShape,
+                                    color = profileCardColor(isDark),
+                                    border = if (isDark) null else BorderStroke(1.dp, profileBorderColor(isDark)),
+                                    modifier = Modifier.size(40.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            text = "${reminder.courseCode} · ${reminder.type}",
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = "Back",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(20.dp)
                                         )
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.85f else 1f)
+                                    }
+                                }
+                                Text(
+                                    text = "Profile",
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+
+                            Surface(
+                                onClick = { currentPage = ProfilePage.ACADEMIC_CALENDAR },
+                                shape = CircleShape,
+                                color = profileCardColor(isDark),
+                                border = if (isDark) null else BorderStroke(1.dp, profileBorderColor(isDark))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CalendarMonth,
+                                        contentDescription = "Open Calendar",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Calendar",
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+
+                        // --- PROFILE HERO CARD (elevated with clean AMOLED gradient) ---
+                        var devTapCount by remember { mutableIntStateOf(0) }
+                        var lastDevTapTime by remember { mutableLongStateOf(0L) }
+                        val heroGradient = Brush.linearGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.30f else 0.22f),
+                                profileCardColor(isDark)
+                            )
+                        )
+
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = profileCardColor(isDark),
+                            tonalElevation = if (isDark) 0.dp else 2.dp,
+                            shadowElevation = if (isDark) 0.dp else 4.dp,
+                            border = if (isDark) null else BorderStroke(1.dp, profileBorderColor(isDark)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
+                                .clickable {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastDevTapTime > 1500L) {
+                                        devTapCount = 1
+                                    } else {
+                                        devTapCount++
+                                    }
+                                    lastDevTapTime = now
+                                    if (devTapCount >= 5) {
+                                        devTapCount = 0
+                                        val nextState = !com.vtop.utils.CourseFileManager.isDevOptionsEnabled(context)
+                                        com.vtop.utils.CourseFileManager.setDevOptionsEnabled(context, nextState)
+                                        Toast.makeText(
+                                            context,
+                                            if (nextState) "Developer options enabled" else "Developer options disabled",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(heroGradient)
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(72.dp)
+                                            .clickable { showAvatarSheet = true }
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(CircleShape)
+                                                .background(if (isDark) Color.Black.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface)
+                                                .border(1.dp, profileDividerColor(isDark), CircleShape),
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Text(
-                                                text = formatReminderDate(reminder.date),
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            if (activeAvatarBitmap != null) {
+                                                Image(
+                                                    bitmap = activeAvatarBitmap.asImageBitmap(),
+                                                    contentDescription = "Profile photo",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = initial,
+                                                    fontSize = 26.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .size(24.dp)
+                                                .background(MaterialTheme.colorScheme.primary, CircleShape)
+                                                .border(2.dp, profileCardColor(isDark), CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.PhotoCamera,
+                                                contentDescription = "Edit profile photo",
+                                                tint = MaterialTheme.colorScheme.onPrimary,
+                                                modifier = Modifier.size(13.dp)
                                             )
                                         }
                                     }
-                                    if (reminder.syllabus.isNotBlank()) {
+
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
-                                            text = reminder.syllabus,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontSize = 12.sp,
+                                            text = name,
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        Text(
+                                            text = regNo,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = "VIT-AP University",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
-                                IconButton(
-                                    onClick = {
-                                        localReminders = localReminders.filter { it.id != reminder.id }
-                                        onDeleteReminder(reminder.id)
-                                    },
-                                    modifier = Modifier.size(32.dp)
+
+                                HorizontalDivider(color = profileDividerColor(isDark))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(
-                                        Icons.Default.DeleteOutline,
-                                        contentDescription = "Delete",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    Surface(
+                                        onClick = { currentPage = ProfilePage.FULL_PROFILE },
+                                        shape = CircleShape,
+                                        color = if (isDark) Color.Black.copy(alpha = 0.28f) else MaterialTheme.colorScheme.surface,
+                                        border = if (isDark) null else BorderStroke(1.dp, profileBorderColor(isDark)),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "View Full Profile",
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary)
+                                            .combinedClickable(
+                                                onClick = { onOpenPortal() },
+                                                onLongClick = {
+                                                    onSyncClick(true)
+                                                    onOpenPortal()
+                                                }
+                                            )
+                                            .padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "Open VTOP ↗",
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                }
 
-                // --- BACKUP & RESTORE (exact original order) ---
-                SectionHeader("BACKUP & RESTORE")
-                CardGroup(isDark) {
-                    SettingRow(
-                        label = "Export Backup (JSON)",
-                        value = "Preferences, accent colors, calendar templates & reminders",
-                        actionText = "Export",
-                        onClick = {
-                            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                            exportBackupLauncher.launch("vtop_backup_$stamp.json")
-                        }
-                    )
-                    HorizontalDivider(color = profileBorderColor(isDark))
-                    SettingRow(
-                        label = "Restore from Backup",
-                        value = "Import settings & reminders from a JSON file",
-                        actionText = "Import",
-                        onClick = {
-                            importBackupLauncher.launch(arrayOf("application/json", "*/*"))
-                        }
-                    )
-                }
-
-                // --- SYSTEM (exact original order) ---
-                SectionHeader("SYSTEM")
-                CardGroup(isDark) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { currentPage = ProfilePage.ABOUT }
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                "About the app",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                "Version ${BuildConfig.VERSION_NAME}",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(color = profileBorderColor(isDark))
-                    SettingRow(
-                        label = "Release notes",
-                        value = "v${BuildConfig.VERSION_NAME} · Latest changes",
-                        actionText = "View",
-                        onClick = { currentPage = ProfilePage.CHANGELOG }
-                    )
-
-                    HorizontalDivider(color = profileBorderColor(isDark))
-                    var isTelemetryEnabled by rememberSaveable {
-                        mutableStateOf(Telemetry.isEnabled())
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Developer Debug Logs",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                "Record app behavior",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 11.sp
-                            )
-                        }
-
-                        Switch(
-                            checked = isTelemetryEnabled,
-                            onCheckedChange = {
-                                isTelemetryEnabled = it
-                                Telemetry.setEnabled(it, context)
-                                if (it) {
-                                    Telemetry.log(
-                                        level = com.vtop.telemetry.model.TelemetryStatus.INFO,
-                                        tag = "TELEMETRY",
-                                        message = "Developer Debug Logs enabled by user",
-                                        module = com.vtop.telemetry.model.TelemetryModule.TELEMETRY
+                        // --- ACCOUNT ACTIONS ---
+                        SectionHeader("ACCOUNT")
+                        CardGroup(isDark) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickable(
+                                        onClick = { if (!activeSync) onSyncClick(false) },
+                                        onLongClick = { if (!activeSync) onSyncClick(true) }
                                     )
-                                    Telemetry.flush()
+                                    .padding(16.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (activeSync) "Sync in Progress" else "Last Synced",
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = if (activeSync && liveSyncStatus != "IDLE") {
+                                            liveSyncStatus
+                                        } else {
+                                            formatLastSync(lastSyncTime.toLongOrNull() ?: 0L)
+                                        },
+                                        color = if (activeSync) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (activeSync) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f))
+                                            .clickable { onStopSyncClick() }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Stop,
+                                            contentDescription = "Stop Sync",
+                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = "Stop",
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .background(profileActionBg(isDark), CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = "Sync", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             }
-                        )
-                    }
+                            HorizontalDivider(color = profileDividerColor(isDark))
+                            SettingRow(
+                                label = "Change Semester",
+                                value = "Current: $selectedSemester",
+                                actionText = "Switch",
+                                onClick = { showSemesterDialog = true }
+                            )
+                            HorizontalDivider(color = profileDividerColor(isDark))
+                            SettingRow(
+                                label = "Manage Credentials",
+                                value = "Update VTOP password",
+                                actionText = "Edit",
+                                onClick = { showCredDialog = true }
+                            )
+                            HorizontalDivider(color = profileDividerColor(isDark))
 
-                    if (isTelemetryEnabled) {
-                        HorizontalDivider(color = profileBorderColor(isDark))
-                        SettingRow(
-                            label = "Telemetry Viewer",
-                            value = "Browse captured sessions",
-                            actionText = "View",
-                            onClick = { currentPage = ProfilePage.TELEMETRY }
-                        )
-                    }
-                }
+                            if (googleEmail.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Linked Gmail for OTP", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(googleEmail, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    IconButton(onClick = {
+                                        googleSignInClient.signOut().addOnCompleteListener {
+                                            Vault.saveGoogleEmail(context, "")
+                                            googleEmail = ""
+                                            Toast.makeText(context, "Google Account Unlinked", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }) {
+                                        Icon(imageVector = Lucide.Link2Off, contentDescription = "Unlink Google", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        googleSignInLauncher.launch(googleSignInClient.signInIntent)
+                                    }.padding(16.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Linked Gmail for OTP", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        Spacer(Modifier.height(2.dp))
+                                        Text("Link @vitapstudent.ac.in email", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .background(profileActionBg(isDark), CircleShape)
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("Link", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Spacer(Modifier.width(6.dp))
+                                        Icon(imageVector = Lucide.Link, contentDescription = "Link Google", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                                    }
+                                }
+                            }
+                        }
 
-                // --- LOGOUT BUTTON ---
-                Spacer(Modifier.height(8.dp))
-                Surface(
-                    onClick = { showLogoutDialog = true },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = if (isDark) 0.85f else 0.9f),
-                    border = BorderStroke(1.dp, profileBorderColor(isDark)),
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 32.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ExitToApp,
-                            contentDescription = "Logout",
-                            tint = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Log Out",
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp
-                        )
+                        // --- MORE & PREFERENCES (redirect to subpages) ---
+                        CardGroup(isDark) {
+                            SettingRow(
+                                label = "More",
+                                value = "Calendar export, Auto Sync",
+                                actionText = "Open",
+                                onClick = { subRoute = ProfileSubRoute.MORE }
+                            )
+                            HorizontalDivider(color = profileDividerColor(isDark))
+                            SettingRow(
+                                label = "Preferences & Appearance",
+                                value = "Theme, Accent, Outings, Timetable",
+                                actionText = "Open",
+                                onClick = { subRoute = ProfileSubRoute.PREFERENCES }
+                            )
+                        }
+
+                        // --- REMINDERS ---
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "UPCOMING REMINDERS",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                letterSpacing = 1.5.sp
+                            )
+                            if (localReminders.isNotEmpty()) {
+                                Text(
+                                    text = "${localReminders.size} active",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (localReminders.isEmpty()) {
+                            Text(
+                                "No upcoming reminders.\nCreate one by tapping on a subject in home page.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp)
+                            )
+                        } else {
+                            localReminders.forEach { reminder ->
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = profileCardColor(isDark)),
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = if (isDark) null else BorderStroke(1.dp, profileBorderColor(isDark)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = "${reminder.courseCode} · ${reminder.type}",
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.85f else 1f)
+                                                ) {
+                                                    Text(
+                                                        text = formatReminderDate(reminder.date),
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (reminder.syllabus.isNotBlank()) {
+                                                Text(
+                                                    text = reminder.syllabus,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                localReminders = localReminders.filter { it.id != reminder.id }
+                                                onDeleteReminder(reminder.id)
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.DeleteOutline,
+                                                contentDescription = "Delete",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // --- BACKUP & RESTORE ---
+                        SectionHeader("BACKUP & RESTORE")
+                        CardGroup(isDark) {
+                            SettingRow(
+                                label = "Export Backup (JSON)",
+                                value = "Preferences, accent colors, calendar templates & reminders",
+                                actionText = "Export",
+                                onClick = {
+                                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                    exportBackupLauncher.launch("vtop_backup_$stamp.json")
+                                }
+                            )
+                            HorizontalDivider(color = profileDividerColor(isDark))
+                            SettingRow(
+                                label = "Restore from Backup",
+                                value = "Import settings & reminders from a JSON file",
+                                actionText = "Import",
+                                onClick = {
+                                    importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                                }
+                            )
+                        }
+
+                        // --- SYSTEM ---
+                        SectionHeader("SYSTEM")
+                        CardGroup(isDark) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { currentPage = ProfilePage.ABOUT }
+                                    .padding(16.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text(
+                                        "About the app",
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        "Version ${BuildConfig.VERSION_NAME}",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = profileDividerColor(isDark))
+                            SettingRow(
+                                label = "Release notes",
+                                value = "v${BuildConfig.VERSION_NAME} · Latest changes",
+                                actionText = "View",
+                                onClick = { currentPage = ProfilePage.CHANGELOG }
+                            )
+
+                            HorizontalDivider(color = profileDividerColor(isDark))
+                            var isTelemetryEnabled by rememberSaveable {
+                                mutableStateOf(Telemetry.isEnabled())
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Developer Debug Logs",
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        "Record app behavior",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 11.sp
+                                    )
+                                }
+
+                                Switch(
+                                    checked = isTelemetryEnabled,
+                                    onCheckedChange = {
+                                        isTelemetryEnabled = it
+                                        Telemetry.setEnabled(it, context)
+                                        if (it) {
+                                            Telemetry.log(
+                                                level = com.vtop.telemetry.model.TelemetryStatus.INFO,
+                                                tag = "TELEMETRY",
+                                                message = "Developer Debug Logs enabled by user",
+                                                module = com.vtop.telemetry.model.TelemetryModule.TELEMETRY
+                                            )
+                                            Telemetry.flush()
+                                        }
+                                    }
+                                )
+                            }
+
+                            if (isTelemetryEnabled) {
+                                HorizontalDivider(color = profileDividerColor(isDark))
+                                SettingRow(
+                                    label = "Telemetry Viewer",
+                                    value = "Browse captured sessions",
+                                    actionText = "View",
+                                    onClick = { currentPage = ProfilePage.TELEMETRY }
+                                )
+                            }
+                        }
+
+                        // --- LOGOUT BUTTON ---
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            onClick = { showLogoutDialog = true },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = if (isDark) 0.85f else 0.9f),
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 32.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                                    contentDescription = "Logout",
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Log Out",
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1545,7 +1557,7 @@ fun Profile(
                                 )
                             },
                             shape = RoundedCornerShape(14.dp),
-                            color = if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            color = profileActionBg(isDark),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -1565,7 +1577,7 @@ fun Profile(
                                     Toast.makeText(context, "Switched back to VTOP photo", Toast.LENGTH_SHORT).show()
                                 },
                                 shape = RoundedCornerShape(14.dp),
-                                color = if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                color = profileActionBg(isDark),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -1603,7 +1615,7 @@ fun Profile(
                                 }
                             },
                             shape = RoundedCornerShape(14.dp),
-                            color = if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            color = profileActionBg(isDark),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -1619,10 +1631,9 @@ fun Profile(
                             onClick = {
                                 showAvatarSheet = false
                                 AvatarManager.setAvatarHidden(context, true)
-                                //Toast.makeText(context, "Removed the Profile Photo", Toast.LENGTH_SHORT).show()
                             },
                             shape = RoundedCornerShape(14.dp),
-                            color = if (isDark) Color(0xFF201F21) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            color = profileActionBg(isDark),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -1689,12 +1700,16 @@ fun Profile(
                 }
 
                 val sdf = remember { SimpleDateFormat("MMM dd, yyyy", Locale.ENGLISH) }
-                var endDate by remember { mutableStateOf(CalendarSync.getDefaultEndDate(context).let {
-                    try { sdf.format(SimpleDateFormat("dd-MMM-yyyy", Locale.ENGLISH).parse(it)!!) } catch(e:Exception){it}
-                }) }
+                var endDate by remember {
+                    mutableStateOf(
+                        CalendarSync.getDefaultEndDate(context).let {
+                            try { sdf.format(SimpleDateFormat("dd-MMM-yyyy", Locale.ENGLISH).parse(it)!!) } catch (_: Exception) { it }
+                        }
+                    )
+                }
                 var showDatePicker by remember { mutableStateOf(false) }
 
-                ModalBottomSheet(onDismissRequest = { showCalendarSheet = false }, sheetState = sheetState, containerColor = MaterialTheme.colorScheme.surface) {
+                ModalBottomSheet(onDismissRequest = { showCalendarSheet = false }, sheetState = sheetState, containerColor = profileCardColor(isDark)) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1719,9 +1734,9 @@ fun Profile(
                             val selectedCal = availableCalendars.find { it.id == selectedCalendarId }
                             Card(
                                 modifier = Modifier.fillMaxWidth().clickable { showCalendarSelectionDialog = true },
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+                                colors = CardDefaults.cardColors(containerColor = profileActionBg(isDark)),
                                 shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                                border = if (isDark) null else BorderStroke(1.dp, profileBorderColor(isDark))
                             ) {
                                 Row(
                                     modifier = Modifier.padding(16.dp).fillMaxWidth(),
@@ -1730,7 +1745,7 @@ fun Profile(
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                         Box(
-                                            modifier = Modifier.size(42.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape).border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f), CircleShape),
+                                            modifier = Modifier.size(42.dp).background(profileCardColor(isDark), CircleShape).border(1.dp, profileDividerColor(isDark), CircleShape),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(Icons.Default.Event, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
@@ -1880,12 +1895,12 @@ fun Profile(
                                 Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         },
-                        containerColor = MaterialTheme.colorScheme.surface
+                        containerColor = profileCardColor(isDark)
                     )
                 }
 
                 if (showDatePicker) {
-                    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = try { sdf.parse(endDate)?.time?.plus(TimeZone.getDefault().rawOffset) } catch(e:Exception){null})
+                    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = try { sdf.parse(endDate)?.time?.plus(TimeZone.getDefault().rawOffset) } catch (_: Exception) { null })
                     DatePickerDialog(
                         onDismissRequest = { showDatePicker = false },
                         confirmButton = { TextButton(onClick = { datePickerState.selectedDateMillis?.let { millis -> val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = millis }; endDate = sdf.format(cal.time) }; showDatePicker = false }) { Text("OK", color = MaterialTheme.colorScheme.primary) } },
@@ -1932,7 +1947,7 @@ fun Profile(
                 ModalBottomSheet(
                     onDismissRequest = { showSemesterDialog = false },
                     sheetState = sheetState,
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = profileCardColor(isDark)
                 ) {
                     Column(
                         modifier = Modifier
@@ -1952,7 +1967,7 @@ fun Profile(
                                 selectedTabIndex = yearTabs.indexOf(selectedYearTab).coerceAtLeast(0),
                                 containerColor = Color.Transparent,
                                 edgePadding = 24.dp,
-                                divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)) },
+                                divider = { HorizontalDivider(color = profileDividerColor(isDark)) },
                                 indicator = { tabPositions ->
                                     val idx = yearTabs.indexOf(selectedYearTab).coerceAtLeast(0)
                                     if (idx < tabPositions.size) {
@@ -2058,7 +2073,7 @@ fun Profile(
                         }
                     },
                     dismissButton = { TextButton(onClick = { showCredDialog = false }) { Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant) } },
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = profileCardColor(isDark)
                 )
             }
 
@@ -2071,7 +2086,7 @@ fun Profile(
                         TextButton(onClick = { showLogoutDialog = false; onLogout() }) { Text("Log Out", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold) }
                     },
                     dismissButton = { TextButton(onClick = { showLogoutDialog = false }) { Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant) } },
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = profileCardColor(isDark)
                 )
             }
         }
@@ -2111,6 +2126,42 @@ fun Profile(
         }
         ProfilePage.PORTAL -> {
         }
+    }
+}
+
+@Composable
+private fun ProfileSubTopBar(
+    title: String,
+    isDark: Boolean,
+    onBack: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            onClick = onBack,
+            shape = CircleShape,
+            color = profileCardColor(isDark),
+            border = if (isDark) null else BorderStroke(1.dp, profileBorderColor(isDark)),
+            modifier = Modifier.size(40.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        Text(
+            text = title,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }
 
@@ -2232,11 +2283,19 @@ private fun CircularAvatarCropDialog(
 
 @Composable
 private fun profileCardColor(isDark: Boolean): Color =
-    if (isDark) Color(0xFF1B1B1D) else MaterialTheme.colorScheme.surface
+    MaterialTheme.colorScheme.surface
+
+@Composable
+private fun profileActionBg(isDark: Boolean): Color =
+    if (isDark) Color.Black.copy(alpha = 0.25f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
 
 @Composable
 private fun profileBorderColor(isDark: Boolean): Color =
-    if (isDark) Color(0xFF464554).copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)
+    if (isDark) Color.Transparent else Color.Black.copy(alpha = 0.08f)
+
+@Composable
+private fun profileDividerColor(isDark: Boolean): Color =
+    MaterialTheme.colorScheme.outline.copy(alpha = if (isDark) 0.12f else 0.10f)
 
 @Composable
 private fun SectionHeader(title: String) {
@@ -2255,7 +2314,7 @@ private fun CardGroup(isDark: Boolean, content: @Composable ColumnScope.() -> Un
     Card(
         colors = CardDefaults.cardColors(containerColor = profileCardColor(isDark)),
         shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(1.dp, profileBorderColor(isDark)),
+        border = if (isDark) null else BorderStroke(1.dp, profileBorderColor(isDark)),
         modifier = Modifier.fillMaxWidth(),
         content = content
     )
