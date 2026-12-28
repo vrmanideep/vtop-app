@@ -172,6 +172,34 @@ object SyncManager {
         }
     }
 
+    private fun isSessionPageAlive(html: String?): Boolean {
+        if (html.isNullOrBlank()) return false
+        val lower = html.lowercase(Locale.ENGLISH)
+
+        val looksLikeLoginPage =
+            lower.contains("vtoploginform") ||
+                    lower.contains("name=\"username\"") ||
+                    lower.contains("name=\"uname\"") ||
+                    lower.contains("name=\"captchastr\"") ||
+                    lower.contains("id=\"captcha\"") ||
+                    lower.contains("prelogin/setup") ||
+                    lower.contains("action=\"/vtop/login\"") ||
+                    lower.contains("session timed out") ||
+                    lower.contains("session expired") ||
+                    lower.contains("invalid session")
+
+        if (looksLikeLoginPage) return false
+
+        val hasDashboardMarker =
+            lower.contains("authorizedid") ||
+                    lower.contains("verifymenu") ||
+                    lower.contains("studenttimetable") ||
+                    lower.contains("logout") ||
+                    !SessionManager.extractAuthorizedIdFromContent(html).isNullOrBlank()
+
+        return hasDashboardMarker
+    }
+
     private fun String?.clean(): String {
         if (this.isNullOrBlank() || this.trim() == "-" || this.trim().equals("TBD", ignoreCase = true) || this.trim().equals("N/A", ignoreCase = true) || this.trim().equals("null", ignoreCase = true)) {
             return " "
@@ -410,10 +438,7 @@ object SyncManager {
                 } catch (_: Exception) {
                     null
                 }
-                val sessionAlive = !probeHtml.isNullOrBlank() &&
-                        !probeHtml.contains("name=\"uname\"", ignoreCase = true) &&
-                        !probeHtml.contains("id=\"captcha\"", ignoreCase = true) &&
-                        !probeHtml.contains("vtop/login", ignoreCase = true)
+                val sessionAlive = isSessionPageAlive(probeHtml)
 
                 if (sessionAlive) {
                     loginSuccess = true
