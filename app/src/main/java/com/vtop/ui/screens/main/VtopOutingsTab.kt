@@ -1040,13 +1040,15 @@ private fun ActiveCardContent(
             val inT = if (isWeekend) outing.fromTime.substringAfter("-").trim() else outing.toTime.replace("-", "").trim()
             val inD = if (isWeekend) outing.fromDate else outing.toDate
 
+            HorizontalDivider(
+                color = if (useGradient) themePrimary.copy(alpha = 0.2f)
+                else MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)
+            )
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(innerContainerBg)
-                    .border(1.dp, innerBorderColor, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1071,12 +1073,13 @@ private fun ActiveCardContent(
                     )
                 }
 
-                Text(
-                    text = "to",
-                    color = MaterialTheme.colorScheme.outline,
-                    fontSize = 13.sp,
-                    fontStyle = FontStyle.Italic,
-                    modifier = Modifier.padding(horizontal = 8.dp)
+                Icon(
+                    imageVector = Lucide.ArrowRight,
+                    contentDescription = "to",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp)
+                        .size(18.dp)
                 )
 
                 Column(
