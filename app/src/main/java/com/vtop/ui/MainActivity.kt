@@ -9,7 +9,6 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
@@ -172,9 +171,6 @@ class MainActivity : FragmentActivity() {
         val defaultAccentInt = VtopPrimaryBlue.toArgb()
         ThemeManager.customAccent.value = Color(SharedVaultBridge.getInt(this, "VTOP_PREFS", "CUSTOM_ACCENT", defaultAccentInt))
 
-        NotificationHelper.createNotificationChannel(this)
-        AppShortcuts.setupDynamicShortcuts(this)
-
         handleNavigationIntent(intent)
 
         if (intent?.getBooleanExtra("SHOW_UPDATE", false) == true || intent?.action == "SHOW_UPDATE") {
@@ -182,16 +178,19 @@ class MainActivity : FragmentActivity() {
             updateTriggerFlow.value = true
         }
 
-        val autoSyncInterval = try {
-            SharedVaultBridge.getInt(this, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 12)
-        } catch (_: ClassCastException) {
-            val legacy = SharedVaultBridge.getLong(this, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 12L).toInt()
-            SharedVaultBridge.putInt(this, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", legacy)
-            legacy
-        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            NotificationHelper.createNotificationChannel(this@MainActivity)
+            AppShortcuts.setupDynamicShortcuts(this@MainActivity)
 
-        if (SharedVaultBridge.shouldRunBackgroundTasks(this)) {
-            if (autoSyncInterval > 0) {
+            val autoSyncInterval = try {
+                SharedVaultBridge.getInt(this@MainActivity, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 12)
+            } catch (_: ClassCastException) {
+                val legacy = SharedVaultBridge.getLong(this@MainActivity, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", 12L).toInt()
+                SharedVaultBridge.putInt(this@MainActivity, "VTOP_PREFS", "AUTO_SYNC_INTERVAL", legacy)
+                legacy
+            }
+
+            if (SharedVaultBridge.shouldRunBackgroundTasks(this@MainActivity) && autoSyncInterval > 0) {
                 val constraints = Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
                     .setRequiresBatteryNotLow(true)
@@ -205,20 +204,16 @@ class MainActivity : FragmentActivity() {
                     .addTag("VTOP_SYNC")
                     .addTag(SyncManager.TAG_BG)
                     .build()
-                WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+                WorkManager.getInstance(this@MainActivity).enqueueUniquePeriodicWork(
                     SyncManager.PERIODIC_SYNC_WORK_NAME,
                     ExistingPeriodicWorkPolicy.UPDATE,
                     syncRequest
                 )
             } else {
-                WorkManager.getInstance(this).cancelUniqueWork(SyncManager.PERIODIC_SYNC_WORK_NAME)
+                WorkManager.getInstance(this@MainActivity).cancelUniqueWork(SyncManager.PERIODIC_SYNC_WORK_NAME)
             }
-        } else {
-            WorkManager.getInstance(this).cancelUniqueWork(SyncManager.PERIODIC_SYNC_WORK_NAME)
-        }
-        lifecycleScope.launch(Dispatchers.IO) {
-            cacheDir.listFiles { file -> file.extension == "pdf" }?.forEach { it.delete() }
 
+            cacheDir.listFiles { file -> file.extension == "pdf" }?.forEach { it.delete() }
             AppRepositories.loadAll(this@MainActivity)
             withContext(Dispatchers.Main) {
                 isDataLoaded.value = true
@@ -316,9 +311,7 @@ class MainActivity : FragmentActivity() {
 
             AppTheme(themeMode = themeMode) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Crossfade(targetState = isDataLoaded.value, animationSpec = tween(500), label = "DataLoadTransition") { loaded ->
-                        if (loaded) {
-                            val navController = rememberNavController()
+                    val navController = rememberNavController()
 
                             NavHost(navController = navController, startDestination = "main") {
                                 composable(
@@ -346,39 +339,85 @@ class MainActivity : FragmentActivity() {
                                             )
                                         },
                                         onLogoutClick = {
-                                            SharedVaultBridge.putBoolean(this@MainActivity, "VTOP_PREFS", "IS_EXPLICITLY_LOGGED_OUT", true)
+                                            SharedVaultBridge.putBoolean(
+                                                this@MainActivity,
+                                                "VTOP_PREFS",
+                                                "IS_EXPLICITLY_LOGGED_OUT",
+                                                true
+                                            )
                                             Vault.clearAll(this@MainActivity)
-                                            startActivity(Intent(this@MainActivity, LoginActivity::class.java))
+                                            startActivity(
+                                                Intent(
+                                                    this@MainActivity,
+                                                    LoginActivity::class.java
+                                                )
+                                            )
                                             finish()
                                         },
                                         outingHandler = object : OutingActionHandler {
                                             override fun onFetchGeneralFormData(callback: FetchCallback) {
-                                                val regNo = Vault.getRegNo(this@MainActivity).takeIf { it.isNotBlank() } ?: (Vault.getCredentials(this@MainActivity)[0] ?: "Unknown")
+                                                val regNo = Vault.getRegNo(this@MainActivity)
+                                                    .takeIf { it.isNotBlank() }
+                                                    ?: (Vault.getCredentials(this@MainActivity)[0]
+                                                        ?: "Unknown")
                                                 val client = SessionManager.getSyncClient()
                                                 if (client == null) {
-                                                    callback.onResult(mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-"))
+                                                    callback.onResult(
+                                                        mapOf(
+                                                            "name" to "Student",
+                                                            "regNo" to regNo,
+                                                            "appNo" to "N/A",
+                                                            "gender" to "N/A",
+                                                            "block" to "-",
+                                                            "room" to "-"
+                                                        )
+                                                    )
                                                     return
                                                 }
                                                 lifecycleScope.launch(Dispatchers.IO) {
                                                     client.authorizedId = regNo
                                                     refreshAllOutingsSync(client, regNo)
                                                     withContext(Dispatchers.Main) {
-                                                        callback.onResult(mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-"))
+                                                        callback.onResult(
+                                                            mapOf(
+                                                                "name" to "Student",
+                                                                "regNo" to regNo,
+                                                                "appNo" to "N/A",
+                                                                "gender" to "N/A",
+                                                                "block" to "-",
+                                                                "room" to "-"
+                                                            )
+                                                        )
                                                     }
                                                 }
                                             }
 
                                             override fun onFetchWeekendFormData(callback: FetchCallback) {
-                                                val regNo = Vault.getRegNo(this@MainActivity).takeIf { it.isNotBlank() } ?: (Vault.getCredentials(this@MainActivity)[0] ?: "Unknown")
-                                                val dayOfWeek = Calendar.getInstance().get(Calendar.DAY_OF_WEEK)
-                                                val isWeekendWindowOpen = dayOfWeek in Calendar.TUESDAY..Calendar.FRIDAY
+                                                val regNo = Vault.getRegNo(this@MainActivity)
+                                                    .takeIf { it.isNotBlank() }
+                                                    ?: (Vault.getCredentials(this@MainActivity)[0]
+                                                        ?: "Unknown")
+                                                val dayOfWeek =
+                                                    Calendar.getInstance().get(Calendar.DAY_OF_WEEK)
+                                                val isWeekendWindowOpen =
+                                                    dayOfWeek in Calendar.TUESDAY..Calendar.FRIDAY
 
                                                 val client = SessionManager.getSyncClient()
                                                 if (client == null) {
                                                     if (!isWeekendWindowOpen) {
                                                         callback.onResult(mapOf("error" to "You are eligible to fill this form from Tuesday 12:00AM to Friday 11:59PM"))
                                                     } else {
-                                                        callback.onResult(mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-", "parentContact" to "0000000000"))
+                                                        callback.onResult(
+                                                            mapOf(
+                                                                "name" to "Student",
+                                                                "regNo" to regNo,
+                                                                "appNo" to "N/A",
+                                                                "gender" to "N/A",
+                                                                "block" to "-",
+                                                                "room" to "-",
+                                                                "parentContact" to "0000000000"
+                                                            )
+                                                        )
                                                     }
                                                     return
                                                 }
@@ -387,11 +426,18 @@ class MainActivity : FragmentActivity() {
                                                     try {
                                                         client.authorizedId = regNo
                                                         refreshAllOutingsSync(client, regNo)
-                                                        val html = client.fetchWeekendOutingRawHtml(regNo, null)
+                                                        val html = client.fetchWeekendOutingRawHtml(
+                                                            regNo,
+                                                            null
+                                                        )
                                                         if (!html.isNullOrBlank()) {
                                                             val doc = Jsoup.parse(html)
-                                                            val jsonBom = doc.selectFirst("input#jsonBom")?.attr("value")?.trim().orEmpty()
-                                                            val hasFormInputs = doc.selectFirst("input#outingDate, select#outTime, input#contactNumber") != null
+                                                            val jsonBom =
+                                                                doc.selectFirst("input#jsonBom")
+                                                                    ?.attr("value")?.trim()
+                                                                    .orEmpty()
+                                                            val hasFormInputs =
+                                                                doc.selectFirst("input#outingDate, select#outTime, input#contactNumber") != null
                                                             if (jsonBom.isNotEmpty() && !hasFormInputs) {
                                                                 withContext(Dispatchers.Main) {
                                                                     callback.onResult(mapOf("error" to jsonBom))
@@ -406,14 +452,34 @@ class MainActivity : FragmentActivity() {
                                                         }
 
                                                         withContext(Dispatchers.Main) {
-                                                            callback.onResult(mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-", "parentContact" to "0000000000"))
+                                                            callback.onResult(
+                                                                mapOf(
+                                                                    "name" to "Student",
+                                                                    "regNo" to regNo,
+                                                                    "appNo" to "N/A",
+                                                                    "gender" to "N/A",
+                                                                    "block" to "-",
+                                                                    "room" to "-",
+                                                                    "parentContact" to "0000000000"
+                                                                )
+                                                            )
                                                         }
                                                     } catch (_: Exception) {
                                                         withContext(Dispatchers.Main) {
                                                             if (!isWeekendWindowOpen) {
                                                                 callback.onResult(mapOf("error" to "You are eligible to fill this form from Tuesday 12:00AM to Friday 11:59PM"))
                                                             } else {
-                                                                callback.onResult(mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-", "parentContact" to "0000000000"))
+                                                                callback.onResult(
+                                                                    mapOf(
+                                                                        "name" to "Student",
+                                                                        "regNo" to regNo,
+                                                                        "appNo" to "N/A",
+                                                                        "gender" to "N/A",
+                                                                        "block" to "-",
+                                                                        "room" to "-",
+                                                                        "parentContact" to "0000000000"
+                                                                    )
+                                                                )
                                                             }
                                                         }
                                                     }
@@ -421,10 +487,23 @@ class MainActivity : FragmentActivity() {
                                             }
 
                                             override fun onFetchVacationFormData(callback: FetchCallback) {
-                                                val regNo = Vault.getRegNo(this@MainActivity).takeIf { it.isNotBlank() } ?: (Vault.getCredentials(this@MainActivity)[0] ?: "Unknown")
+                                                val regNo = Vault.getRegNo(this@MainActivity)
+                                                    .takeIf { it.isNotBlank() }
+                                                    ?: (Vault.getCredentials(this@MainActivity)[0]
+                                                        ?: "Unknown")
                                                 val client = SessionManager.getSyncClient()
                                                 if (client == null) {
-                                                    callback.onResult(mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-", "maxAllowed" to "21"))
+                                                    callback.onResult(
+                                                        mapOf(
+                                                            "name" to "Student",
+                                                            "regNo" to regNo,
+                                                            "appNo" to "N/A",
+                                                            "gender" to "N/A",
+                                                            "block" to "-",
+                                                            "room" to "-",
+                                                            "maxAllowed" to "21"
+                                                        )
+                                                    )
                                                     return
                                                 }
 
@@ -432,8 +511,13 @@ class MainActivity : FragmentActivity() {
                                                     try {
                                                         client.authorizedId = regNo
                                                         refreshAllOutingsSync(client, regNo)
-                                                        val html = client.fetchVacationOutingRawHtml(regNo, null)
-                                                        val parsed = OutingParser.parseVacationFormData(html)
+                                                        val html =
+                                                            client.fetchVacationOutingRawHtml(
+                                                                regNo,
+                                                                null
+                                                            )
+                                                        val parsed =
+                                                            OutingParser.parseVacationFormData(html)
                                                         withContext(Dispatchers.Main) {
                                                             if (parsed?.get("error") != null) {
                                                                 callback.onResult(parsed)
@@ -453,132 +537,285 @@ class MainActivity : FragmentActivity() {
                                                         }
                                                     } catch (_: Exception) {
                                                         withContext(Dispatchers.Main) {
-                                                            callback.onResult(mapOf("name" to "Student", "regNo" to regNo, "appNo" to "N/A", "gender" to "N/A", "block" to "-", "room" to "-", "maxAllowed" to "21"))
+                                                            callback.onResult(
+                                                                mapOf(
+                                                                    "name" to "Student",
+                                                                    "regNo" to regNo,
+                                                                    "appNo" to "N/A",
+                                                                    "gender" to "N/A",
+                                                                    "block" to "-",
+                                                                    "room" to "-",
+                                                                    "maxAllowed" to "21"
+                                                                )
+                                                            )
                                                         }
                                                     }
                                                 }
                                             }
 
-                                            override fun onViewPass(id: String, type: String, onReady: (File?) -> Unit) {
-                                                OutpassCacheManager.getCachedPass(this@MainActivity, id)?.let { cachedFile ->
+                                            override fun onViewPass(
+                                                id: String,
+                                                type: String,
+                                                onReady: (File?) -> Unit
+                                            ) {
+                                                OutpassCacheManager.getCachedPass(
+                                                    this@MainActivity,
+                                                    id
+                                                )?.let { cachedFile ->
                                                     onReady(cachedFile)
                                                     return
                                                 }
 
                                                 lifecycleScope.launch(Dispatchers.IO) {
                                                     try {
-                                                        val outing = Vault.getOutings(this@MainActivity).find { it.id == id }
-                                                        if (outing != null && (!outing.canDownload || !OutpassCacheManager.isStrictlyApproved(outing.status))) {
+                                                        val outing =
+                                                            Vault.getOutings(this@MainActivity)
+                                                                .find { it.id == id }
+                                                        if (outing != null && (!outing.canDownload || !OutpassCacheManager.isStrictlyApproved(
+                                                                outing.status
+                                                            ))
+                                                        ) {
                                                             withContext(Dispatchers.Main) {
-                                                                Toast.makeText(this@MainActivity, "Outpass is not approved yet.", Toast.LENGTH_SHORT).show()
+                                                                Toast.makeText(
+                                                                    this@MainActivity,
+                                                                    "Outpass is not approved yet.",
+                                                                    Toast.LENGTH_SHORT
+                                                                ).show()
                                                                 onReady(null)
                                                             }
                                                             return@launch
                                                         }
 
-                                                        val regNo = Vault.getRegNo(this@MainActivity)
+                                                        val regNo =
+                                                            Vault.getRegNo(this@MainActivity)
                                                         val client = SessionManager.getSyncClient()
                                                             ?: throw Exception("Offline & pass not cached yet. Sync once with internet to cache it.")
 
                                                         client.authorizedId = regNo
                                                         val targetFile = if (outing != null) {
-                                                            OutpassCacheManager.downloadAndSaveIfEligible(this@MainActivity, client, regNo, outing)
+                                                            OutpassCacheManager.downloadAndSaveIfEligible(
+                                                                this@MainActivity,
+                                                                client,
+                                                                regNo,
+                                                                outing
+                                                            )
                                                         } else {
-                                                            val fallback = File(filesDir, "outpasses/$id.pdf").apply { parentFile?.mkdirs() }
-                                                            if (client.downloadAndCacheOutpass(id, type, regNo, fallback)) fallback else null
+                                                            val fallback = File(
+                                                                filesDir,
+                                                                "outpasses/$id.pdf"
+                                                            ).apply { parentFile?.mkdirs() }
+                                                            if (client.downloadAndCacheOutpass(
+                                                                    id,
+                                                                    type,
+                                                                    regNo,
+                                                                    fallback
+                                                                )
+                                                            ) fallback else null
                                                         }
 
                                                         if (targetFile != null && targetFile.exists()) {
-                                                            withContext(Dispatchers.Main) { onReady(targetFile) }
+                                                            withContext(Dispatchers.Main) {
+                                                                onReady(
+                                                                    targetFile
+                                                                )
+                                                            }
                                                         } else {
                                                             withContext(Dispatchers.Main) {
-                                                                Toast.makeText(this@MainActivity, "Failed to fetch outpass", Toast.LENGTH_SHORT).show()
+                                                                Toast.makeText(
+                                                                    this@MainActivity,
+                                                                    "Failed to fetch outpass",
+                                                                    Toast.LENGTH_SHORT
+                                                                ).show()
                                                                 onReady(null)
                                                             }
                                                         }
                                                     } catch (e: Exception) {
                                                         withContext(Dispatchers.Main) {
-                                                            Toast.makeText(this@MainActivity, "Error: ${e.message}", Toast.LENGTH_LONG).show()
+                                                            Toast.makeText(
+                                                                this@MainActivity,
+                                                                "Error: ${e.message}",
+                                                                Toast.LENGTH_LONG
+                                                            ).show()
                                                             onReady(null)
                                                         }
                                                     }
                                                 }
                                             }
 
-                                            override fun onWeekendSubmit(place: String, purpose: String, date: String, time: String, contact: String, callback: FetchCallback) {
+                                            override fun onWeekendSubmit(
+                                                place: String,
+                                                purpose: String,
+                                                date: String,
+                                                time: String,
+                                                contact: String,
+                                                callback: FetchCallback
+                                            ) {
                                                 lifecycleScope.launch(Dispatchers.IO) {
                                                     try {
-                                                        val regNo = Vault.getRegNo(this@MainActivity)
+                                                        val regNo =
+                                                            Vault.getRegNo(this@MainActivity)
                                                         val client = SessionManager.getSyncClient()
                                                             ?: throw Exception("Session expired. Please pull down to sync again.")
 
                                                         client.authorizedId = regNo
-                                                        val responseMsg = client.submitWeekendOuting(place, purpose, date, time, contact)
+                                                        val responseMsg =
+                                                            client.submitWeekendOuting(
+                                                                place,
+                                                                purpose,
+                                                                date,
+                                                                time,
+                                                                contact
+                                                            )
 
                                                         withContext(Dispatchers.Main) {
                                                             if (responseMsg == "SUCCESS") {
                                                                 callback.onResult(mapOf("success" to "Weekend Request Submitted!"))
-                                                                SyncManager.enqueueSync(this@MainActivity, triggerTag = SyncManager.TAG_OUTING, priorityTab = "OUTINGS")
+                                                                SyncManager.enqueueSync(
+                                                                    this@MainActivity,
+                                                                    triggerTag = SyncManager.TAG_OUTING,
+                                                                    priorityTab = "OUTINGS"
+                                                                )
                                                             } else if (responseMsg.startsWith("ERROR:")) {
-                                                                callback.onResult(mapOf("error" to responseMsg.substringAfter("ERROR:")))
+                                                                callback.onResult(
+                                                                    mapOf(
+                                                                        "error" to responseMsg.substringAfter(
+                                                                            "ERROR:"
+                                                                        )
+                                                                    )
+                                                                )
                                                             } else {
                                                                 callback.onResult(mapOf("error" to "Submission Failed from VTOP"))
                                                             }
                                                         }
                                                     } catch (e: Exception) {
-                                                        withContext(Dispatchers.Main) { callback.onResult(mapOf("error" to (e.message ?: "Unknown Error"))) }
+                                                        withContext(Dispatchers.Main) {
+                                                            callback.onResult(
+                                                                mapOf(
+                                                                    "error" to (e.message
+                                                                        ?: "Unknown Error")
+                                                                )
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
 
-                                            override fun onGeneralSubmit(place: String, purpose: String, fromDate: String, toDate: String, fromTime: String, toTime: String, callback: FetchCallback) {
+                                            override fun onGeneralSubmit(
+                                                place: String,
+                                                purpose: String,
+                                                fromDate: String,
+                                                toDate: String,
+                                                fromTime: String,
+                                                toTime: String,
+                                                callback: FetchCallback
+                                            ) {
                                                 lifecycleScope.launch(Dispatchers.IO) {
                                                     try {
-                                                        val regNo = Vault.getRegNo(this@MainActivity)
+                                                        val regNo =
+                                                            Vault.getRegNo(this@MainActivity)
                                                         val client = SessionManager.getSyncClient()
                                                             ?: throw Exception("Session expired. Please pull down to sync again.")
 
                                                         client.authorizedId = regNo
-                                                        val responseMsg = client.submitGeneralOuting(place, purpose, fromDate, toDate, fromTime, toTime)
+                                                        val responseMsg =
+                                                            client.submitGeneralOuting(
+                                                                place,
+                                                                purpose,
+                                                                fromDate,
+                                                                toDate,
+                                                                fromTime,
+                                                                toTime
+                                                            )
 
                                                         withContext(Dispatchers.Main) {
                                                             if (responseMsg == "SUCCESS") {
                                                                 callback.onResult(mapOf("success" to "General Leave Submitted!"))
-                                                                SyncManager.enqueueSync(this@MainActivity, triggerTag = SyncManager.TAG_OUTING, priorityTab = "OUTINGS")
+                                                                SyncManager.enqueueSync(
+                                                                    this@MainActivity,
+                                                                    triggerTag = SyncManager.TAG_OUTING,
+                                                                    priorityTab = "OUTINGS"
+                                                                )
                                                             } else if (responseMsg.startsWith("ERROR:")) {
-                                                                callback.onResult(mapOf("error" to responseMsg.substringAfter("ERROR:")))
+                                                                callback.onResult(
+                                                                    mapOf(
+                                                                        "error" to responseMsg.substringAfter(
+                                                                            "ERROR:"
+                                                                        )
+                                                                    )
+                                                                )
                                                             } else {
                                                                 callback.onResult(mapOf("error" to "Submission Failed from VTOP"))
                                                             }
                                                         }
                                                     } catch (e: Exception) {
-                                                        withContext(Dispatchers.Main) { callback.onResult(mapOf("error" to (e.message ?: "Unknown Error"))) }
+                                                        withContext(Dispatchers.Main) {
+                                                            callback.onResult(
+                                                                mapOf(
+                                                                    "error" to (e.message
+                                                                        ?: "Unknown Error")
+                                                                )
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
 
-                                            override fun onVacationSubmit(place: String, purpose: String, fromDate: String, toDate: String, fromTime: String, toTime: String, callback: FetchCallback) {
+                                            override fun onVacationSubmit(
+                                                place: String,
+                                                purpose: String,
+                                                fromDate: String,
+                                                toDate: String,
+                                                fromTime: String,
+                                                toTime: String,
+                                                callback: FetchCallback
+                                            ) {
                                                 lifecycleScope.launch(Dispatchers.IO) {
                                                     try {
-                                                        val regNo = Vault.getRegNo(this@MainActivity)
+                                                        val regNo =
+                                                            Vault.getRegNo(this@MainActivity)
                                                         val client = SessionManager.getSyncClient()
                                                             ?: throw Exception("Session expired. Please pull down to sync again.")
 
                                                         client.authorizedId = regNo
-                                                        val responseMsg = client.submitVacationOuting(place, purpose, fromDate, toDate, fromTime, toTime)
+                                                        val responseMsg =
+                                                            client.submitVacationOuting(
+                                                                place,
+                                                                purpose,
+                                                                fromDate,
+                                                                toDate,
+                                                                fromTime,
+                                                                toTime
+                                                            )
 
                                                         withContext(Dispatchers.Main) {
                                                             if (responseMsg == "SUCCESS") {
                                                                 callback.onResult(mapOf("success" to "Vacation Request Submitted!"))
-                                                                SyncManager.enqueueSync(this@MainActivity, triggerTag = SyncManager.TAG_OUTING, priorityTab = "OUTINGS")
+                                                                SyncManager.enqueueSync(
+                                                                    this@MainActivity,
+                                                                    triggerTag = SyncManager.TAG_OUTING,
+                                                                    priorityTab = "OUTINGS"
+                                                                )
                                                             } else if (responseMsg.startsWith("ERROR:")) {
-                                                                callback.onResult(mapOf("error" to responseMsg.substringAfter("ERROR:")))
+                                                                callback.onResult(
+                                                                    mapOf(
+                                                                        "error" to responseMsg.substringAfter(
+                                                                            "ERROR:"
+                                                                        )
+                                                                    )
+                                                                )
                                                             } else {
                                                                 callback.onResult(mapOf("error" to "Submission Failed from VTOP"))
                                                             }
                                                         }
                                                     } catch (e: Exception) {
-                                                        withContext(Dispatchers.Main) { callback.onResult(mapOf("error" to (e.message ?: "Unknown Error"))) }
+                                                        withContext(Dispatchers.Main) {
+                                                            callback.onResult(
+                                                                mapOf(
+                                                                    "error" to (e.message
+                                                                        ?: "Unknown Error")
+                                                                )
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -586,38 +823,69 @@ class MainActivity : FragmentActivity() {
                                             override fun onDelete(id: String, type: String) {
                                                 lifecycleScope.launch(Dispatchers.IO) {
                                                     try {
-                                                        val regNo = Vault.getRegNo(this@MainActivity)
+                                                        val regNo =
+                                                            Vault.getRegNo(this@MainActivity)
                                                         val client = SessionManager.getSyncClient()
                                                             ?: throw Exception("Session expired. Please pull down to sync again.")
 
                                                         client.authorizedId = regNo
-                                                        val resultMsg = client.deleteOuting(id, type)
+                                                        val resultMsg =
+                                                            client.deleteOuting(id, type)
 
                                                         if (resultMsg.startsWith("SUCCESS")) {
-                                                            val currentList = OutingsRepository.outings.value.ifEmpty {
-                                                                Vault.getOutings(this@MainActivity)
-                                                            }
+                                                            val currentList =
+                                                                OutingsRepository.outings.value.ifEmpty {
+                                                                    Vault.getOutings(this@MainActivity)
+                                                                }
                                                             val filtered = currentList.filterNot {
-                                                                it.id == id && it.type.equals(type, ignoreCase = true)
+                                                                it.id == id && it.type.equals(
+                                                                    type,
+                                                                    ignoreCase = true
+                                                                )
                                                             }
-                                                            OutingsRepository.update(this@MainActivity, filtered)
+                                                            OutingsRepository.update(
+                                                                this@MainActivity,
+                                                                filtered
+                                                            )
 
                                                             refreshAllOutingsSync(client, regNo)
 
                                                             withContext(Dispatchers.Main) {
-                                                                val msg = resultMsg.substringAfter(":", "Leave Cancelled!").ifBlank { "Leave Cancelled!" }
-                                                                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
-                                                                SyncManager.enqueueSync(this@MainActivity, triggerTag = SyncManager.TAG_OUTING, priorityTab = "OUTINGS")
+                                                                val msg = resultMsg.substringAfter(
+                                                                    ":",
+                                                                    "Leave Cancelled!"
+                                                                ).ifBlank { "Leave Cancelled!" }
+                                                                Toast.makeText(
+                                                                    this@MainActivity,
+                                                                    msg,
+                                                                    Toast.LENGTH_SHORT
+                                                                ).show()
+                                                                SyncManager.enqueueSync(
+                                                                    this@MainActivity,
+                                                                    triggerTag = SyncManager.TAG_OUTING,
+                                                                    priorityTab = "OUTINGS"
+                                                                )
                                                             }
                                                         } else {
                                                             withContext(Dispatchers.Main) {
-                                                                val err = resultMsg.substringAfter(":", "Failed to cancel request.")
-                                                                Toast.makeText(this@MainActivity, err, Toast.LENGTH_LONG).show()
+                                                                val err = resultMsg.substringAfter(
+                                                                    ":",
+                                                                    "Failed to cancel request."
+                                                                )
+                                                                Toast.makeText(
+                                                                    this@MainActivity,
+                                                                    err,
+                                                                    Toast.LENGTH_LONG
+                                                                ).show()
                                                             }
                                                         }
                                                     } catch (e: Exception) {
                                                         withContext(Dispatchers.Main) {
-                                                            Toast.makeText(this@MainActivity, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
+                                                            Toast.makeText(
+                                                                this@MainActivity,
+                                                                "Error: ${e.message}",
+                                                                Toast.LENGTH_SHORT
+                                                            ).show()
                                                         }
                                                     }
                                                 }
@@ -633,7 +901,8 @@ class MainActivity : FragmentActivity() {
                                     popExitTransition = { ExitTransition.None }
                                 ) {
                                     val semInfo = Vault.getSelectedSemester(this@MainActivity)
-                                    val currentSemName = semInfo[1] ?: semInfo[0] ?: "Unknown Semester"
+                                    val currentSemName =
+                                        semInfo[1] ?: semInfo[0] ?: "Unknown Semester"
                                     val timetable by TimetableRepository.timetable.collectAsState()
                                     val attendanceData by AttendanceRepository.attendance.collectAsState()
 
@@ -724,10 +993,6 @@ class MainActivity : FragmentActivity() {
                                     )
                                 }
                             }
-                        } else {
-                            VtopSplashScreen()
-                        }
-                    }
 
                     if (showOtaGooglePrompt && isDataLoaded.value) {
                         GoogleSignInDialog(
@@ -758,26 +1023,6 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             }
-        }
-    }
-
-}
-
-@Composable
-fun VtopSplashScreen() {
-    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Box(
-                modifier = Modifier
-                    .size(80.dp)
-                    .background(MaterialTheme.colorScheme.surface, CircleShape)
-                    .border(2.dp, AppColors.glassBorder, CircleShape),
-                contentAlignment = Alignment.Center
-            ) { Text(text = "V", fontSize = 40.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.primary) }
-            Spacer(modifier = Modifier.height(24.dp))
-            Text(text = "VTOP", color = MaterialTheme.colorScheme.onBackground, fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp)
-            Spacer(modifier = Modifier.height(32.dp))
-            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
         }
     }
 }
