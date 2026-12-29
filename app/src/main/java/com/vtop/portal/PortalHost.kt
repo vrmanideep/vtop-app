@@ -2,40 +2,82 @@ package com.vtop.portal
 
 import android.annotation.SuppressLint
 import android.content.ContentValues
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
-import android.net.http.SslError
 import android.os.Build
 import android.os.Environment
-import android.os.Message
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.util.Log
 import android.view.ViewGroup
-import android.webkit.*
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.URLUtil
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,34 +85,140 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.graphics.createBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.vtop.network.VtopClient
-import com.vtop.utils.*
+import com.vtop.utils.NotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 private const val VTOP_BASE = "https://vtop.vitap.ac.in"
-private const val VTOP_CONTENT = "$VTOP_BASE/vtop/content"
-
-private const val DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"
-private const val MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0 Mobile Safari/537.36"
 private const val TAG = "PORTAL_HOST"
+
+private const val AUTHENTICATED_CHECK_JS =
+    "!location.pathname.startsWith('/vtop/login') && !!document.querySelector('a[data-url]')"
+
+private const val ACTIVITY_MONITOR_JS = """
+(function() {
+  if (window.__vtopActivity) return;
+  window.__vtopActivity = true;
+  let probing = 0;
+  function landed(url, status) {
+    if (location.pathname.startsWith('/vtop/login')) return;
+    try {
+      if (url && new URL(url).pathname.startsWith('/vtop/login')) {
+        window.AndroidInterface.notifySessionExpired();
+        return;
+      }
+    } catch (_) { return; }
+    if (originalFetch && (status === 401 || status === 403 || status === 404) && Date.now() - probing > 10000) {
+      probing = Date.now();
+      originalFetch.call(window, '/vtop/content', {credentials: 'same-origin'})
+        .then(function(response) { landed(response.url, 0); }, function() {});
+    }
+  }
+  const originalFetch = window.fetch;
+  if (originalFetch) window.fetch = function() {
+    try {
+      const result = originalFetch.apply(this, arguments);
+      result.then(function(response) { landed(response.url, response.status); }, function() {});
+      return result;
+    } catch (error) { throw error; }
+  };
+  const open = XMLHttpRequest.prototype.open;
+  const send = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function() {
+    return open.apply(this, arguments);
+  };
+  XMLHttpRequest.prototype.send = function() {
+    this.addEventListener('loadend', function() { landed(this.responseURL, this.status); }, {once: true});
+    return send.apply(this, arguments);
+  };
+})();
+"""
+
+private fun buildPreferencesJs(dark: Boolean, desktop: Boolean): String {
+    val darkBlock = if (dark) {
+        """
+        if (!document.getElementById('vtop-dark-style')) {
+          const style = document.createElement('style');
+          style.id = 'vtop-dark-style';
+          style.textContent = 'html { filter: invert(1) hue-rotate(180deg) !important; background-color: #000 !important; } img, video, [style*="background-image"], .logo, .navbar-brand, .img-circle { filter: invert(1) hue-rotate(180deg) !important; }';
+          (document.head || document.documentElement).appendChild(style);
+        }
+        """
+    } else {
+        """
+        const oldDark = document.getElementById('vtop-dark-style');
+        if (oldDark) oldDark.remove();
+        """
+    }
+
+    val viewportBlock = if (desktop) {
+        """
+        const viewports = document.querySelectorAll('meta[name=viewport]');
+        if (viewports.length) {
+          viewports.forEach(function(v) { v.setAttribute('content', 'width=1024, user-scalable=yes'); });
+        } else {
+          const meta = document.createElement('meta');
+          meta.name = 'viewport';
+          meta.content = 'width=1024, user-scalable=yes';
+          (document.head || document.documentElement).appendChild(meta);
+        }
+        """
+    } else {
+        """
+        document.querySelectorAll('meta[name=viewport]').forEach(function(v) {
+          v.setAttribute('content', 'width=device-width, initial-scale=1');
+        });
+        """
+    }
+
+    return """
+    (function() {
+      function apply() {
+        if (!document.documentElement) return;
+        $darkBlock
+        $viewportBlock
+      }
+      apply();
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', apply, {once: true});
+      }
+    })();
+    """.trimIndent()
+}
 
 // Global download state decoupled from Compose lifecycle
 object PortalDownloadManager {
-    data class DownloadState(val name: String, val progress: Float, val status: String, val uri: Uri? = null, val mimeType: String = "")
-    private val _activeDownloads = MutableStateFlow<Map<String, DownloadState>>(emptyMap())
-    val activeDownloads: StateFlow<Map<String, DownloadState>> = _activeDownloads.asStateFlow()
+    data class DownloadState(
+        val name: String,
+        val progress: Float,
+        val status: String,
+        val uri: Uri? = null,
+        val mimeType: String = ""
+    )
 
-    fun updateDownload(id: String, name: String, progress: Float, status: String, uri: Uri? = null, mimeType: String = "") {
+    private val _activeDownloads = MutableStateFlow(emptyMap<String, DownloadState>())
+    val activeDownloads = _activeDownloads.asStateFlow()
+
+    fun updateDownload(
+        id: String,
+        name: String,
+        progress: Float,
+        status: String,
+        uri: Uri? = null,
+        mimeType: String = ""
+    ) {
         _activeDownloads.update { it + (id to DownloadState(name, progress, status, uri, mimeType)) }
     }
 
@@ -80,12 +228,13 @@ object PortalDownloadManager {
 }
 
 @Composable
-fun premiumSurfaceColor(): Color = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF141414) else Color(0xFFFFFFFF)
+fun premiumSurfaceColor(): Color =
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF141414) else Color(0xFFFFFFFF)
 
 @Composable
-fun premiumBorderColor(): Color = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.08f)
+fun premiumBorderColor(): Color =
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.08f)
 
-@OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun PortalHost(
@@ -104,61 +253,61 @@ fun PortalHost(
 
     var pdfUriToView by remember { mutableStateOf<Uri?>(null) }
 
-    // Keyed by sessionKey to ensure a fresh, uncorrupted WebView instance upon re-auth
+    val cachedUserAgent = remember(sessionKey) {
+        WebSettings.getDefaultUserAgent(context)
+            .replace("; wv", "")
+            .replace("Version/4.0 ", "")
+    }
+
+    val proxy = remember(activeClient, sessionKey) {
+        VtopLocalProxy(activeClient, cachedUserAgent).also { it.start() }
+    }
+    DisposableEffect(proxy) {
+        onDispose { proxy.close() }
+    }
+
+    fun isAllowedUrl(url: String?): Boolean =
+        url != null && (url.startsWith(proxy.baseUrl) || url.startsWith(VTOP_BASE))
+
     val webView = remember(sessionKey) {
         WebView(context).apply {
+            WebView.setWebContentsDebuggingEnabled(
+                context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+            )
             addJavascriptInterface(object : Any() {
+                @Suppress("unused")
                 @JavascriptInterface
                 fun notifySessionExpired() {
-                    Log.w(TAG, "AJAX session expiration detected!")
-                    onSessionExpired()
+                    Log.w(TAG, "Session expiration detected via XHR/fetch probe.")
+                    post { onSessionExpired() }
                 }
             }, "AndroidInterface")
 
-            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            overScrollMode = WebView.OVER_SCROLL_ALWAYS
-            isVerticalScrollBarEnabled = true
-            isHorizontalScrollBarEnabled = true
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
             setBackgroundColor(android.graphics.Color.TRANSPARENT)
 
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                databaseEnabled = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                javaScriptCanOpenWindowsAutomatically = true
-                setSupportMultipleWindows(true)
-                builtInZoomControls = true
-                displayZoomControls = false
-                setSupportZoom(true)
-
-                // Set desktop/mobile properties natively on boot
-                userAgentString = if (desktopMode) DESKTOP_UA else MOBILE_UA
+                cacheMode = WebSettings.LOAD_DEFAULT
                 useWideViewPort = true
                 loadWithOverviewMode = true
-                layoutAlgorithm = if (desktopMode) WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING else WebSettings.LayoutAlgorithm.NORMAL
-            }
-            setInitialScale(0)
-
-            webChromeClient = object : WebChromeClient() {
-                override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
-                    val newWebView = WebView(context)
-                    newWebView.webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                            loadUrl(request?.url.toString())
-                            return true
-                        }
-                    }
-                    val transport = resultMsg?.obj as WebView.WebViewTransport
-                    transport.webView = newWebView
-                    resultMsg.sendToTarget()
-                    return true
-                }
+                builtInZoomControls = true
+                displayZoomControls = false
+                setSupportMultipleWindows(false)
+                userAgentString = cachedUserAgent
+                Log.i(TAG, "Final WebView UA: $userAgentString")
             }
 
-            setDownloadListener { url, _, contentDisposition, mimeType, _ ->
-                val originalFileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-                val downloadId = url.hashCode().toString()
+            webChromeClient = WebChromeClient()
+
+            setDownloadListener { url, ua, contentDisposition, mimeType, _ ->
+                val upstreamUrl = url.replace(proxy.baseUrl, VTOP_BASE)
+                val originalFileName = URLUtil.guessFileName(upstreamUrl, contentDisposition, mimeType)
+                val downloadId = upstreamUrl.hashCode().toString()
 
                 PortalDownloadManager.updateDownload(downloadId, originalFileName, -1f, "Starting...")
 
@@ -166,7 +315,7 @@ fun PortalHost(
                 val jsCode = """
                     (function() {
                         try {
-                            var targetUrl = "$safeUrl"; 
+                            var targetUrl = "$safeUrl";
                             var tables = document.querySelectorAll('table');
                             var code = "COURSE";
                             if(tables.length > 0 && tables[0].querySelectorAll('tr').length > 1) {
@@ -186,36 +335,33 @@ fun PortalHost(
                                     var tds = tr.querySelectorAll('td');
                                     if(tds.length >= 4 && tds[0].innerText.trim().match(/^\d+$/)) {
                                         var sl = tds[0].innerText.trim();
-                                        var dtText = tds[1].innerText.trim().split('\n')[0].trim(); 
+                                        var dtText = tds[1].innerText.trim().split('\n')[0].trim();
                                         var topic = tds[3].innerText.trim();
                                         var linkText = links[i].innerText.trim();
                                         return code + "|||" + sl + "|||" + dtText + "|||" + topic + "|||" + linkText;
                                     }
                                 }
                             }
-                            return code + "|||GEN|||||||||"; 
+                            return code + "|||GEN|||||||||";
                         } catch(e) { return "ERROR"; }
                     })();
                 """.trimIndent()
 
                 evaluateJavascript(jsCode) { jsResult ->
-                    // Uses Application-level scope to survive screen navigation
                     CoroutineScope(Dispatchers.IO).launch {
                         var isSuccess = false
                         try {
                             val cleanResult = jsResult?.trim('"') ?: ""
-                            val targetUa = if (currentDesktopMode) DESKTOP_UA else MOBILE_UA
                             val request = okhttp3.Request.Builder()
-                                .url(url)
-                                .addHeader("Referer", "https://vtop.vitap.ac.in")
-                                .addHeader("User-Agent", targetUa)
+                                .url(upstreamUrl)
+                                .addHeader("Referer", VTOP_BASE)
+                                .addHeader("User-Agent", ua.orEmpty())
                                 .build()
 
                             val response = activeClient.client.newCall(request).execute()
                             val body = response.body
 
                             if (response.isSuccessful && body != null) {
-                                // 1. Determine Extension Early (Relying on Content-Disposition)
                                 var ext = ""
                                 val cdMatch = Regex("filename=\"?([^\";]+)\"?").find(contentDisposition ?: "")
                                 if (cdMatch != null) ext = cdMatch.groupValues[1].substringAfterLast('.', "")
@@ -223,8 +369,7 @@ fun PortalHost(
                                 ext = ext.lowercase().trim()
                                 val safeExt = if (ext.isNotEmpty() && !ext.startsWith(".")) ".$ext" else ext
 
-                                // 2. Determine Final Name
-                                var finalName = originalFileName
+                                var finalName: String
                                 if (cleanResult.contains("|||")) {
                                     val parts = cleanResult.split("|||")
                                     val courseCode = parts[0].replace(Regex("[^a-zA-Z0-9]"), "")
@@ -249,10 +394,12 @@ fun PortalHost(
                                         }
 
                                         val formattedDate = try {
-                                            val inFormat = java.text.SimpleDateFormat("dd-MM-yyyy", java.util.Locale.ENGLISH)
-                                            val outFormat = java.text.SimpleDateFormat("dd-MMM-yy", java.util.Locale.ENGLISH)
+                                            val inFormat = SimpleDateFormat("dd-MM-yyyy", Locale.ENGLISH)
+                                            val outFormat = SimpleDateFormat("dd-MMM-yy", Locale.ENGLISH)
                                             outFormat.format(inFormat.parse(dateRaw)!!)
-                                        } catch(e: Exception) { dateRaw.replace("-", "") }
+                                        } catch (_: Exception) {
+                                            dateRaw.replace("-", "")
+                                        }
 
                                         val slPadded = slNo.padStart(2, '0')
                                         finalName = "${courseCode}_L${slPadded}_${formattedDate}_${topic}_$typeSuffix$safeExt"
@@ -263,8 +410,6 @@ fun PortalHost(
                                 }
 
                                 val correctedMimeType = mimeType ?: "application/octet-stream"
-
-                                // 3. Create MediaStore Entry FIRST
                                 val resolver = context.contentResolver
                                 val values = ContentValues().apply {
                                     put(MediaStore.MediaColumns.DISPLAY_NAME, finalName)
@@ -272,13 +417,16 @@ fun PortalHost(
                                     put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/VTOP_Materials")
                                 }
 
-                                val collection = if (Build.VERSION.SDK_INT >= 29) MediaStore.Downloads.EXTERNAL_CONTENT_URI else MediaStore.Files.getContentUri("external")
-                                val uri: Uri = resolver.insert(collection, values) ?: throw Exception("Failed creating download entry")
+                                val collection = if (Build.VERSION.SDK_INT >= 29) {
+                                    MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                                } else {
+                                    MediaStore.Files.getContentUri("external")
+                                }
+                                val uri: Uri = resolver.insert(collection, values)
+                                    ?: throw Exception("Failed creating download entry")
 
-                                // Generate a unique Notification ID that won't collide
-                                val uniqueNotificationId = (url + System.currentTimeMillis()).hashCode()
+                                val uniqueNotificationId = (upstreamUrl + System.currentTimeMillis()).hashCode()
 
-                                // 4. Stream Direct to Disk
                                 resolver.openOutputStream(uri)?.use { outputStream ->
                                     val inputStream = body.byteStream()
                                     val buffer = ByteArray(8 * 1024)
@@ -296,8 +444,15 @@ fun PortalHost(
                                             val progress = if (contentLength > 0) totalRead.toFloat() / contentLength else -1f
                                             val pct = if (progress >= 0) (progress * 100).toInt() else -1
 
-                                            val formatSize = { bytes: Long -> if (bytes < 1024 * 1024) "${bytes / 1024} KB" else String.format(java.util.Locale.US, "%.1f MB", bytes / (1024f * 1024f)) }
-                                            val progressString = if (contentLength > 0) "${formatSize(totalRead)} / ${formatSize(contentLength)}" else "${formatSize(totalRead)} downloaded"
+                                            val formatSize = { bytes: Long ->
+                                                if (bytes < 1024 * 1024) "${bytes / 1024} KB"
+                                                else String.format(Locale.US, "%.1f MB", bytes / (1024f * 1024f))
+                                            }
+                                            val progressString = if (contentLength > 0) {
+                                                "${formatSize(totalRead)} / ${formatSize(contentLength)}"
+                                            } else {
+                                                "${formatSize(totalRead)} downloaded"
+                                            }
 
                                             PortalDownloadManager.updateDownload(downloadId, originalFileName, progress, progressString)
 
@@ -313,18 +468,26 @@ fun PortalHost(
                                     }
                                 }
 
-                                // 5. Finalize Success
                                 isSuccess = true
                                 withContext(Dispatchers.Main) {
-                                    PortalDownloadManager.updateDownload(downloadId, finalName, 1f, "Download Complete", uri, correctedMimeType)
+                                    PortalDownloadManager.updateDownload(
+                                        downloadId, finalName, 1f, "Download Complete", uri, correctedMimeType
+                                    )
                                     NotificationHelper.dismissNotification(context, uniqueNotificationId)
-                                    NotificationHelper.showDownloadNotificationFromUri(context, uri, finalName, correctedMimeType, "Download Complete", "Tap to open $finalName")
+                                    NotificationHelper.showDownloadNotificationFromUri(
+                                        context, uri, finalName, correctedMimeType,
+                                        "Download Complete", "Tap to open $finalName"
+                                    )
                                 }
                             } else {
-                                withContext(Dispatchers.Main) { Toast.makeText(context, "Download rejected by server", Toast.LENGTH_SHORT).show() }
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(context, "Download rejected by server", Toast.LENGTH_SHORT).show()
+                                }
                             }
-                        } catch (e: Exception) {
-                            withContext(Dispatchers.Main) { Toast.makeText(context, "Download Failed", Toast.LENGTH_SHORT).show() }
+                        } catch (_: Exception) {
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(context, "Download Failed", Toast.LENGTH_SHORT).show()
+                            }
                         } finally {
                             withContext(Dispatchers.Main) {
                                 if (!isSuccess) PortalDownloadManager.removeDownload(downloadId)
@@ -338,110 +501,63 @@ fun PortalHost(
                 override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                     Log.d(TAG, "WebView started loading: $url")
                     onPageLoading(true)
-                    PortalController.updateCurrentUrl(url)
-                    val ajaxInterceptor = """
-                        (function() {
-                            var originalXhrOpen = window.XMLHttpRequest.prototype.open;
-                            window.XMLHttpRequest.prototype.open = function() {
-                                this.addEventListener('load', function() {
-                                    // Only trigger if unauthorized OR strictly redirected to a login URL
-                                    if (this.status === 401 || (this.responseURL && this.responseURL.includes('/vtop/login'))) {
-                                        window.AndroidInterface.notifySessionExpired();
-                                    }
-                                });
-                                originalXhrOpen.apply(this, arguments);
-                            };
-                        })();
-                    """.trimIndent()
-                    view.evaluateJavascript(ajaxInterceptor, null)
-                    if (currentDarkTheme) {
-                        val earlyScript = """
-                            if (document.documentElement) {
-                                document.documentElement.style.filter = 'invert(100%) hue-rotate(180deg) brightness(95%) contrast(105%)';
-                                document.documentElement.style.backgroundColor = '#ffffff'; // Inverts to dark
-                            }
-                        """.trimIndent()
-                        view.evaluateJavascript(earlyScript, null)
+                    PortalController.updateCurrentUrl(url?.replace(proxy.baseUrl, VTOP_BASE))
+                    if (isAllowedUrl(url)) {
+                        view.evaluateJavascript(ACTIVITY_MONITOR_JS, null)
+                        view.evaluateJavascript(buildPreferencesJs(currentDarkTheme, currentDesktopMode), null)
                     }
                 }
 
-                @SuppressLint("WebViewClientOnReceivedSslError")
-                override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-                    // VTOP often has broken SSL chains. We allow it ONLY for the university domain.
-                    if (error.url.contains("vitap.ac.in")) {
-                        Log.w(TAG, "Bypassing SSL error for VTOP domain: ${error.primaryError}")
-                        handler.proceed()
-                    } else {
-                        Log.e(TAG, "Blocked SSL error for external domain: ${error.url}")
-                        handler.cancel()
+                override fun onPageCommitVisible(view: WebView, url: String?) {
+                    if (isAllowedUrl(url)) {
+                        view.evaluateJavascript(ACTIVITY_MONITOR_JS, null)
+                        view.evaluateJavascript(buildPreferencesJs(currentDarkTheme, currentDesktopMode), null)
                     }
                 }
 
                 override fun onPageFinished(view: WebView, url: String?) {
                     Log.d(TAG, "WebView finished loading: $url")
                     onPageLoading(false)
+                    if (!isAllowedUrl(url)) return
 
-                    CookieManager.getInstance().flush()
+                    view.evaluateJavascript(ACTIVITY_MONITOR_JS, null)
+                    view.evaluateJavascript(buildPreferencesJs(currentDarkTheme, currentDesktopMode), null)
 
-                    var script = """
-                        document.documentElement.style.overflowY = 'auto';
-                        document.body.style.overflowY = 'auto';
-                        document.documentElement.style.height = 'auto';
-                        document.body.style.height = 'auto';
-                        var scrollContainers = document.querySelectorAll('.content-wrapper, .main-sidebar, .sidebar, .sidebar-menu');
-                        scrollContainers.forEach(function(element) {
-                            element.style.overflowY = 'auto';
-                            element.style.maxHeight = 'none';
-                            element.style.height = 'auto';
-                            element.style.webkitOverflowScrolling = 'touch';
-                        });
-                    """.trimIndent()
-
-                    if (currentDarkTheme) {
-                        script += """
-                            document.documentElement.style.filter = 'invert(100%) hue-rotate(180deg) brightness(95%) contrast(105%)';
-                            var style = document.getElementById('vtop-dark-style');
-                            if (!style) {
-                                style = document.createElement('style');
-                                style.id = 'vtop-dark-style';
-                                document.head.appendChild(style);
-                            }
-                            style.innerHTML = 'body, .content-wrapper, .wrapper, .main-sidebar, .sidebar, .panel, .box { background-color: #ffffff !important; } img, .logo, .navbar-brand, .img-circle { filter: invert(100%) hue-rotate(180deg) !important; }';
-                        """.trimIndent()
-                    } else {
-                        script += """
-                            document.documentElement.style.filter = 'none';
-                            var style = document.getElementById('vtop-dark-style');
-                            if (style) style.remove();
-                        """.trimIndent()
-                    }
-                    view.evaluateJavascript("(function() { $script })();", null)
-
-                    // Pin the layout width: VTOP's own viewport tag would otherwise win in both modes
-                    val viewport = if (currentDesktopMode) "width=1280" else "width=device-width, initial-scale=1"
-                    view.evaluateJavascript("""
-                        (function() {
-                            var meta = document.querySelector('meta[name="viewport"]');
-                            if (!meta) {
-                                meta = document.createElement('meta');
-                                meta.name = 'viewport';
-                                document.head.appendChild(meta);
-                            }
-                            meta.content = '$viewport';
-                        })();
-                    """.trimIndent(), null)
-
-                    // Same test VtopClient uses: only a live session's dashboard has "Sign out"
-                    if (url?.contains("vtop/content") == true) {
-                        view.evaluateJavascript("document.documentElement.innerHTML.indexOf('Sign out') !== -1") { alive ->
-                            if (alive == "true") {
-                                onTitleUpdate(view.title?.takeIf { it.isNotBlank() }?.take(30) ?: "VTOP Dashboard")
-                            } else {
-                                onSessionExpired()
-                            }
-                        }
-                    } else if (url?.contains("vtop/login") == true || url?.contains("vtop/open/page") == true) {
+                    val path = Uri.parse(url).path.orEmpty()
+                    if (path.startsWith("/vtop/login")) {
+                        Log.i(TAG, "Landed on login page: $path")
                         onSessionExpired()
+                        return
+                    }
+
+                    view.evaluateJavascript(
+                        """
+                        (function() {
+                            if ($AUTHENTICATED_CHECK_JS) return 'ALIVE';
+                            return 'OTHER';
+                        })();
+                        """.trimIndent()
+                    ) { rawResult ->
+                        if (rawResult?.trim('"') == "ALIVE") {
+                            onTitleUpdate(view.title?.takeIf { it.isNotBlank() }?.take(30) ?: "VTOP Dashboard")
+                        }
+                    }
+                }
+
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                    if (request.isForMainFrame) {
+                        Log.w(TAG, "Main-frame error ${error.errorCode} on ${request.url.path}")
+                        onPageLoading(false)
+                    }
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView,
+                    request: WebResourceRequest,
+                    errorResponse: WebResourceResponse
+                ) {
+                    if (request.isForMainFrame) {
+                        Log.w(TAG, "Main-frame HTTP ${errorResponse.statusCode} on ${request.url.path}")
                     }
                 }
 
@@ -452,21 +568,19 @@ fun PortalHost(
                 }
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                    return !request.url.toString().startsWith(VTOP_BASE)
+                    return !isAllowedUrl(request.url.toString())
                 }
             }
         }
     }
 
-    // Reactive cookie syncing bound to Lifecycle so background token rotations apply immediately upon return.
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, activeClient) {
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     webView.onResume()
                     webView.resumeTimers()
-                    syncCookies(webView, activeClient)
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     webView.onPause()
@@ -480,57 +594,22 @@ fun PortalHost(
     }
 
     LaunchedEffect(Unit) {
-        com.vtop.portal.PortalController.commands.collect { command ->
+        PortalController.commands.collect { command ->
             when (command) {
-                is com.vtop.portal.PortalCommand.Reload -> webView.reload()
-                is com.vtop.portal.PortalCommand.GoBack -> if (webView.canGoBack()) webView.goBack()
-                is com.vtop.portal.PortalCommand.LoadUrl -> webView.loadUrl(command.url)
-                is com.vtop.portal.PortalCommand.ExecuteJs -> webView.evaluateJavascript(command.script, null)
+                is PortalCommand.Reload -> webView.reload()
+                is PortalCommand.GoBack -> if (webView.canGoBack()) webView.goBack()
+                is PortalCommand.LoadUrl -> webView.loadUrl(command.url.replace(VTOP_BASE, proxy.baseUrl))
+                is PortalCommand.ExecuteJs -> webView.evaluateJavascript(command.script, null)
             }
         }
     }
 
-    LaunchedEffect(vtopThemeDark) {
-        val script = if (vtopThemeDark) {
-            """
-            document.documentElement.style.filter = 'invert(100%) hue-rotate(180deg) brightness(95%) contrast(105%)';
-            var style = document.getElementById('vtop-dark-style');
-            if (!style) {
-                style = document.createElement('style');
-                style.id = 'vtop-dark-style';
-                document.head.appendChild(style);
-            }
-            style.innerHTML = 'body, .content-wrapper, .wrapper, .main-sidebar, .sidebar, .panel, .box { background-color: #ffffff !important; } img, .logo, .navbar-brand, .img-circle { filter: invert(100%) hue-rotate(180deg) !important; }';
-            """
-        } else {
-            """
-            document.documentElement.style.filter = 'none';
-            var style = document.getElementById('vtop-dark-style');
-            if (style) style.remove();
-            """
-        }
-        webView.evaluateJavascript("(function() { $script })();", null)
+    LaunchedEffect(vtopThemeDark, desktopMode) {
+        webView.evaluateJavascript(buildPreferencesJs(vtopThemeDark, desktopMode), null)
     }
-    LaunchedEffect(desktopMode) {
-        val targetUa = if (desktopMode) DESKTOP_UA else MOBILE_UA
-        if (webView.settings.userAgentString != targetUa) {
-            webView.settings.apply {
-                userAgentString = targetUa
-                useWideViewPort = true
-                loadWithOverviewMode = true
-                layoutAlgorithm = if (desktopMode) {
-                    WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
-                } else {
-                    WebSettings.LayoutAlgorithm.NORMAL
-                }
-            }
-            webView.setInitialScale(0)
-            webView.loadUrl(VTOP_CONTENT)
-        }
-    }
-    LaunchedEffect(activeClient, sessionKey) {
-        syncCookies(webView, activeClient)
-        webView.loadUrl(VTOP_CONTENT)
+
+    LaunchedEffect(proxy) {
+        webView.loadUrl("${proxy.baseUrl}/vtop/content")
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -574,7 +653,11 @@ fun PortalHost(
                                         .fillMaxSize()
                                         .background(color, RoundedCornerShape(12.dp))
                                         .padding(horizontal = 20.dp),
-                                    contentAlignment = if (dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd
+                                    contentAlignment = if (dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd) {
+                                        Alignment.CenterStart
+                                    } else {
+                                        Alignment.CenterEnd
+                                    }
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Delete,
@@ -597,27 +680,62 @@ fun PortalHost(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(text = name, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 8.dp))
-                                            if (prog >= 0f && prog < 1f) Text(text = "${(prog * 100).toInt()}%", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                text = name,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                            )
+                                            if (prog in 0f..<1f) {
+                                                Text(
+                                                    text = "${(prog * 100).toInt()}%",
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
                                         }
                                         if (progText.isNotEmpty()) {
                                             Spacer(modifier = Modifier.height(4.dp))
-                                            Text(text = progText, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                            Text(
+                                                text = progText,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
                                         }
                                         Spacer(modifier = Modifier.height(10.dp))
 
                                         if (prog < 1f) {
                                             if (prog < 0f) {
-                                                androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(4.dp), color = MaterialTheme.colorScheme.primary, strokeCap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                                LinearProgressIndicator(
+                                                    modifier = Modifier.fillMaxWidth().height(4.dp),
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    strokeCap = StrokeCap.Round
+                                                )
                                             } else {
-                                                androidx.compose.material3.LinearProgressIndicator(progress = { prog }, modifier = Modifier.fillMaxWidth().height(4.dp), color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f), strokeCap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                                LinearProgressIndicator(
+                                                    progress = { prog },
+                                                    modifier = Modifier.fillMaxWidth().height(4.dp),
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f),
+                                                    strokeCap = StrokeCap.Round
+                                                )
                                             }
                                         } else {
-                                            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.End,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
                                                 if (mime == "application/pdf" && uri != null) {
                                                     TextButton(onClick = { pdfUriToView = uri }) { Text("View PDF") }
                                                 }
-                                                TextButton(onClick = { PortalDownloadManager.removeDownload(id) }) { Text("Dismiss", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                                TextButton(onClick = { PortalDownloadManager.removeDownload(id) }) {
+                                                    Text("Dismiss", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
                                             }
                                         }
                                     }
@@ -630,7 +748,6 @@ fun PortalHost(
         }
     }
 
-    // In-App Native PDF Rendering Overlay
     pdfUriToView?.let { uri ->
         NativePdfViewer(pdfUri = uri, onDismiss = { pdfUriToView = null })
     }
@@ -638,6 +755,7 @@ fun PortalHost(
     DisposableEffect(Unit) {
         onDispose {
             Log.i(TAG, "Destroying WebView to free RAM")
+            CookieManager.getInstance().flush()
             webView.stopLoading()
             webView.clearHistory()
             webView.removeAllViews()
@@ -712,7 +830,7 @@ private fun PdfPage(pdfRenderer: PdfRenderer, pageIndex: Int, density: Float) {
             val width = (page.width * density).toInt()
             val height = (page.height * density).toInt()
 
-            val renderedBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val renderedBitmap = createBitmap(width, height)
             renderedBitmap.eraseColor(android.graphics.Color.WHITE)
 
             page.render(renderedBitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -744,22 +862,4 @@ private fun PdfPage(pdfRenderer: PdfRenderer, pageIndex: Int, density: Float) {
             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
         }
     }
-}
-
-private fun syncCookies(webView: WebView, vtopClient: VtopClient) {
-    val cookieManager = CookieManager.getInstance()
-    cookieManager.setAcceptCookie(true)
-    cookieManager.setAcceptThirdPartyCookies(webView, true)
-    cookieManager.removeAllCookies(null)
-
-    val extractionUrl = "https://vtop.vitap.ac.in/vtop/login".toHttpUrl()
-    val cookies = vtopClient.client.cookieJar.loadForRequest(extractionUrl)
-
-    Log.i(TAG, "Synchronizing ${cookies.size} cookies")
-    val targetUrl = "https://vtop.vitap.ac.in/vtop"
-    cookies.forEach { cookie ->
-        val cookieStr = "${cookie.name}=${cookie.value}; Domain=.vitap.ac.in; Path=/vtop; Secure"
-        cookieManager.setCookie(targetUrl, cookieStr)
-    }
-    cookieManager.flush()
 }

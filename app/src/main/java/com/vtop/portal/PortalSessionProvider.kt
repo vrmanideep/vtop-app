@@ -4,25 +4,53 @@ import android.content.Context
 import android.util.Log
 import com.vtop.core.SessionManager
 import com.vtop.core.SessionType
-import com.vtop.network.VtopClient
 import com.vtop.logic.GmailOtpExtractor
+import com.vtop.network.VtopClient
 import com.vtop.utils.Vault
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
 
 object PortalSessionProvider {
     private const val TAG = "PORTAL_SESSION"
+    private const val VTOP_CONTENT = "https://vtop.vitap.ac.in/vtop/content"
 
     private fun getOrCreatePortalClient(context: Context): VtopClient {
         SessionManager.getPortalClient()?.let { return it }
         Log.i(TAG, "Creating Portal session")
         val (client, _) = SessionManager.createClient(context, SessionType.PORTAL)
         return client
+    }
+
+    /** Verifies stored cookies actually grant access to /vtop/content before handing off to WebView. */
+    private fun isSessionAlive(client: VtopClient): Boolean {
+        val cookies = client.client.cookieJar.loadForRequest(VTOP_CONTENT.toHttpUrl())
+        if (cookies.isEmpty()) return false
+        return try {
+            val req = Request.Builder().url(VTOP_CONTENT).get().build()
+            client.client.newCall(req).execute().use { resp ->
+                val finalPath = resp.request.url.encodedPath
+                if (finalPath.startsWith("/vtop/login") || finalPath.startsWith("/vtop/open/page")) {
+                    Log.i(TAG, "Stored session redirected to $finalPath — expired.")
+                    return false
+                }
+                val body = resp.body?.string().orEmpty()
+                val alive = resp.isSuccessful &&
+                        body.contains("data-url") &&
+                        !body.contains("/vtop/prelogin/setup")
+                Log.i(TAG, "Session health check: alive=$alive (HTTP ${resp.code}, path=$finalPath)")
+                alive
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Session health check failed: ${e.message}")
+            false
+        }
     }
 
     suspend fun getOrCreateSession(
@@ -46,15 +74,11 @@ object PortalSessionProvider {
             var attempts = 0
             val maxRetries = 3
 
-            // Hand over the raw cookies as they are; the WebView reports back if the server rejects them
-            val hasCookies = authenticatingClient.client.cookieJar
-                .loadForRequest("https://vtop.vitap.ac.in/vtop/content".toHttpUrl())
-                .isNotEmpty()
-
-            if (!forceLogin && hasCookies) {
-                Log.i(TAG, "Using stored cookies (skipped autoLogin).")
+            if (!forceLogin && isSessionAlive(authenticatingClient)) {
+                Log.i(TAG, "Using verified live session (skipped autoLogin).")
                 loginSuccess = true
             } else {
+                onStatusUpdate("Session expired, signing in...")
                 authenticatingClient.reinitializeSession(context)
             }
 
@@ -66,13 +90,11 @@ object PortalSessionProvider {
                         context,
                         object : VtopClient.LoginListener {
                             override fun onStatusUpdate(message: String) {
-                                // Replaced GlobalScope leak with caller-provided suspension
-                                kotlinx.coroutines.runBlocking { onStatusUpdate(message) }
+                                runBlocking { onStatusUpdate(message) }
                             }
 
                             override fun onOtpRequired(resolver: VtopClient.OtpResolver) {
-                                // Launch detached job strictly for polling so main auth thread remains active
-                                kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                                CoroutineScope(Dispatchers.IO).launch {
                                     val otpRequestedTime = System.currentTimeMillis()
                                     val savedEmail = Vault.getGoogleEmail(context)
 
@@ -82,7 +104,9 @@ object PortalSessionProvider {
 
                                         for (i in 1..6) {
                                             delay(3000)
-                                            extractedOtp = GmailOtpExtractor.getLatestVtopOtp(context, savedEmail, otpRequestedTime)
+                                            extractedOtp = GmailOtpExtractor.getLatestVtopOtp(
+                                                context, savedEmail, otpRequestedTime
+                                            )
                                             if (extractedOtp != null) break
                                         }
 
@@ -122,9 +146,10 @@ object PortalSessionProvider {
                 return@withContext Result.success(authenticatingClient)
             } else {
                 Log.w(TAG, "Portal login failed after all retries")
-                return@withContext Result.failure(Exception("Failed to bypass Captcha after 3 attempts or OTP cancelled. Please retry."))
+                return@withContext Result.failure(
+                    Exception("Failed to bypass Captcha after 3 attempts or OTP cancelled. Please retry.")
+                )
             }
-
         } catch (e: Exception) {
             Log.e(TAG, "Portal login exception", e)
             return@withContext Result.failure(e)
