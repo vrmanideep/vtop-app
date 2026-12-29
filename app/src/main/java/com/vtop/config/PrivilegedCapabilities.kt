@@ -51,4 +51,8 @@ interface PrivilegedCapabilities {
     fun AdminCurriculumScreenHost(vtopClient: VtopClient?, onBack: () -> Unit) {
         onBack()
     }
+
+    fun init(context: Context) {}
+
+    fun onProfileHeroCardTapped(context: Context) {}
 }

@@ -987,7 +987,7 @@ fun Profile(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(24.dp))
                                 .clickable {
-                                    com.vtop.privileged.security.PrivilegedDevSession.handleHeroCardTap(context)
+                                    com.vtop.config.CapabilitiesProvider.onProfileHeroCardTapped(context)
                                     val now = System.currentTimeMillis()
                                     if (now - lastDevTapTime > 1500L) {
                                         devTapCount = 1
