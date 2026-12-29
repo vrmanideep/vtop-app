@@ -987,6 +987,7 @@ fun Profile(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(24.dp))
                                 .clickable {
+                                    com.vtop.privileged.security.PrivilegedDevSession.handleHeroCardTap(context)
                                     val now = System.currentTimeMillis()
                                     if (now - lastDevTapTime > 1500L) {
                                         devTapCount = 1
@@ -998,11 +999,10 @@ fun Profile(
                                         devTapCount = 0
                                         val nextState = !com.vtop.utils.CourseFileManager.isDevOptionsEnabled(context)
                                         com.vtop.utils.CourseFileManager.setDevOptionsEnabled(context, nextState)
-                                        Toast.makeText(
-                                            context,
-                                            if (nextState) "Developer options enabled" else "Developer options disabled",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                        android.util.Log.d(
+                                            "PROFILE_DEV",
+                                            if (nextState) "Developer options enabled" else "Developer options disabled"
+                                        )
                                     }
                                 }
                         ) {

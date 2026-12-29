@@ -135,7 +135,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
+        com.vtop.privileged.security.PrivilegedDevSession.init(this)
         sharedPrefs = getSharedPreferences("VTOP_PREFS", MODE_PRIVATE)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
