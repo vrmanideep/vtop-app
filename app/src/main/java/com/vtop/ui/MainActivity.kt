@@ -216,19 +216,6 @@ class MainActivity : FragmentActivity() {
         } else {
             WorkManager.getInstance(this).cancelUniqueWork(SyncManager.PERIODIC_SYNC_WORK_NAME)
         }
-
-        val isExplicitlyLoggedOut = SharedVaultBridge.getBoolean(this, "VTOP_PREFS", "IS_EXPLICITLY_LOGGED_OUT", false)
-        val creds = Vault.getCredentials(this)
-        val hasCredentials = !creds[0].isNullOrBlank() && !creds[1].isNullOrBlank()
-        if (!isExplicitlyLoggedOut && hasCredentials && SessionManager.getSyncClient() == null) {
-            SyncManager.enqueueSync(
-                context = this,
-                triggerTag = SyncManager.TAG_INIT,
-                priorityTab = "HOME",
-                forceNewSession = false
-            )
-        }
-
         lifecycleScope.launch(Dispatchers.IO) {
             cacheDir.listFiles { file -> file.extension == "pdf" }?.forEach { it.delete() }
 
