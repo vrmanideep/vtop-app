@@ -144,6 +144,7 @@ import com.vtop.sync.CalendarInfo
 import com.vtop.sync.CalendarSync
 import com.vtop.sync.VtopSyncWorker
 import com.vtop.telemetry.Telemetry
+import com.vtop.ui.components.ManageCredentialsSheet
 import com.vtop.ui.legal.*
 import com.vtop.ui.pages.ProfilePage
 import com.vtop.ui.screens.profile.LegalDocumentScreen
@@ -2035,45 +2036,16 @@ fun Profile(
 
             if (showCredDialog) {
                 val savedCreds = remember { Vault.getCredentials(context) }
-                var tempReg by remember { mutableStateOf(savedCreds[0] ?: currentRegNo) }
-                var tempPass by remember { mutableStateOf(savedCreds[1] ?: currentPass) }
-                var passwordVisible by remember { mutableStateOf(false) }
-
-                AlertDialog(
-                    onDismissRequest = { showCredDialog = false },
-                    title = { Text("Update Credentials", fontWeight = FontWeight.Bold) },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedTextField(
-                                value = tempReg, onValueChange = { tempReg = it }, label = { Text("Username") },
-                                leadingIcon = { Icon(Lucide.UserRound, null) }, singleLine = true, modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = tempPass, onValueChange = { tempPass = it }, label = { Text("VTOP Password") },
-                                leadingIcon = { Icon(Icons.Outlined.Lock, null) }, visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    val image = if (passwordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff
-                                    IconButton(onClick = { passwordVisible = !passwordVisible }) { Icon(imageVector = image, contentDescription = "Toggle Password", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
-                                },
-                                singleLine = true, modifier = Modifier.fillMaxWidth()
-                            )
-                        }
+                ManageCredentialsSheet(
+                    initialUsername = savedCreds[0] ?: currentRegNo,
+                    initialPassword = savedCreds[1] ?: currentPass,
+                    onSaveAndSync = { reg, pass ->
+                        Vault.saveCredentials(context, reg, pass)
+                        onCredentialsSave(reg, pass)
+                        onSyncClick(true)
+                        showCredDialog = false
                     },
-                    confirmButton = {
-                        Button(
-                            onClick = {
-                                Vault.saveCredentials(context, tempReg, tempPass)
-                                onCredentialsSave(tempReg, tempPass)
-                                onSyncClick(true)
-                                showCredDialog = false
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                        ) {
-                            Text("Save & Sync", fontWeight = FontWeight.Bold)
-                        }
-                    },
-                    dismissButton = { TextButton(onClick = { showCredDialog = false }) { Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant) } },
-                    containerColor = profileCardColor(isDark)
+                    onDismiss = { showCredDialog = false }
                 )
             }
 
