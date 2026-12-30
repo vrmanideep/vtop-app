@@ -83,6 +83,7 @@ class MainActivity : FragmentActivity() {
     private val updateTriggerFlow = MutableStateFlow(false)
     private val shortcutActionFlow = MutableStateFlow<String?>(null)
     private val shortcutOutingTypeFlow = MutableStateFlow<String?>(null)
+    private val shortcutOutingIdFlow = MutableStateFlow<String?>(null)
 
     private fun handleNavigationIntent(intent: Intent?) {
         when (intent?.action) {
@@ -91,6 +92,7 @@ class MainActivity : FragmentActivity() {
             AppShortcuts.ACTION_OUTINGS,
             AppShortcuts.ACTION_OUTPASS -> {
                 shortcutOutingTypeFlow.value = intent.getStringExtra("OUTING_TYPE")
+                shortcutOutingIdFlow.value = intent.getStringExtra("OUTING_ID")
                 shortcutActionFlow.value = intent.action
             }
         }
@@ -270,6 +272,7 @@ class MainActivity : FragmentActivity() {
 
             val shortcutAction by shortcutActionFlow.collectAsState()
             val shortcutOutingType by shortcutOutingTypeFlow.collectAsState()
+            val shortcutOutingId by shortcutOutingIdFlow.collectAsState()
 
             var showOtaGooglePrompt by remember { mutableStateOf(!Vault.hasPromptedGoogleSignIn(this@MainActivity) && Vault.getGoogleEmail(this@MainActivity).isEmpty()) }
             val triggerUpdate by updateTriggerFlow.collectAsState()
@@ -325,9 +328,11 @@ class MainActivity : FragmentActivity() {
                                         navController = navController,
                                         initialShortcutAction = shortcutAction,
                                         initialOutingType = shortcutOutingType,
+                                        initialOutingId = shortcutOutingId,
                                         onShortcutConsumed = {
                                             shortcutActionFlow.value = null
                                             shortcutOutingTypeFlow.value = null
+                                            shortcutOutingIdFlow.value = null
                                             intent?.action = null
                                         },
                                         onSyncClick = { activeTab, forceNewSession ->

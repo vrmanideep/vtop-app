@@ -104,6 +104,7 @@ fun MainScreen(
     viewModel: MainViewModel = viewModel(),
     initialShortcutAction: String? = null,
     initialOutingType: String? = null,
+    initialOutingId: String? = null,
     onShortcutConsumed: () -> Unit = {},
     onSyncClick: (String, Boolean) -> Unit,
     onLogoutClick: Runnable,
@@ -182,24 +183,34 @@ fun MainScreen(
                 viewModel.updateTab("OUTINGS")
             }
             AppShortcuts.ACTION_OUTPASS -> {
+                val targetId = initialOutingId?.takeIf { it.isNotBlank() }
                 onShortcutConsumed()
+
                 val cachedOutings = outingsData.ifEmpty { Vault.getOutings(context) }
-                val latestApproved = cachedOutings
-                    .filter { OutpassCacheManager.isStrictlyApproved(it.status) }
-                    .sortedByDescending { it.fromDate }
-                    .firstOrNull { OutpassCacheManager.isPassCached(context, it.id) }
+                val targetOuting = if (targetId != null) {
+                    cachedOutings.firstOrNull { it.id == targetId }
+                } else {
+                    cachedOutings
+                        .filter { OutpassCacheManager.isStrictlyApproved(it.status) }
+                        .sortedByDescending { it.fromDate }
+                        .firstOrNull()
+                }
 
-                val cachedFile = latestApproved?.let { OutpassCacheManager.getCachedPass(context, it.id) }
-                    ?: File(context.filesDir, "outpasses")
-                        .takeIf { it.exists() }
-                        ?.listFiles { f -> f.isFile && f.extension.equals("pdf", ignoreCase = true) }
-                        ?.maxByOrNull { it.lastModified() }
-
-                if (cachedFile != null && cachedFile.exists()) {
-                    shortcutOutpassFile = cachedFile
+                if (targetOuting != null) {
+                    val cachedFile = OutpassCacheManager.getCachedPass(context, targetOuting.id)
+                    if (cachedFile != null && cachedFile.exists()) {
+                        shortcutOutpassFile = cachedFile
+                    } else {
+                        viewModel.updateTab("OUTINGS")
+                        Toast.makeText(context, "Downloading outpass...", Toast.LENGTH_SHORT).show()
+                        outingHandler.onViewPass(targetOuting.id, targetOuting.type) { file ->
+                            if (file != null && file.exists()) {
+                                shortcutOutpassFile = file
+                            }
+                        }
+                    }
                 } else {
                     viewModel.updateTab("OUTINGS")
-                    Toast.makeText(context, "No cached approved outpass found.", Toast.LENGTH_SHORT).show()
                 }
             }
         }
