@@ -72,7 +72,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -536,9 +535,7 @@ private fun cleanMark(value: Any?): String {
     val d = strVal.toDoubleOrNull() ?: return strVal
     return formatVal(d)
 }
-
-private fun getCourseTypePriority(type: String): Int = com.vtop.core.AllRepo.courseTypePriority(type)
-
+private fun getCourseTypePriority(type: String): Int = AllRepo.courseTypePriority(type)
 private fun getBestAttemptTotals(mark: CourseMark): Pair<Double, Double> {
     val detailsList = mark.details
 
@@ -1520,8 +1517,25 @@ fun GradeDetailSubView(
         }
     }
 
-    val gradeColor = getGradeColor(detail?.grade ?: course.grade)
+    val currentGrade = detail?.grade ?: course.grade
+    val gradeColor = getGradeColor(currentGrade)
+    val gradePoints = getGradePoints(currentGrade).coerceAtLeast(0)
+    val creditsDouble = course.credits.toDoubleOrNull() ?: 0.0
+    val earnedPoints = creditsDouble * gradePoints
     val courseExamMonth = course.examMonth
+    val resolvedSemName = detail?.semesterName
+        ?: directSemName?.takeIf { it.isNotBlank() }
+        ?: semesterNameMap[courseExamMonth]
+        ?: courseExamMonth
+
+    val normCode = course.courseCode.trim().uppercase(Locale.ENGLISH)
+    val courseAttempts = remember(attemptsMap, normCode) {
+        attemptsMap[normCode]?.sortedByDescending { parseExamMonth(it.examMonth) }.orEmpty()
+    }
+
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
+    val pillBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
 
     Column(
         modifier = Modifier
@@ -1530,46 +1544,59 @@ fun GradeDetailSubView(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
+        // 1. Minimal Top Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
-            }
-            Spacer(Modifier.width(4.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(surfaceColor)
+                        .border(1.dp, borderColor, CircleShape)
+                        .clickable { onBack() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
                 Text(
-                    text = course.courseCode,
+                    text = "Grade Details",
                     fontSize = 18.sp,
-                    fontWeight = FontWeight.Black,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onBackground
                 )
-                Text(
-                    text = detail?.semesterName ?: directSemName?.takeIf { it.isNotBlank() } ?: semesterNameMap[courseExamMonth] ?: courseExamMonth,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
+
             IconButton(
                 onClick = { refreshTrigger++ },
-                enabled = !isLoading
+                enabled = !isLoading,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
             ) {
                 Icon(
                     imageVector = Icons.Default.Refresh,
                     contentDescription = "Refresh Grade Details",
-                    tint = MaterialTheme.colorScheme.primary
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+        HorizontalDivider(color = borderColor)
 
         Box(
             modifier = Modifier
@@ -1579,7 +1606,10 @@ fun GradeDetailSubView(
         ) {
             if (isLoading && detail == null) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                         Text(
                             text = "Fetching grade breakdown & class stats...",
@@ -1616,202 +1646,249 @@ fun GradeDetailSubView(
                 if (data != null) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 32.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        // 2. Hero Course Card
                         item {
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(20.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
+                                colors = CardDefaults.cardColors(containerColor = surfaceColor),
+                                border = BorderStroke(1.dp, borderColor)
                             ) {
                                 Column(
                                     modifier = Modifier.padding(18.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.Top
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(pillBg)
+                                                    .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "${data.courseCode} · ${data.courseType}".uppercase(Locale.ENGLISH),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    letterSpacing = 0.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+
                                             Text(
                                                 text = data.courseTitle,
-                                                fontSize = 17.sp,
-                                                fontWeight = FontWeight.Black,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                            Spacer(Modifier.height(4.dp))
-                                            Text(
-                                                text = "${data.courseType} · ${formatNumStr(course.credits)} Credits",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                                                fontSize = 21.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                lineHeight = 26.sp,
+                                                color = MaterialTheme.colorScheme.onSurface
                                             )
                                         }
+
                                         Box(
                                             modifier = Modifier
-                                                .size(50.dp)
-                                                .background(gradeColor.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
-                                                .border(1.5.dp, gradeColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp)),
+                                                .size(54.dp)
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(gradeColor.copy(alpha = 0.14f))
+                                                .border(1.dp, gradeColor.copy(alpha = 0.35f), RoundedCornerShape(16.dp)),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
                                                 text = data.grade,
-                                                fontSize = 22.sp,
-                                                fontWeight = FontWeight.Black,
+                                                fontSize = 26.sp,
+                                                fontWeight = FontWeight.Bold,
                                                 color = gradeColor
                                             )
                                         }
                                     }
 
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Surface(
-                                            modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
-                                        ) {
-                                            Column(modifier = Modifier.padding(12.dp)) {
-                                                Text(
-                                                    text = "Grand Total",
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                Spacer(Modifier.height(2.dp))
-                                                Text(
-                                                    text = "${data.grandTotalText} / 100",
-                                                    fontSize = 18.sp,
-                                                    fontWeight = FontWeight.Black,
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-                                            }
-                                        }
+                                    val modeLabel = when (data.gradingType.uppercase(Locale.ENGLISH)) {
+                                        "RG" -> "Relative"
+                                        "AG" -> "Absolute"
+                                        else -> data.gradingType.ifBlank { "Relative" }
+                                    }
 
-                                        Surface(
-                                            modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Column(modifier = Modifier.padding(12.dp)) {
-                                                Text(
-                                                    text = "Grading Mode",
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                Spacer(Modifier.height(2.dp))
-                                                Text(
-                                                    text = when (data.gradingType.uppercase(Locale.ENGLISH)) {
-                                                        "RG" -> "Relative (RG)"
-                                                        "AG" -> "Absolute (AG)"
-                                                        else -> data.gradingType
-                                                    },
-                                                    fontSize = 16.sp,
-                                                    fontWeight = FontWeight.Black,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
+                                            MetaBadgePill(
+                                                text = "${formatNumStr(course.credits)} Credits",
+                                                icon = Lucide.GraduationCap,
+                                                iconTint = MaterialTheme.colorScheme.primary
+                                            )
+                                            MetaBadgePill(
+                                                text = modeLabel,
+                                                icon = null,
+                                                iconTint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
+                                        MetaBadgePill(
+                                            text = resolvedSemName,
+                                            icon = Lucide.CalendarDays,
+                                            iconTint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
                             }
                         }
 
+                        // 3. Relative Grading Bell Curve Card
                         if (data.mean > 0.0 && data.sd > 0.0) {
                             item {
                                 Card(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable {
-                                            val next = !showBellCurve
-                                            showBellCurve = next
-                                            sharedPrefs.edit { putBoolean("SHOW_GRADE_BELL_CURVE", next) }
-                                        },
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                                    ),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(20.dp),
+                                    colors = CardDefaults.cardColors(containerColor = surfaceColor),
+                                    border = BorderStroke(1.dp, borderColor)
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                    Column(
+                                        modifier = Modifier.padding(18.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        Text(
-                                            text = if (showBellCurve) "Tap to turn off Grade Bell Curve" else "Tap to turn on Grade Bell Curve",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = if (showBellCurve) "On" else "Off",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (showBellCurve) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (showBellCurve) {
-                                item {
-                                    Card(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(18.dp),
-                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(16.dp),
-                                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    val next = !showBellCurve
+                                                    showBellCurve = next
+                                                    sharedPrefs.edit { putBoolean("SHOW_GRADE_BELL_CURVE", next) }
+                                                },
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            val zScore = (data.grandTotal - data.mean) / data.sd
-                                            val percentile = (normalCdf(zScore) * 100.0).coerceIn(0.1, 99.9)
-
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
+                                            Text(
+                                                text = "Class Distribution",
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(pillBg)
+                                                    .border(1.dp, borderColor, CircleShape)
+                                                    .padding(horizontal = 10.dp, vertical = 4.dp)
                                             ) {
                                                 Text(
-                                                    text = "Class Distribution",
-                                                    fontSize = 15.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-                                                Text(
-                                                    text = "~${String.format(Locale.US, "%.1f", percentile)}th percentile",
-                                                    fontSize = 12.sp,
+                                                    text = "Mean: ${String.format(Locale.US, "%.1f", data.mean)} · SD: ${String.format(Locale.US, "%.1f", data.sd)}",
+                                                    fontSize = 11.sp,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.primary
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                                                 )
                                             }
+                                        }
 
-                                            GradeBellCurveChart(
-                                                mean = data.mean,
-                                                sd = data.sd,
-                                                studentScore = data.grandTotal,
-                                                studentGrade = data.grade,
-                                                cutoffs = data.gradeCutoffs
-                                            )
+                                        AnimatedVisibility(visible = showBellCurve) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                GradeBellCurveChart(
+                                                    mean = data.mean,
+                                                    sd = data.sd,
+                                                    studentScore = data.grandTotal,
+                                                    studentGrade = data.grade,
+                                                    cutoffs = data.gradeCutoffs
+                                                )
 
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                StatPill(label = "Class Size", value = data.classStrength.toString())
-                                                StatPill(label = "Graded", value = data.gradingStrength.toString())
-                                                StatPill(label = "Mean", value = String.format(Locale.US, "%.2f", data.mean))
-                                                StatPill(label = "Std Dev", value = String.format(Locale.US, "%.2f", data.sd))
+                                                if (data.gradeCutoffs.isNotEmpty()) {
+                                                    val cutoffListState = rememberLazyListState()
+                                                    val earnedIndex = remember(data.gradeCutoffs, data.grade) {
+                                                        data.gradeCutoffs.indexOfFirst {
+                                                            it.grade.equals(data.grade, ignoreCase = true)
+                                                        }
+                                                    }
+
+                                                    LaunchedEffect(earnedIndex, data.gradeCutoffs.size) {
+                                                        if (earnedIndex > 0 && earnedIndex < data.gradeCutoffs.lastIndex) {
+                                                            val viewportWidth = cutoffListState.layoutInfo.viewportSize.width
+                                                            val itemInfo = cutoffListState.layoutInfo.visibleItemsInfo
+                                                                .firstOrNull { it.index == earnedIndex }
+                                                            val estItemWidth = itemInfo?.size ?: 160
+                                                            val centerOffset = -((viewportWidth - estItemWidth) / 2).coerceAtLeast(0)
+                                                            cutoffListState.scrollToItem(earnedIndex, centerOffset)
+                                                        } else if (earnedIndex == data.gradeCutoffs.lastIndex) {
+                                                            cutoffListState.scrollToItem(earnedIndex)
+                                                        }
+                                                    }
+
+                                                    LazyRow(
+                                                        state = cutoffListState,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        items(
+                                                            items = data.gradeCutoffs,
+                                                            key = { it.grade }
+                                                        ) { cutoff ->
+                                                            val cColor = getGradeColor(cutoff.grade)
+                                                            val isEarned = cutoff.grade.equals(data.grade, ignoreCase = true)
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .clip(CircleShape)
+                                                                    .background(
+                                                                        if (isEarned) cColor.copy(alpha = 0.22f)
+                                                                        else cColor.copy(alpha = 0.12f)
+                                                                    )
+                                                                    .then(
+                                                                        if (isEarned) Modifier.border(1.dp, cColor.copy(alpha = 0.5f), CircleShape)
+                                                                        else Modifier
+                                                                    )
+                                                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = "${cutoff.grade} ${cutoff.rawText}${if (cutoff.hasPolicyNote) " #" else ""}",
+                                                                    fontSize = 11.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = cColor,
+                                                                    maxLines = 1,
+                                                                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    StatPill(label = "Class Size", value = data.classStrength.toString())
+                                                    StatPill(label = "Graded", value = data.gradingStrength.toString())
+                                                    val zScore = (data.grandTotal - data.mean) / data.sd
+                                                    val percentile = (normalCdf(zScore) * 100.0).coerceIn(0.1, 99.9)
+                                                    StatPill(
+                                                        label = "Percentile",
+                                                        value = "~${String.format(Locale.US, "%.1f", percentile)}th"
+                                                    )
+                                                }
+
+                                                data.sPolicyNote?.let { note ->
+                                                    Text(
+                                                        text = note,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1819,41 +1896,97 @@ fun GradeDetailSubView(
                             }
                         }
 
-                        if (data.gradeCutoffs.isNotEmpty()) {
-                            item {
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(18.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+                        // 4. Score Breakdown Card
+                        item {
+                            val progress = (data.grandTotal / 100.0).toFloat().coerceIn(0f, 1f)
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(20.dp),
+                                colors = CardDefaults.cardColors(containerColor = surfaceColor),
+                                border = BorderStroke(1.dp, borderColor)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Text(
-                                            text = "Range of Grades",
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-
-                                        data.gradeCutoffs.forEach { cutoff ->
-                                            val isEarned = cutoff.grade.equals(data.grade, ignoreCase = true)
-                                            val cColor = getGradeColor(cutoff.grade)
-                                            Row(
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Score Breakdown",
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Box(
                                                 modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(
-                                                        if (isEarned) cColor.copy(alpha = 0.14f)
-                                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                                                    )
-                                                    .then(
-                                                        if (isEarned) Modifier.border(1.dp, cColor.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                                                        else Modifier
-                                                    )
-                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    .clip(CircleShape)
+                                                    .background(pillBg)
+                                                    .border(1.dp, borderColor, CircleShape)
+                                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "${data.grandTotalText} / 100",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                                                )
+                                            }
+                                        }
+
+                                        // Brush progress bar matching Attendance.kt
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(3.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                                        ) {
+                                            if (progress > 0f) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth(progress)
+                                                        .height(3.dp)
+                                                        .background(
+                                                            brush = Brush.horizontalGradient(
+                                                                listOf(
+                                                                    gradeColor.copy(alpha = 0.4f),
+                                                                    gradeColor
+                                                                )
+                                                            ),
+                                                            shape = CircleShape
+                                                        )
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    val hasEmbeddedTheory = data.componentTables.any {
+                                        it.courseType.contains("EMBEDDED THEORY", ignoreCase = true)
+                                    }
+                                    val hasEmbeddedLab = data.componentTables.any {
+                                        it.courseType.contains("EMBEDDED LAB", ignoreCase = true)
+                                    }
+
+                                    data.componentTables.forEachIndexed { compIdx, comp ->
+                                        if (compIdx > 0) {
+                                            HorizontalDivider(color = borderColor)
+                                        }
+                                        if (data.componentTables.size > 1) {
+                                            val compWeightLabel = when {
+                                                hasEmbeddedTheory && hasEmbeddedLab &&
+                                                        comp.courseType.contains("EMBEDDED THEORY", ignoreCase = true) -> "75%"
+                                                hasEmbeddedTheory && hasEmbeddedLab &&
+                                                        comp.courseType.contains("EMBEDDED LAB", ignoreCase = true) -> "25%"
+                                                else -> null
+                                            }
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
@@ -1861,168 +1994,236 @@ fun GradeDetailSubView(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(26.dp)
-                                                            .background(cColor.copy(alpha = 0.18f), RoundedCornerShape(7.dp)),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        Text(
-                                                            text = cutoff.grade,
-                                                            fontSize = 13.sp,
-                                                            fontWeight = FontWeight.Black,
-                                                            color = cColor
-                                                        )
-                                                    }
-                                                    if (isEarned) {
-                                                        Text(
-                                                            text = "Your Grade",
-                                                            fontSize = 11.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = cColor
-                                                        )
+                                                    Text(
+                                                        text = comp.courseType.ifBlank { "Component" },
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    if (compWeightLabel != null) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .clip(CircleShape)
+                                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                                                .border(
+                                                                    1.dp,
+                                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                                                    CircleShape
+                                                                )
+                                                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = compWeightLabel,
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                                                            )
+                                                        }
                                                     }
                                                 }
-                                                Text(
-                                                    text = if (cutoff.hasPolicyNote) "${cutoff.rawText} #" else cutoff.rawText,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (isEarned) FontWeight.Bold else FontWeight.Medium,
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
+                                                if (comp.totalWeightageMark.isNotBlank()) {
+                                                    Text(
+                                                        text = "Total: ${comp.totalWeightageMark}",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                                                    )
+                                                }
                                             }
                                         }
 
-                                        data.sPolicyNote?.let { note ->
-                                            Text(
-                                                text = note,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.error
-                                            )
+                                        Column {
+                                            comp.rows.forEachIndexed { rIdx, row ->
+                                                if (rIdx > 0) {
+                                                    HorizontalDivider(color = borderColor.copy(alpha = 0.65f))
+                                                }
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(vertical = 8.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .padding(end = 12.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = row.title,
+                                                                fontSize = 14.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = MaterialTheme.colorScheme.onSurface
+                                                            )
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .clip(CircleShape)
+                                                                    .background(pillBg)
+                                                                    .border(1.dp, borderColor, CircleShape)
+                                                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = "${row.weightagePercent}%",
+                                                                    fontSize = 11.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                                                                )
+                                                            }
+                                                        }
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = "${row.scoredMark} / ${row.maxMark}",
+                                                                fontSize = 12.sp,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                                                            )
+                                                            if (row.status.isNotBlank() && !row.status.equals("Present", ignoreCase = true)) {
+                                                                Text(
+                                                                    text = row.status,
+                                                                    fontSize = 11.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = MaterialTheme.colorScheme.error
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = row.weightageMark,
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
 
-                        data.componentTables.forEachIndexed { idx, comp ->
-                            item(key = "comp_${idx}_${comp.classNumber}") {
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(18.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+                        // 5. Course Standing Card
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(20.dp),
+                                colors = CardDefaults.cardColors(containerColor = surfaceColor),
+                                border = BorderStroke(1.dp, borderColor)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = comp.courseType.ifBlank { "Assessments" },
-                                                    fontSize = 15.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-                                                if (comp.classNumber.isNotBlank()) {
-                                                    Text(
-                                                        text = comp.classNumber,
-                                                        fontSize = 11.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                            }
-                                            if (comp.totalWeightageMark.isNotBlank()) {
-                                                Text(
-                                                    text = "Total: ${comp.totalWeightageMark}",
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
+                                        Text(
+                                            text = "Course Standing",
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (courseAttempts.size > 1) {
+                                            Text(
+                                                text = "Grade Improvement",
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
+                                    }
 
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = "Mark Title",
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.weight(1.2f)
-                                                )
-                                                Text(
-                                                    text = "Scored / Max",
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    textAlign = TextAlign.Center,
-                                                    modifier = Modifier.weight(0.9f)
-                                                )
-                                                Text(
-                                                    text = "Wgt / %",
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    textAlign = TextAlign.End,
-                                                    modifier = Modifier.weight(0.8f)
-                                                )
-                                            }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        StandingStatBox(
+                                            label = "Credits",
+                                            value = formatNumStr(course.credits),
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        StandingStatBox(
+                                            label = "Points",
+                                            value = formatVal(earnedPoints),
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        StandingStatBox(
+                                            label = "Grade Pt",
+                                            value = "$gradePoints.0",
+                                            valueColor = gradeColor,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
 
-                                            comp.rows.forEach { row ->
-                                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                                    if (courseAttempts.size > 1) {
+                                        HorizontalDivider(color = borderColor)
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            courseAttempts.forEachIndexed { idx, att ->
+                                                val attColor = getGradeColor(att.grade)
+                                                val attPts = getGradePoints(att.grade).coerceAtLeast(0)
+                                                val attSem = semesterNameMap[att.examMonth] ?: att.examMonth
+                                                val isLatest = idx == 0
                                                 Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    Column(modifier = Modifier.weight(1.2f)) {
-                                                        Text(
-                                                            text = row.title,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = MaterialTheme.colorScheme.onSurface
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .padding(end = 10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(8.dp)
+                                                                .background(attColor, CircleShape)
                                                         )
-                                                        if (row.status.isNotBlank() && !row.status.equals("Present", ignoreCase = true)) {
+                                                        Column(modifier = Modifier.weight(1f)) {
                                                             Text(
-                                                                text = row.status,
-                                                                fontSize = 10.sp,
-                                                                color = MaterialTheme.colorScheme.error
+                                                                text = "$attSem · Attempt ${courseAttempts.size - idx}",
+                                                                fontSize = 13.sp,
+                                                                fontWeight = if (isLatest) FontWeight.SemiBold else FontWeight.Medium,
+                                                                color = if (isLatest) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                maxLines = 2,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = if (isLatest) "Current standing" else "Previous attempt",
+                                                                fontSize = 11.sp,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                                             )
                                                         }
                                                     }
-                                                    Text(
-                                                        text = "${row.scoredMark} / ${row.maxMark}",
-                                                        fontSize = 12.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        textAlign = TextAlign.Center,
-                                                        modifier = Modifier.weight(0.9f)
-                                                    )
-                                                    Text(
-                                                        text = "${row.weightageMark} / ${row.weightagePercent}",
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        textAlign = TextAlign.End,
-                                                        modifier = Modifier.weight(0.8f)
-                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(CircleShape)
+                                                            .background(attColor.copy(alpha = 0.14f))
+                                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "${att.grade} · $attPts.0",
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = attColor,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -2038,10 +2239,74 @@ fun GradeDetailSubView(
                 refreshing = isLoading,
                 state = pullRefreshState,
                 modifier = Modifier.align(Alignment.TopCenter),
-                backgroundColor = MaterialTheme.colorScheme.surface,
+                backgroundColor = surfaceColor,
                 contentColor = MaterialTheme.colorScheme.primary
             )
         }
+    }
+}
+
+@Composable
+private fun MetaBadgePill(
+    text: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector?,
+    iconTint: Color
+) {
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f), CircleShape)
+            .padding(horizontal = 11.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(13.dp)
+            )
+        }
+        Text(
+            text = text,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun StandingStatBox(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+            .padding(11.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            color = valueColor,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+        )
     }
 }
 
@@ -2052,7 +2317,8 @@ private fun StatPill(label: String, value: String) {
             text = value,
             fontSize = 14.sp,
             fontWeight = FontWeight.Black,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
         )
         Text(
             text = label,
@@ -2071,12 +2337,19 @@ private fun GradeBellCurveChart(
     cutoffs: List<GradeRangeCutoff>
 ) {
     val curveStrokeColor = MaterialTheme.colorScheme.primary
-    val meanLineColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+    val surfaceColor = MaterialTheme.colorScheme.surface
     val studentColor = getGradeColor(studentGrade)
     val areaUnderCurve = normalCdf((studentScore - mean) / sd).coerceIn(0.0, 1.0)
 
-    val minX = minOf(0.0, mean - 3.2 * sd, studentScore - 5.0).coerceAtLeast(0.0)
-    val maxX = maxOf(100.0, mean + 3.2 * sd, studentScore + 5.0).coerceAtMost(100.0)
+    // Center the bell curve symmetrically around `mean`
+    val halfSpan = maxOf(
+        3.2 * sd,
+        kotlin.math.abs(studentScore - mean) + 0.6 * sd,
+        10.0
+    )
+    val minX = mean - halfSpan
+    val maxX = mean + halfSpan
     val span = (maxX - minX).coerceAtLeast(1.0)
 
     fun pdf(x: Double): Double {
@@ -2085,101 +2358,106 @@ private fun GradeBellCurveChart(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(165.dp)
-        ) {
-            val padX = 12.dp.toPx()
-            val padTop = 18.dp.toPx()
-            val padBottom = 10.dp.toPx()
-            val w = size.width - padX * 2
-            val h = size.height - padTop - padBottom
-            val baseY = padTop + h
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(144.dp)
+            ) {
+                val padX = 12.dp.toPx()
+                val padTop = 18.dp.toPx()
+                val padBottom = 10.dp.toPx()
+                val w = size.width - padX * 2
+                val h = size.height - padTop - padBottom
+                val baseY = padTop + h
 
-            fun xToPx(xVal: Double): Float = padX + (((xVal - minX) / span).toFloat().coerceIn(0f, 1f)) * w
-            fun yToPx(yNorm: Double): Float = baseY - (yNorm.toFloat().coerceIn(0f, 1f)) * h
+                fun xToPx(xVal: Double): Float = padX + (((xVal - minX) / span).toFloat().coerceIn(0f, 1f)) * w
+                fun yToPx(yNorm: Double): Float = baseY - (yNorm.toFloat().coerceIn(0f, 1f)) * h
 
-            val orderedGrades = listOf("F", "E", "D", "C", "B", "A", "S")
-            orderedGrades.forEach { g ->
-                val c = cutoffs.find { it.grade == g } ?: return@forEach
-                val segStart = (c.minInclusive ?: minX).coerceIn(minX, maxX)
-                val segEnd = (c.maxExclusive ?: maxX).coerceIn(minX, maxX)
-                if (segEnd > segStart) {
-                    val steps = 28
-                    val fillPath = Path().apply {
-                        moveTo(xToPx(segStart), baseY)
-                        for (s in 0..steps) {
-                            val xv = segStart + (segEnd - segStart) * (s.toDouble() / steps)
-                            lineTo(xToPx(xv), yToPx(pdf(xv)))
+                // Color-coded grade zones
+                val orderedGrades = listOf("F", "E", "D", "C", "B", "A", "S")
+                orderedGrades.forEach { g ->
+                    val c = cutoffs.find { it.grade == g } ?: return@forEach
+                    val segStart = (c.minInclusive ?: minX).coerceIn(minX, maxX)
+                    val segEnd = (c.maxExclusive ?: maxX).coerceIn(minX, maxX)
+                    if (segEnd > segStart) {
+                        val steps = 28
+                        val fillPath = Path().apply {
+                            moveTo(xToPx(segStart), baseY)
+                            for (s in 0..steps) {
+                                val xv = segStart + (segEnd - segStart) * (s.toDouble() / steps)
+                                lineTo(xToPx(xv), yToPx(pdf(xv)))
+                            }
+                            lineTo(xToPx(segEnd), baseY)
+                            close()
                         }
-                        lineTo(xToPx(segEnd), baseY)
-                        close()
+                        val alpha = if (g.equals(studentGrade, ignoreCase = true)) 0.34f else 0.16f
+                        drawPath(fillPath, color = getGradeColor(g).copy(alpha = alpha))
+
+                        // Dashed vertical boundary line
+                        if (c.minInclusive != null && c.minInclusive > minX && c.minInclusive < maxX) {
+                            val bx = xToPx(c.minInclusive)
+                            drawLine(
+                                color = borderColor,
+                                start = Offset(bx, padTop),
+                                end = Offset(bx, baseY),
+                                strokeWidth = 1.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                            )
+                        }
                     }
-                    val alpha = if (g.equals(studentGrade, ignoreCase = true)) 0.34f else 0.14f
-                    drawPath(fillPath, color = getGradeColor(g).copy(alpha = alpha))
                 }
-            }
 
-            val clampedScore = studentScore.coerceIn(minX, maxX)
-            if (clampedScore > minX) {
-                val areaSteps = 80
-                val aucPath = Path().apply {
-                    moveTo(xToPx(minX), baseY)
-                    for (s in 0..areaSteps) {
-                        val xv = minX + (clampedScore - minX) * (s.toDouble() / areaSteps)
-                        lineTo(xToPx(xv), yToPx(pdf(xv)))
+                // Baseline
+                drawLine(
+                    color = borderColor,
+                    start = Offset(padX, baseY),
+                    end = Offset(size.width - padX, baseY),
+                    strokeWidth = 1.dp.toPx()
+                )
+
+                // Bell curve stroke
+                val totalSteps = 120
+                val curvePath = Path().apply {
+                    for (s in 0..totalSteps) {
+                        val xv = minX + span * (s.toDouble() / totalSteps)
+                        val px = xToPx(xv)
+                        val py = yToPx(pdf(xv))
+                        if (s == 0) moveTo(px, py) else lineTo(px, py)
                     }
-                    lineTo(xToPx(clampedScore), baseY)
-                    close()
                 }
-                drawPath(aucPath, color = curveStrokeColor.copy(alpha = 0.14f))
+                drawPath(
+                    path = curvePath,
+                    color = curveStrokeColor,
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                )
+
+                // User score vertical pin & glowing dot
+                val scorePx = xToPx(studentScore)
+                val scorePy = yToPx(pdf(studentScore))
+                drawLine(
+                    color = studentColor,
+                    start = Offset(scorePx, padTop - 4.dp.toPx()),
+                    end = Offset(scorePx, baseY),
+                    strokeWidth = 1.5.dp.toPx()
+                )
+                drawCircle(
+                    color = studentColor.copy(alpha = 0.28f),
+                    radius = 8.dp.toPx(),
+                    center = Offset(scorePx, scorePy)
+                )
+                drawCircle(
+                    color = studentColor,
+                    radius = 4.dp.toPx(),
+                    center = Offset(scorePx, scorePy)
+                )
+                drawCircle(
+                    color = surfaceColor,
+                    radius = 4.dp.toPx(),
+                    center = Offset(scorePx, scorePy),
+                    style = Stroke(width = 1.5.dp.toPx())
+                )
             }
-
-            val totalSteps = 120
-            val curvePath = Path().apply {
-                for (s in 0..totalSteps) {
-                    val xv = minX + span * (s.toDouble() / totalSteps)
-                    val px = xToPx(xv)
-                    val py = yToPx(pdf(xv))
-                    if (s == 0) moveTo(px, py) else lineTo(px, py)
-                }
-            }
-            drawPath(
-                path = curvePath,
-                color = curveStrokeColor,
-                style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
-            )
-
-            drawLine(
-                color = meanLineColor.copy(alpha = 0.25f),
-                start = Offset(padX, baseY),
-                end = Offset(size.width - padX, baseY),
-                strokeWidth = 1.dp.toPx()
-            )
-
-            val meanPx = xToPx(mean)
-            drawLine(
-                color = meanLineColor.copy(alpha = 0.7f),
-                start = Offset(meanPx, padTop),
-                end = Offset(meanPx, baseY),
-                strokeWidth = 1.5.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
-            )
-
-            val scorePx = xToPx(studentScore)
-            val scorePy = yToPx(pdf(studentScore))
-            drawLine(
-                color = studentColor,
-                start = Offset(scorePx, padTop - 4.dp.toPx()),
-                end = Offset(scorePx, baseY),
-                strokeWidth = 2.dp.toPx()
-            )
-            drawCircle(
-                color = studentColor,
-                radius = 5.dp.toPx(),
-                center = Offset(scorePx, scorePy)
-            )
         }
 
         Row(
@@ -2187,28 +2465,33 @@ private fun GradeBellCurveChart(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.size(9.dp).background(meanLineColor, CircleShape))
-                Text(
-                    text = "Mean: ${String.format(Locale.US, "%.1f", mean)}",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            Text(
+                text = "Mean: ${String.format(Locale.US, "%.1f", mean)}",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+            )
             Text(
                 text = "Area: ${String.format(Locale.US, "%.3f", areaUnderCurve)}",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = curveStrokeColor
+                color = curveStrokeColor,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
             )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.size(9.dp).background(studentColor, CircleShape))
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(studentColor.copy(alpha = 0.14f))
+                    .border(1.dp, studentColor.copy(alpha = 0.45f), CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+            ) {
                 Text(
                     text = "You: ${formatVal(studentScore)} ($studentGrade)",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    color = studentColor
+                    color = studentColor,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                 )
             }
         }
