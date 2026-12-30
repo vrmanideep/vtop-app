@@ -1353,7 +1353,7 @@ private fun ActiveOutingCard(
                                             vibrator.vibrate(100)
                                         }
                                         thresholdCrossed = true
-                                    } else if (!thresholdCrossed.not()) {
+                                    } else if (target >= -200f && thresholdCrossed) {
                                         thresholdCrossed = false
                                     }
                                 }
