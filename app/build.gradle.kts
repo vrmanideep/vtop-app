@@ -14,7 +14,7 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
-val baseVersionName = "1.3.0"
+val baseVersionName = "1.3.1"
 android {
     namespace = "com.vtop"
     compileSdk = 36
@@ -35,7 +35,7 @@ android {
         minSdk = 24
         targetSdk = 36
 
-        versionCode = 15
+        versionCode = 16
         versionName = baseVersionName
 
         ndk {

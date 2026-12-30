@@ -35,6 +35,27 @@ data class ReleaseLog(
 
 val releaseHistory = listOf(
     ReleaseLog(
+        version = "Version 1.3.1",
+        tag = "v1.3.1",
+        date = "30 Dec 2026",
+        features = listOf(
+            "VTOP login now solves Cloudflare Turnstile automatically, and the in-app portal routes traffic through a local OkHttp reverse proxy so sessions stay valid more reliably.",
+            "Redesigned Next Class and Outing Tracker home screen widgets for AMOLED dark and light modes, complete with vector icons, dynamic accent buttons, responsive 2×2 / 4×4 layouts, and sharper previews.",
+            "Major UI overhaul for Profile, Full Profile (with hostel details, avatar cropping/sync, and zoomable photos), Course Page & Saved Files, and Biometric Log (now a clean vertical timeline with 12-hour times).",
+            "Consistent pure AMOLED cards across Attendance, Exams, Marks (with gradient progress bars), Outings (inline View Outpass + Download/Share actions), and Academic Calendar semantic event colors.",
+            "Redesigned Grade Detail View with clearer course metadata, final grade badge hierarchy, and weighted score breakdown.",
+            "Converted OTP and Manage Credentials into modal bottom sheets, moved More and Preferences into Profile subpages, added gzip-decoded previews with HTML download in Telemetry, and gated internal IDs behind Developer Options."
+        ),
+        fixes = listOf(
+            "Faster cold start: removed the blocking splash delay, moved startup init off the main thread, and stopped auto-syncing every time the app launches.",
+            "Tapping an outpass from the widget now opens the exact outpass PDF by ID—or jumps to Outings and auto-downloads it if not cached yet.",
+            "Fixed repeated vibration pulses when swiping left to cancel a pending outing request.",
+            "Hardened session checks so expired logins trigger auto-login cleanly, lowered OkHttp connect timeout to 12s for faster cellular failure handling, and fixed the weekend outing form-data key typo.",
+            "Cut redundant sync calls in Outings and Academic Calendar, kept the semester picker visible while loading, and fixed shortcut navigation so open PDF viewers/overlays dismiss properly.",
+            "Centralized course matching in AllRepo to preserve exact registered slots, fixed the FlowRow crash in Course Detail, and ensured MERGE_MARKS defaults to false."
+        )
+    ),
+    ReleaseLog(
         version = "Version 1.3.0",
         tag = "v1.3.0",
         date = "17 Dec 2026",
