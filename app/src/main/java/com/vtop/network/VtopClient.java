@@ -1652,21 +1652,26 @@ public class VtopClient {
     }
 
     private static String decodeResponseBody(Response response) throws Exception {
-        // Full response body without truncation (capped at 16 MB safety limit)
-        byte[] rawBytes = response.peekBody(16L * 1024L * 1024L).bytes();
+        // Cap peekBody to 512 KB so we never allocate/serialize multi-MB HTML into telemetry .jsonl
+        byte[] rawBytes = response.peekBody(512L * 1024L).bytes();
         String cEnc = response.header("Content-Encoding");
-        if (cEnc != null && cEnc.toLowerCase(Locale.ENGLISH).contains("gzip")) {
+        String decoded;
+        if (cEnc != null && cEnc.toLowerCase(Locale.ENGLISH).contains("gzip")
+                && rawBytes.length >= 2 && (rawBytes[0] & 0xFF) == 0x1F && (rawBytes[1] & 0xFF) == 0x8B) {
             try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(rawBytes));
                  ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
                 byte[] buf = new byte[8192];
                 int n;
                 while ((n = gis.read(buf)) != -1) {
                     baos.write(buf, 0, n);
+                    if (baos.size() >= 256 * 1024) break;
                 }
-                return baos.toString("UTF-8");
+                decoded = baos.toString("UTF-8");
             }
+        } else {
+            decoded = new String(rawBytes, StandardCharsets.UTF_8);
         }
-        return new String(rawBytes, StandardCharsets.UTF_8);
+        return sanitizeTelemetryBody(decoded);
     }
 
     private static String formatRawResponse(Response response) {
