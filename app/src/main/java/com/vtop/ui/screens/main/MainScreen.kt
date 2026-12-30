@@ -80,6 +80,7 @@ import com.vtop.models.*
 import com.vtop.services.TTExport
 import com.vtop.sync.SyncManager
 import com.vtop.ui.components.OtpForm
+import com.vtop.ui.components.TurnstileDialog
 import com.vtop.ui.screens.portal.VtopPortalScreen
 import com.vtop.ui.theme.*
 import com.vtop.utils.AppShortcuts
@@ -272,7 +273,7 @@ fun MainScreen(
                                 timetable = it,
                                 attendanceData = attendanceData,
                                 examsData = examsData,
-                                vtopClient = SessionManager.getSyncClient(),
+                                vtopClient = SessionManager.getSyncClient(context),
                                 showHolidays = showHolidaysOnHome
                             )
                         }
@@ -299,7 +300,7 @@ fun MainScreen(
                     "MORE" -> {
                         MoreScreen(
                             onOpenFaculty = {
-                                if (SessionManager.getSyncClient() != null) {
+                                if (SessionManager.getSyncClient(context) != null) {
                                     navController.navigate("faculty")
                                 } else {
                                     Toast.makeText(context, "Session expired. Sync first.", Toast.LENGTH_SHORT).show()
@@ -320,7 +321,7 @@ fun MainScreen(
                     }
                     "PROFILE" -> {
                         val profileMap = profileStateValue?.takeIf { it.isNotEmpty() } ?: Vault.getProfile(context)
-                        val vtopClient = SessionManager.getSyncClient()
+                        val vtopClient = SessionManager.getSyncClient(context)
 
                         timetable?.let { currentTimetable ->
                             Profile(
@@ -439,7 +440,7 @@ fun MainScreen(
                     isProfileSubPage = uiState.isProfileSubPage,
                     onOpenPortal = { viewModel.updatePortalVisibility(true) },
                     onExportTimetable = {
-                        val vtopClient = SessionManager.getSyncClient()
+                        val vtopClient = SessionManager.getSyncClient(context)
                         if (vtopClient == null) {
                             Toast.makeText(context, "Session expired. Please sync first.", Toast.LENGTH_SHORT).show()
                             return@GlobalTopBar
@@ -535,6 +536,13 @@ fun MainScreen(
                     onCancel = { showCancelConfirm = true }
                 )
             }
+        }
+
+        AppState.currentTurnstileRequest.value?.let { turnstileRequest ->
+            TurnstileDialog(
+                request = turnstileRequest,
+                onDismiss = { AppState.currentTurnstileRequest.value = null }
+            )
         }
 
         AnimatedVisibility(

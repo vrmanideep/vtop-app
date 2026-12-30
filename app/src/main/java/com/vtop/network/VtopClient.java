@@ -80,6 +80,7 @@ public class VtopClient {
 
     private final SharedPrefsCookieJar cookieJarInstance;
     private final String sessionTag;
+    private final Context appContext;
 
     public String getCsrfToken() {
         return this.csrfToken;
@@ -223,9 +224,10 @@ public class VtopClient {
         this.sessionTag = (cookieNamespace == null || cookieNamespace.trim().isEmpty())
                 ? "DEFAULT"
                 : cookieNamespace.trim().toUpperCase(Locale.ENGLISH);
+        this.appContext = context.getApplicationContext();
 
         String prefsName = "DEFAULT".equals(this.sessionTag) ? "VTOP_COOKIES" : "VTOP_COOKIES_" + this.sessionTag;
-        this.cookieJarInstance = new SharedPrefsCookieJar(context.getApplicationContext(), prefsName);
+        this.cookieJarInstance = new SharedPrefsCookieJar(this.appContext, prefsName);
 
         if (sharedClient == null) {
             synchronized (VtopClient.class) {
@@ -605,6 +607,7 @@ public class VtopClient {
                     loginForm.add("cf-turnstile-response", tsToken);
                 } else {
                     Log.w(TAG, "[AUTH] Turnstile solver returned empty token");
+                    throw new VtopException.SessionExpired("Turnstile verification timed out.");
                 }
             }
         }
@@ -718,7 +721,31 @@ public class VtopClient {
         return "";
     }
 
+    private RequestBody withFreshCsrf(RequestBody body) {
+        if (body instanceof FormBody) {
+            FormBody old = (FormBody) body;
+            FormBody.Builder nb = new FormBody.Builder();
+            boolean hadCsrf = false;
+            for (int i = 0; i < old.size(); i++) {
+                String name = old.name(i);
+                if ("_csrf".equals(name)) {
+                    nb.add(name, csrfToken);
+                    hadCsrf = true;
+                } else {
+                    nb.add(name, old.value(i));
+                }
+            }
+            if (!hadCsrf) nb.add("_csrf", csrfToken);
+            return nb.build();
+        }
+        return body;
+    }
+
     private String executeWafFetch(String endpoint, RequestBody body, String refererPath) {
+        return executeWafFetch(endpoint, body, refererPath, true);
+    }
+
+    private String executeWafFetch(String endpoint, RequestBody body, String refererPath, boolean allowRetry) {
         long start = SystemClock.elapsedRealtime();
         Request req = new Request.Builder()
                 .url(BASE_URL + endpoint)
@@ -733,9 +760,23 @@ public class VtopClient {
             boolean invalidPage = res.code() == 404
                     || html.contains("Whitelabel Error Page")
                     || html.contains("VTOP Login")
-                    || html.contains("captchaStr");
+                    || html.contains("captchaStr")
+                    || html.contains("cf-turnstile");
             Log.d(TAG, "[ENDPOINT] POST /vtop" + endpoint + " -> HTTP " + res.code() + " | duration=" + elapsed + "ms | len=" + html.length() + " | invalid=" + invalidPage);
-            if (invalidPage) return null;
+            if (invalidPage) {
+                if (allowRetry && !username.isEmpty() && !password.isEmpty()) {
+                    Log.i(TAG, "[AUTH] Expired session on " + endpoint + " — re-logging in and retrying once...");
+                    try {
+                        reinitializeSession(appContext);
+                        if (autoLogin(appContext, null)) {
+                            return executeWafFetch(endpoint, withFreshCsrf(body), refererPath, false);
+                        }
+                    } catch (Exception loginEx) {
+                        Log.w(TAG, "[AUTH] Auto re-login failed on retry: " + loginEx.getMessage());
+                    }
+                }
+                return null;
+            }
             return html;
         } catch (Exception e) {
             long elapsed = SystemClock.elapsedRealtime() - start;

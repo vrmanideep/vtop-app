@@ -31,6 +31,7 @@ object NotificationHelper {
     private const val CHANNEL_UPDATES = "UPDATES_CHANNEL"
     const val EXAM_NOTIF_ID = 1001
     const val UPDATE_NOTIF_ID = 1002
+    const val TURNSTILE_NOTIF_ID = 1003
 
     private fun telemetry(
         event: String,
@@ -498,6 +499,37 @@ object NotificationHelper {
         try {
             telemetry("OUTING_APPROVED_POSTED", "Outing Approved! ($outingId)", notificationId)
             NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+        } catch (e: SecurityException) {
+            e.printStackTrace()
+        }
+    }
+
+    // 13. Fire Turnstile Verification Notification (Tap to open & sync in foreground)
+    fun showTurnstileNotification(context: Context) {
+        if (!com.vtop.core.SharedVaultBridge.shouldRunBackgroundTasks(context)) return
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("TRIGGER_INITIAL_SYNC", true)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            TURNSTILE_NOTIF_ID,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("VTOP Verification Needed")
+            .setContentText("Tap to open VTOP and complete a quick check to resume syncing.")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .build()
+
+        try {
+            telemetry("TURNSTILE_POSTED", "VTOP Verification Needed", TURNSTILE_NOTIF_ID)
+            NotificationManagerCompat.from(context).notify(TURNSTILE_NOTIF_ID, notification)
         } catch (e: SecurityException) {
             e.printStackTrace()
         }

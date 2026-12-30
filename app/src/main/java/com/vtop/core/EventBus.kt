@@ -9,6 +9,7 @@ sealed class AppEvent {
     data class ToastMessage(val message: String, val isLong: Boolean = false) : AppEvent()
     data class SyncError(val exception: Exception) : AppEvent()
     data class AuthOtpRequested(val resolver: Any) : AppEvent()
+    data class TurnstileRequested(val request: Any) : AppEvent()
     object SyncCompleted : AppEvent()
     object CalendarUpdated : AppEvent()
 }

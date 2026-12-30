@@ -16,30 +16,20 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
@@ -132,6 +122,15 @@ class MainActivity : FragmentActivity() {
             AppState.autoStartUpdateDownload.value = intent.getBooleanExtra("AUTO_DOWNLOAD_UPDATE", false)
             updateTriggerFlow.value = true
         }
+        if (intent.getBooleanExtra("TRIGGER_INITIAL_SYNC", false)) {
+            intent.putExtra("TRIGGER_INITIAL_SYNC", false)
+            SyncManager.enqueueSync(
+                context = this@MainActivity,
+                triggerTag = SyncManager.TAG_MANUAL,
+                priorityTab = "HOME",
+                forceNewSession = false
+            )
+        }
         handleNavigationIntent(intent)
     }
 
@@ -217,6 +216,7 @@ class MainActivity : FragmentActivity() {
 
             cacheDir.listFiles { file -> file.extension == "pdf" }?.forEach { it.delete() }
             AppRepositories.loadAll(this@MainActivity)
+            SessionManager.getSyncClient(this@MainActivity)
             withContext(Dispatchers.Main) {
                 isDataLoaded.value = true
             }
@@ -246,6 +246,9 @@ class MainActivity : FragmentActivity() {
                                     SyncManager.cancelActiveSync(this@MainActivity)
                                 }
                             }
+                        }
+                        is AppEvent.TurnstileRequested -> {
+                            AppState.currentTurnstileRequest.value = event.request as com.vtop.network.TurnstileSolver.TurnstileRequest
                         }
                         is AppEvent.SyncCompleted -> { }
                         is AppEvent.CalendarUpdated -> { }
@@ -365,7 +368,7 @@ class MainActivity : FragmentActivity() {
                                                     .takeIf { it.isNotBlank() }
                                                     ?: (Vault.getCredentials(this@MainActivity)[0]
                                                         ?: "Unknown")
-                                                val client = SessionManager.getSyncClient()
+                                                val client = SessionManager.getSyncClient(this@MainActivity)
                                                 if (client == null) {
                                                     callback.onResult(
                                                         mapOf(
@@ -407,7 +410,7 @@ class MainActivity : FragmentActivity() {
                                                 val isWeekendWindowOpen =
                                                     dayOfWeek in Calendar.TUESDAY..Calendar.FRIDAY
 
-                                                val client = SessionManager.getSyncClient()
+                                                val client = SessionManager.getSyncClient(this@MainActivity)
                                                 if (client == null) {
                                                     if (!isWeekendWindowOpen) {
                                                         callback.onResult(mapOf("error" to "You are eligible to fill this form from Tuesday 12:00AM to Friday 11:59PM"))
@@ -496,7 +499,7 @@ class MainActivity : FragmentActivity() {
                                                     .takeIf { it.isNotBlank() }
                                                     ?: (Vault.getCredentials(this@MainActivity)[0]
                                                         ?: "Unknown")
-                                                val client = SessionManager.getSyncClient()
+                                                val client = SessionManager.getSyncClient(this@MainActivity)
                                                 if (client == null) {
                                                     callback.onResult(
                                                         mapOf(
@@ -591,31 +594,34 @@ class MainActivity : FragmentActivity() {
                                                             return@launch
                                                         }
 
-                                                        val regNo =
-                                                            Vault.getRegNo(this@MainActivity)
-                                                        val client = SessionManager.getSyncClient()
-                                                            ?: throw Exception("Offline & pass not cached yet. Sync once with internet to cache it.")
-
-                                                        client.authorizedId = regNo
-                                                        val targetFile = if (outing != null) {
-                                                            OutpassCacheManager.downloadAndSaveIfEligible(
-                                                                this@MainActivity,
-                                                                client,
-                                                                regNo,
-                                                                outing
-                                                            )
-                                                        } else {
-                                                            val fallback = File(
-                                                                filesDir,
-                                                                "outpasses/$id.pdf"
-                                                            ).apply { parentFile?.mkdirs() }
-                                                            if (client.downloadAndCacheOutpass(
-                                                                    id,
-                                                                    type,
+                                                        val regNo = Vault.getRegNo(this@MainActivity)
+                                                        val targetFile = SessionManager.withSyncClientRetry(
+                                                            context = this@MainActivity,
+                                                            isSessionInvalid = { it == null || !it.exists() }
+                                                        ) { client ->
+                                                            client.authorizedId = regNo
+                                                            if (outing != null) {
+                                                                OutpassCacheManager.downloadAndSaveIfEligible(
+                                                                    this@MainActivity,
+                                                                    client,
                                                                     regNo,
-                                                                    fallback
+                                                                    outing
                                                                 )
-                                                            ) fallback else null
+                                                            } else {
+                                                                val fallback = File(
+                                                                    filesDir,
+                                                                    "outpasses/$id.pdf"
+                                                                ).apply { parentFile?.mkdirs() }
+                                                                if (client.downloadAndCacheOutpass(
+                                                                        id,
+                                                                        type,
+                                                                        regNo,
+                                                                        fallback
+                                                                    )
+                                                                ) fallback else null
+                                                            }
+                                                        }.getOrElse {
+                                                            throw Exception("Offline & pass not cached yet. Sync once with internet to cache it.")
                                                         }
 
                                                         if (targetFile != null && targetFile.exists()) {
@@ -659,18 +665,17 @@ class MainActivity : FragmentActivity() {
                                                     try {
                                                         val regNo =
                                                             Vault.getRegNo(this@MainActivity)
-                                                        val client = SessionManager.getSyncClient()
-                                                            ?: throw Exception("Session expired. Please pull down to sync again.")
-
-                                                        client.authorizedId = regNo
-                                                        val responseMsg =
-                                                            client.submitWeekendOuting(
-                                                                place,
-                                                                purpose,
-                                                                date,
-                                                                time,
-                                                                contact
-                                                            )
+                                                        val responseMsg = SessionManager.withSyncClientRetry(
+                                                            context = this@MainActivity,
+                                                            isSessionInvalid = { msg ->
+                                                                msg == null || msg.contains("Session Expired", ignoreCase = true)
+                                                            }
+                                                        ) { client ->
+                                                            client.authorizedId = regNo
+                                                            client.submitWeekendOuting(place, purpose, date, time, contact)
+                                                        }.getOrElse {
+                                                            throw Exception("Session expired. Please pull down to sync again.")
+                                                        }
 
                                                         withContext(Dispatchers.Main) {
                                                             if (responseMsg == "SUCCESS") {
@@ -718,19 +723,17 @@ class MainActivity : FragmentActivity() {
                                                     try {
                                                         val regNo =
                                                             Vault.getRegNo(this@MainActivity)
-                                                        val client = SessionManager.getSyncClient()
-                                                            ?: throw Exception("Session expired. Please pull down to sync again.")
-
-                                                        client.authorizedId = regNo
-                                                        val responseMsg =
-                                                            client.submitGeneralOuting(
-                                                                place,
-                                                                purpose,
-                                                                fromDate,
-                                                                toDate,
-                                                                fromTime,
-                                                                toTime
-                                                            )
+                                                        val responseMsg = SessionManager.withSyncClientRetry(
+                                                            context = this@MainActivity,
+                                                            isSessionInvalid = { msg ->
+                                                                msg == null || msg.contains("Session Expired", ignoreCase = true)
+                                                            }
+                                                        ) { client ->
+                                                            client.authorizedId = regNo
+                                                            client.submitGeneralOuting(place, purpose, fromDate, toDate, fromTime, toTime)
+                                                        }.getOrElse {
+                                                            throw Exception("Session expired. Please pull down to sync again.")
+                                                        }
 
                                                         withContext(Dispatchers.Main) {
                                                             if (responseMsg == "SUCCESS") {
@@ -778,19 +781,17 @@ class MainActivity : FragmentActivity() {
                                                     try {
                                                         val regNo =
                                                             Vault.getRegNo(this@MainActivity)
-                                                        val client = SessionManager.getSyncClient()
-                                                            ?: throw Exception("Session expired. Please pull down to sync again.")
-
-                                                        client.authorizedId = regNo
-                                                        val responseMsg =
-                                                            client.submitVacationOuting(
-                                                                place,
-                                                                purpose,
-                                                                fromDate,
-                                                                toDate,
-                                                                fromTime,
-                                                                toTime
-                                                            )
+                                                        val responseMsg = SessionManager.withSyncClientRetry(
+                                                            context = this@MainActivity,
+                                                            isSessionInvalid = { msg ->
+                                                                msg == null || msg.contains("Session Expired", ignoreCase = true)
+                                                            }
+                                                        ) { client ->
+                                                            client.authorizedId = regNo
+                                                            client.submitVacationOuting(place, purpose, fromDate, toDate, fromTime, toTime)
+                                                        }.getOrElse {
+                                                            throw Exception("Session expired. Please pull down to sync again.")
+                                                        }
 
                                                         withContext(Dispatchers.Main) {
                                                             if (responseMsg == "SUCCESS") {
@@ -830,12 +831,17 @@ class MainActivity : FragmentActivity() {
                                                     try {
                                                         val regNo =
                                                             Vault.getRegNo(this@MainActivity)
-                                                        val client = SessionManager.getSyncClient()
-                                                            ?: throw Exception("Session expired. Please pull down to sync again.")
-
-                                                        client.authorizedId = regNo
-                                                        val resultMsg =
+                                                        val resultMsg = SessionManager.withSyncClientRetry(
+                                                            context = this@MainActivity,
+                                                            isSessionInvalid = { msg ->
+                                                                msg == null || msg.contains("Session expired", ignoreCase = true)
+                                                            }
+                                                        ) { client ->
+                                                            client.authorizedId = regNo
                                                             client.deleteOuting(id, type)
+                                                        }.getOrElse {
+                                                            throw Exception("Session expired. Please pull down to sync again.")
+                                                        }
 
                                                         if (resultMsg.startsWith("SUCCESS")) {
                                                             val currentList =
@@ -853,7 +859,9 @@ class MainActivity : FragmentActivity() {
                                                                 filtered
                                                             )
 
-                                                            refreshAllOutingsSync(client, regNo)
+                                                            SessionManager.getSyncClient(this@MainActivity)?.let {
+                                                                refreshAllOutingsSync(it, regNo)
+                                                            }
 
                                                             withContext(Dispatchers.Main) {
                                                                 val msg = resultMsg.substringAfter(
@@ -919,7 +927,7 @@ class MainActivity : FragmentActivity() {
                                     )
                                 }
                                 composable("faculty") {
-                                    val client = SessionManager.getSyncClient()
+                                    val client = SessionManager.getSyncClient(this@MainActivity)
                                     if (client != null) {
                                         FacultyScreen(
                                             vtopClient = client,
@@ -932,68 +940,68 @@ class MainActivity : FragmentActivity() {
                                 composable("course_page") {
                                     val timetable by TimetableRepository.timetable.collectAsState()
                                     CoursePageScreen(
-                                        vtopClient = SessionManager.getSyncClient(),
+                                        vtopClient = SessionManager.getSyncClient(this@MainActivity),
                                         timetable = timetable,
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
                                 composable("grade_view") {
                                     GradeViewScreen(
-                                        vtopClient = SessionManager.getSyncClient(),
+                                        vtopClient = SessionManager.getSyncClient(this@MainActivity),
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
                                 composable("semester_timetable") {
                                     SemesterTimetableScreen(
-                                        vtopClient = SessionManager.getSyncClient(),
+                                        vtopClient = SessionManager.getSyncClient(this@MainActivity),
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
                                 composable("admin_timetables") {
                                     CapabilitiesProvider.AdminTimetablesScreenHost(
-                                        vtopClient = SessionManager.getSyncClient(),
+                                        vtopClient = SessionManager.getSyncClient(this@MainActivity),
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
                                 composable("proctor_details") {
                                     CapabilitiesProvider.ProctorDetailsScreenHost(
-                                        vtopClient = SessionManager.getSyncClient(),
+                                        vtopClient = SessionManager.getSyncClient(this@MainActivity),
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
                                 composable("admin_marks") {
                                     CapabilitiesProvider.AdminMarksScreenHost(
-                                        vtopClient = SessionManager.getSyncClient(),
+                                        vtopClient = SessionManager.getSyncClient(this@MainActivity),
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
                                 composable("admin_grades") {
                                     CapabilitiesProvider.AdminGradesScreenHost(
-                                        vtopClient = SessionManager.getSyncClient(),
+                                        vtopClient = SessionManager.getSyncClient(this@MainActivity),
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
                                 composable("admin_grade_history") {
                                     CapabilitiesProvider.AdminGradeHistoryScreenHost(
-                                        vtopClient = SessionManager.getSyncClient(),
+                                        vtopClient = SessionManager.getSyncClient(this@MainActivity),
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
                                 composable("biometric_log") {
                                     BiometricLogScreen(
-                                        vtopClient = SessionManager.getSyncClient(),
+                                        vtopClient = SessionManager.getSyncClient(this@MainActivity),
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
                                 composable("admin_syllabus") {
                                     CapabilitiesProvider.AdminCourseSyllabusScreenHost(
-                                        vtopClient = SessionManager.getSyncClient(),
+                                        vtopClient = SessionManager.getSyncClient(this@MainActivity),
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
                                 composable("admin_curriculum") {
                                     CapabilitiesProvider.AdminCurriculumScreenHost(
-                                        vtopClient = SessionManager.getSyncClient(),
+                                        vtopClient = SessionManager.getSyncClient(this@MainActivity),
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
