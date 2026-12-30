@@ -586,12 +586,30 @@ public class VtopClient {
         Log.d(TAG, "[AUTH] Captcha solved: " + captchaAnswer);
         if (listener != null) listener.onStatusUpdate("Captcha solved");
 
-        RequestBody loginBody = new FormBody.Builder()
+        FormBody.Builder loginForm = new FormBody.Builder()
                 .add("_csrf", this.csrfToken)
                 .add("username", username)
                 .add("password", password)
-                .add("captchaStr", captchaAnswer)
-                .build();
+                .add("captchaStr", captchaAnswer);
+
+        Document loginDoc = Jsoup.parse(loginHtml);
+        Element tsEl = loginDoc.selectFirst(".cf-turnstile");
+        if (tsEl != null) {
+            String siteKey = tsEl.attr("data-sitekey").trim();
+            String action = tsEl.attr("data-action").trim();
+            String cdata = tsEl.attr("data-cdata").trim();
+            if (!siteKey.isEmpty()) {
+                if (listener != null) listener.onStatusUpdate("Verifying with Cloudflare...");
+                String tsToken = TurnstileSolver.solve(context, siteKey, action, cdata);
+                if (!tsToken.isEmpty()) {
+                    loginForm.add("cf-turnstile-response", tsToken);
+                } else {
+                    Log.w(TAG, "[AUTH] Turnstile solver returned empty token");
+                }
+            }
+        }
+
+        RequestBody loginBody = loginForm.build();
         Request loginReq = new Request.Builder()
                 .url(BASE_URL + "/login")
                 .post(loginBody)
@@ -1645,7 +1663,7 @@ public class VtopClient {
                 while ((n = gis.read(buf)) != -1) {
                     baos.write(buf, 0, n);
                 }
-                return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                return baos.toString("UTF-8");
             }
         }
         return new String(rawBytes, StandardCharsets.UTF_8);
