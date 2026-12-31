@@ -35,6 +35,23 @@ data class ReleaseLog(
 
 val releaseHistory = listOf(
     ReleaseLog(
+        version = "Version 1.3.2",
+        tag = "v1.3.2",
+        date = "31 Dec 2026",
+        features = listOf(
+            "Redesigned the login, OTP verification, semester selection, and onboarding flow with pure AMOLED dark and light Material 3 styling, wider layout margins, and a new VTOP monogram badge.",
+            "Embedded Cloudflare Turnstile verification directly inside the login screen above the Continue button, and replaced the global overlay permission prompt with a themed native dialog for in-app re-verification.",
+            "Added onboarding controls to choose between the Floating Pill and Classic navigation bar, switch theme modes (System/Light/Dark), and pick Dynamic Color, accent presets, or a custom HSV/Hex accent color.",
+            "Cleaned up the semester picker to show clean semester names with a Profile-tab hint, and paired Forgot password? with an Open VTOP link that opens in Chrome Custom Tabs."
+        ),
+        fixes = listOf(
+            "Added automatic re-login with a fresh CSRF token and single retry in VtopClient when a request hits an expired session, 404, or Cloudflare challenge, and fail-fast handling when a Turnstile token is empty.",
+            "Removed the SYSTEM_ALERT_WINDOW overlay permission and prompt; background syncs that hit Turnstile now post a tap-to-verify notification that opens the app and resumes syncing in the foreground.",
+            "Cleared incomplete credentials and reset back to the login screen if semester selection is abandoned or fails, preventing launches into the main app with no data.",
+            "Fixed base64 avatar decoding by stripping data URI prefixes and whitespace before decoding."
+        )
+    ),
+    ReleaseLog(
         version = "Version 1.3.1",
         tag = "v1.3.1",
         date = "30 Dec 2026",
